@@ -1,0 +1,32 @@
+//! Прикладная композиция GPUI и локального workspace CodeView.
+
+#![forbid(unsafe_code)]
+
+mod commands;
+mod inspector;
+mod lsp_workspace;
+mod navigation;
+mod palette;
+mod render;
+mod runtime;
+mod searching;
+mod settings;
+mod shell;
+mod snapshot;
+mod status;
+mod symbol_overlay;
+mod symbol_panel;
+mod symbol_selection;
+mod symbol_targets;
+mod symbols;
+mod theme;
+mod title_bar;
+mod view_state;
+mod workspace;
+mod workspace_trace;
+
+pub use shell::{CodeView, bind_keys};
+pub use theme::install as install_theme;
+
+#[cfg(test)]
+mod tests;

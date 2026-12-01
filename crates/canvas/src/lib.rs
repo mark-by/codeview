@@ -1,0 +1,42 @@
+#![forbid(unsafe_code)]
+//! Состояние canvas и его граница отображения GPUI.
+
+mod camera;
+mod card_source;
+mod controls;
+mod edge;
+mod edge_geometry;
+mod expansion;
+mod filter;
+mod folder_frames;
+mod geometry;
+mod graph_labels;
+mod index;
+mod interaction;
+mod node;
+mod palette;
+mod primitives;
+mod scene;
+mod selection;
+mod snapshot;
+mod source;
+mod state;
+mod status;
+mod surface;
+mod view;
+
+pub use camera::{Camera, CanvasDelta};
+pub use expansion::{ExpansionState, FolderId};
+pub use filter::{CanvasFilters, DisplayFilters, LayoutFilters};
+pub use geometry::{CanvasPoint, CanvasRect, Viewport};
+pub use primitives::{NodeDetail, RenderEdge, RenderNode};
+pub use scene::{CanvasMode, CanvasScene, CanvasSceneError};
+pub use selection::Selection;
+pub(crate) use snapshot::Prepare;
+pub use snapshot::RenderSnapshot;
+pub use source::{SourceExcerpt, SourceLine, SourceSpan, SyntaxRole};
+pub use state::{CanvasState, CanvasTool};
+pub use view::{CanvasStatus, CanvasView, bind_keys};
+
+#[cfg(test)]
+mod tests;
