@@ -1,0 +1,153 @@
+use std::sync::Arc;
+
+use codeview_canvas::CanvasStatus;
+use codeview_workspace::WorkspaceStatus;
+use gpui_kit::Context;
+
+use super::{
+    runtime::PreparedSnapshot,
+    shell::CodeView,
+    view_state::{SnapshotExpansion, apply_snapshot_expansion},
+};
+
+impl CodeView {
+    pub(super) fn accept_snapshot(
+        &mut self,
+        snapshot: &Arc<codeview_workspace::RevisionSnapshot>,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let changed_source = self
+            .snapshot
+            .as_ref()
+            .is_none_or(|current| current.root_revision() != snapshot.root_revision());
+        let trace_changed = changed_source
+            || self.snapshot.as_ref().is_none_or(|current| {
+                current.graph().revision() != snapshot.graph().revision()
+                    || current.status().is_terminal() != snapshot.status().is_terminal()
+            });
+        self.snapshot = Some(snapshot.clone());
+        if let Some(lsp) = self.lsp.clone().filter(|_| changed_source) {
+            let snapshot = snapshot.clone();
+            match self
+                .runtime
+                .spawn(async move { lsp.synchronize(&snapshot).await })
+            {
+                Ok(worker) => {
+                    cx.spawn(async move |view, cx| {
+                        let result = match worker.await {
+                            Ok(result) => result,
+                            Err(error) => Err(anyhow::Error::from(error)),
+                        };
+                        if let Err(error) = result {
+                            if let Err(update_error) = view.update(cx, |view, cx| {
+                                view.symbol_error = Some(error.to_string().into());
+                                cx.notify();
+                            }) {
+                                tracing::debug!(%update_error, "document sync error belongs to a closed view");
+                            }
+                        }
+                    })
+                    .detach();
+                }
+                Err(error) => self.symbol_error = Some(error.into()),
+            }
+        }
+        let initializing = self.restore_view
+            && snapshot.source().is_empty()
+            && matches!(snapshot.status(), WorkspaceStatus::Loading(_));
+        let revision = snapshot.root_revision();
+        let prepare = !initializing
+            && match self.prepared_revision {
+                None => true,
+                Some((source, graph)) => {
+                    source != revision
+                        || (snapshot.status().is_terminal() && graph != snapshot.graph().revision())
+                }
+            };
+        if self.search_index.is_none() && matches!(snapshot.status(), WorkspaceStatus::Loading(_)) {
+            self.canvas.update(cx, |canvas, cx| {
+                canvas.set_status(CanvasStatus::Loading, cx)
+            });
+        }
+        if self.search_index.is_none()
+            && matches!(snapshot.status(), WorkspaceStatus::Failed { .. })
+        {
+            self.error = snapshot
+                .failures()
+                .first()
+                .map(|failure| failure.message().into());
+            self.canvas.update(cx, |canvas, cx| {
+                canvas.set_error("Workspace scan failed", cx);
+            });
+        }
+        if trace_changed {
+            self.trace_workspace("accept", cx);
+        }
+        cx.notify();
+        prepare
+    }
+
+    pub(super) fn apply_prepared(
+        &mut self,
+        prepared: anyhow::Result<PreparedSnapshot>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mut prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.error = Some(error.to_string().into());
+                self.canvas.update(cx, |canvas, cx| {
+                    canvas.set_error(error.to_string(), cx);
+                });
+                cx.notify();
+                return;
+            }
+        };
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.root_revision() != prepared.revision)
+        {
+            return;
+        }
+        self.prepared_revision = Some((prepared.revision, prepared.graph_revision));
+        let restore = std::mem::take(&mut self.restore_view);
+        let settings = self.settings.clone();
+        let expansion = SnapshotExpansion::new(restore, self.last_persisted.as_ref());
+        let saved_camera = self
+            .last_persisted
+            .as_ref()
+            .map(|settings| settings.camera());
+        let sources = std::mem::take(&mut prepared.sources);
+        self.documents = std::mem::take(&mut prepared.documents);
+        self.canvas.update(cx, |canvas, cx| {
+            let previous = *canvas.state().camera();
+            let keep_fit = canvas.is_fitted();
+            if let Some(settings) = settings.as_ref().filter(|_| restore) {
+                Self::restore_canvas_state(canvas, settings);
+            }
+            apply_snapshot_expansion(
+                canvas.state_mut().expansion_mut(),
+                &prepared.graph,
+                expansion,
+            );
+            canvas.set_graph(prepared.graph.clone(), sources, cx);
+            if restore {
+                if let Some(settings) = &settings {
+                    canvas.set_mode(Self::restored_mode(settings.mode()), cx);
+                }
+                if let Some(camera) = saved_camera {
+                    Self::restore_camera(canvas.state_mut().camera_mut(), camera);
+                }
+            } else if !keep_fit {
+                *canvas.state_mut().camera_mut() = previous;
+            }
+            let dependencies = canvas.state().filters().display().dependencies_visible();
+            canvas.set_dependencies_visible(dependencies, cx);
+        });
+        self.search_index = Some(Arc::new(prepared.search));
+        self.refresh_search(cx);
+        self.trace_workspace("apply", cx);
+        cx.notify();
+    }
+}

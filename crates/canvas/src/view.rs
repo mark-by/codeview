@@ -1,0 +1,339 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use codeview_graph::{NodeId, StaticGraph};
+use codeview_model::FileId;
+use gpui_kit::component::{ActiveTheme, StyledExt as _, ThemeStyled as _};
+use gpui_kit::{prelude::FluentBuilder as _, *};
+
+use crate::{
+    CanvasMode, CanvasScene, CanvasState, CanvasTool, SourceExcerpt, Viewport, edge::EdgeLayer,
+    graph_labels, interaction::DragState, node::render_node, surface::CanvasSurface,
+};
+
+pub(super) const CANVAS_KEY_CONTEXT: &str = "CodeViewCanvas";
+
+actions!(
+    codeview_canvas,
+    [
+        SelectTool,
+        MoveTool,
+        FitAll,
+        ClearSelection,
+        ZoomIn,
+        ZoomOut
+    ]
+);
+
+/// Состояние загрузки содержимого, не смешанное с retained-состоянием canvas.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CanvasStatus {
+    /// Workspace ещё не открыт.
+    #[default]
+    Empty,
+    /// Источник читается, поэтому интерактивные команды временно недоступны.
+    Loading,
+    /// Подготовленный snapshot доступен для взаимодействия.
+    Ready,
+    /// Последняя подготовка scene завершилась ошибкой.
+    Error,
+}
+
+/// GPUI-граница, владеющая независимым [`CanvasState`] и keyboard focus.
+#[derive(Debug)]
+pub struct CanvasView {
+    pub(crate) state: CanvasState,
+    status: CanvasStatus,
+    pub(crate) error: Option<SharedString>,
+    pub(crate) scene: Option<CanvasScene>,
+    pub(crate) viewport: Viewport,
+    pub(crate) drag: Option<DragState>,
+    focus_handle: FocusHandle,
+}
+
+impl CanvasView {
+    /// Создаёт view, регистрирует canvas как Tab stop и передаёт ему focus.
+    pub fn new(window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let focus_handle = cx.focus_handle().tab_stop(true);
+        focus_handle.focus(window, cx);
+        Self {
+            state: CanvasState::default(),
+            status: CanvasStatus::Empty,
+            error: None,
+            scene: None,
+            viewport: Viewport::new(1024.0, 768.0),
+            drag: None,
+            focus_handle,
+        }
+    }
+
+    /// Возвращает доменное состояние для inspector и команд.
+    pub const fn state(&self) -> &CanvasState {
+        &self.state
+    }
+
+    /// Возвращает доменное состояние; владелец вызывает `notify` или `refresh`.
+    pub const fn state_mut(&mut self) -> &mut CanvasState {
+        &mut self.state
+    }
+
+    /// Возвращает состояние загрузки содержимого.
+    pub const fn status(&self) -> CanvasStatus {
+        self.status
+    }
+
+    /// Возвращает режим отображения текущей сцены.
+    pub fn mode(&self) -> CanvasMode {
+        self.scene
+            .as_ref()
+            .map_or_else(CanvasMode::default, CanvasScene::mode)
+    }
+
+    /// Меняет empty/loading/ready представление без пересоздания view.
+    pub fn set_status(&mut self, status: CanvasStatus, cx: &mut Context<'_, Self>) {
+        self.status = status;
+        cx.notify();
+    }
+
+    /// Показывает ошибку вместо неактуального canvas.
+    pub fn set_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<'_, Self>) {
+        self.error = Some(message.into());
+        self.status = CanvasStatus::Error;
+        cx.notify();
+    }
+
+    /// Устанавливает graph и уже загруженные source excerpts, затем вмещает содержимое.
+    pub fn set_graph(
+        &mut self,
+        graph: Arc<StaticGraph>,
+        sources: BTreeMap<FileId, Arc<SourceExcerpt>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match CanvasScene::new(graph, sources, self.viewport) {
+            Ok(mut scene) => {
+                scene.set_mode(self.mode());
+                self.scene = Some(scene);
+                self.status = CanvasStatus::Ready;
+                self.error = None;
+                self.fit_all(cx);
+            }
+            Err(error) => self.set_error(error.to_string(), cx),
+        }
+    }
+
+    /// Переключает graph/tree map без изменения исходного graph.
+    pub fn set_mode(&mut self, mode: CanvasMode, cx: &mut Context<'_, Self>) {
+        if let Some(scene) = &mut self.scene {
+            scene.set_mode(mode);
+            self.fit_all(cx);
+        }
+    }
+
+    /// Возвращает последний кадр для инспекции и downstream layout scheduling.
+    pub fn snapshot(&self) -> Option<&Arc<crate::RenderSnapshot>> {
+        self.scene.as_ref().map(CanvasScene::snapshot)
+    }
+
+    /// Совпадает ли текущий кадр с общим планом подготовленной сцены.
+    pub fn is_fitted(&self) -> bool {
+        let Some(snapshot) = self.snapshot() else {
+            return false;
+        };
+        let mut fitted = crate::Camera::default();
+        fitted.fit_to(snapshot.content(), self.viewport) && &fitted == self.state.camera()
+    }
+
+    /// Меняет только видимость dependencies, сохраняя layout и projection.
+    pub fn set_dependencies_visible(&mut self, visible: bool, cx: &mut Context<'_, Self>) {
+        self.state
+            .filters_mut()
+            .display_mut()
+            .set_dependencies_visible(visible);
+        self.refresh(cx);
+    }
+
+    pub(super) fn set_tool(&mut self, tool: CanvasTool, cx: &mut Context<'_, Self>) {
+        self.state.set_tool(tool);
+        cx.notify();
+    }
+
+    pub(super) fn zoom(&mut self, factor: f32, cx: &mut Context<'_, Self>) {
+        let pointer =
+            crate::CanvasPoint::new(self.viewport.width() * 0.5, self.viewport.height() * 0.5);
+        if self.state.camera_mut().zoom_at(pointer, factor) {
+            self.refresh(cx);
+        }
+    }
+
+    pub(crate) fn resize_viewport(&mut self, width: f32, height: f32, cx: &mut Context<'_, Self>) {
+        let viewport = Viewport::new(width, height);
+        if self.viewport != viewport {
+            let keep_fit = self.is_fitted();
+            self.viewport = viewport;
+            if keep_fit && let Some(scene) = &self.scene {
+                self.state
+                    .camera_mut()
+                    .fit_to(scene.snapshot().content(), viewport);
+            }
+            self.refresh(cx);
+        }
+    }
+
+    pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(scene) = &mut self.scene else {
+            cx.notify();
+            return;
+        };
+        match scene.refresh(&self.state, self.viewport) {
+            Ok(()) => {
+                self.status = CanvasStatus::Ready;
+                self.error = None;
+            }
+            Err(error) => {
+                self.error = Some(error.to_string().into());
+                self.status = CanvasStatus::Error;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn fit_all(&mut self, cx: &mut Context<'_, Self>) {
+        self.state.selection_mut().clear();
+        self.state.camera_mut().fit();
+        self.refresh(cx);
+        if let Some(scene) = &self.scene {
+            self.state
+                .camera_mut()
+                .fit_to(scene.snapshot().content(), self.viewport);
+        }
+        self.refresh(cx);
+    }
+
+    fn select_action(&mut self, _: &SelectTool, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.set_tool(CanvasTool::Select, cx);
+    }
+
+    fn move_action(&mut self, _: &MoveTool, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.set_tool(CanvasTool::Move, cx);
+    }
+
+    fn fit_action(&mut self, _: &FitAll, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.fit_all(cx);
+    }
+
+    fn clear_action(&mut self, _: &ClearSelection, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.state.selection_mut().clear();
+        self.refresh(cx);
+    }
+
+    fn zoom_in_action(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.zoom(1.25, cx);
+    }
+
+    fn zoom_out_action(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.zoom(0.8, cx);
+    }
+
+    fn render_scene(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<impl IntoElement> {
+        if self.status != CanvasStatus::Ready {
+            return None;
+        }
+        let snapshot = self.scene.as_ref()?.snapshot().clone();
+        let is_backplate = |node: &crate::RenderNode| {
+            node.graph_zoom.is_some()
+                && matches!(node.id(), NodeId::Folder(_))
+                && !node.is_collapsed()
+        };
+        let content = div()
+            .size_full()
+            .relative()
+            .children(
+                snapshot
+                    .nodes()
+                    .iter()
+                    .filter(|node| is_backplate(node))
+                    .map(|node| render_node(node, cx)),
+            )
+            .child(EdgeLayer::new(snapshot.clone()))
+            .children(
+                snapshot
+                    .nodes()
+                    .iter()
+                    .filter(|node| !is_backplate(node))
+                    .map(|node| render_node(node, cx)),
+            )
+            .children(graph_labels::render(
+                snapshot.nodes(),
+                self.viewport,
+                window,
+                cx,
+            ))
+            .when_some(self.box_area(), |element, area| {
+                element.child(
+                    div()
+                        .absolute()
+                        .left(px(area.origin().x()))
+                        .top(px(area.origin().y()))
+                        .w(px(area.width()))
+                        .h(px(area.height()))
+                        .border_1()
+                        .border_color(cx.theme().primary)
+                        .bg(cx.theme().selection.opacity(0.25)),
+                )
+            });
+        Some(CanvasSurface::new(
+            content.into_any_element(),
+            cx.entity().downgrade(),
+            self.focus_handle.clone(),
+        ))
+    }
+}
+
+impl Render for CanvasView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let focus_handle = self.focus_handle.clone();
+        let is_focused = self.focus_handle.is_focused(window);
+        div()
+            .track_focus(&self.focus_handle)
+            .key_context(CANVAS_KEY_CONTEXT)
+            .on_action(cx.listener(Self::select_action))
+            .on_action(cx.listener(Self::move_action))
+            .on_action(cx.listener(Self::fit_action))
+            .on_action(cx.listener(Self::clear_action))
+            .on_action(cx.listener(Self::zoom_in_action))
+            .on_action(cx.listener(Self::zoom_out_action))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                focus_handle.focus(window, cx);
+            })
+            .relative()
+            .v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .when(is_focused, |element| element.focus_ring_style(window, cx))
+            .when(self.status != CanvasStatus::Ready, |element| {
+                element.child(self.render_status(cx))
+            })
+            .when_some(self.render_scene(window, cx), |element, scene| {
+                element.child(scene)
+            })
+            .child(self.render_controls(cx))
+    }
+}
+
+/// Регистрирует keyboard commands canvas до создания окна.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("v", SelectTool, Some(CANVAS_KEY_CONTEXT)),
+        KeyBinding::new("m", MoveTool, Some(CANVAS_KEY_CONTEXT)),
+        KeyBinding::new("shift-f", FitAll, Some(CANVAS_KEY_CONTEXT)),
+        KeyBinding::new("escape", ClearSelection, Some(CANVAS_KEY_CONTEXT)),
+        KeyBinding::new("cmd-=", ZoomIn, Some(CANVAS_KEY_CONTEXT)),
+        KeyBinding::new("cmd--", ZoomOut, Some(CANVAS_KEY_CONTEXT)),
+    ]);
+}
