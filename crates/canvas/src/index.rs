@@ -1,15 +1,67 @@
+use std::{cmp::Reverse, sync::Arc};
+
 use codeview_graph::NodeId;
 use rstar::{AABB, PointDistance, RTree, RTreeObject};
 
 use crate::{
-    Camera, CanvasPoint, CanvasRect, RenderEdge, Selection,
-    edge_geometry::{EDGE_SCREEN_MARGIN, EdgeFrame, EdgeGeometry, crowd, padded},
+    CanvasPoint, CanvasRect, RenderEdge, Selection,
+    edge_geometry::{
+        EDGE_SCREEN_MARGIN, EdgeCoverage, EdgeFrame, EdgeGeometry, EdgePathGeometry, crowd, padded,
+    },
+    selection::EdgeSelection,
 };
+
+const HOVER_TIER: u8 = 3;
+
+mod bundles;
+mod fairness;
+pub(super) type PendingBand = futures::future::Shared<futures::channel::oneshot::Receiver<()>>;
+
+struct VisibleRoute<'a> {
+    position: usize,
+    edge: &'a EdgeGeometry,
+    geometry: EdgePathGeometry,
+    tier: u8,
+    strength: (usize, usize),
+    count: usize,
+}
+
+fn keep_best_routes(routes: &mut Vec<VisibleRoute<'_>>, limit: usize, viewport: CanvasRect) {
+    for route in &mut *routes {
+        if route.tier != HOVER_TIER {
+            route.tier = route.edge.visible_card_count(viewport);
+        }
+    }
+    let (_, boundary, _) = routes.select_nth_unstable_by_key(limit - 1, |route| {
+        (Reverse((route.tier, route.strength)), route.position)
+    });
+    let tier = boundary.tier;
+    if limit > 1 && tier != 0 && tier != HOVER_TIER {
+        let representatives = fairness::representatives(routes, viewport, tier);
+        if !representatives.is_empty() {
+            routes.select_nth_unstable_by_key(limit - 1, |route| {
+                (
+                    Reverse((
+                        route.tier,
+                        representatives
+                            .get(&route.position)
+                            .copied()
+                            .unwrap_or_default(),
+                        route.strength,
+                    )),
+                    route.position,
+                )
+            });
+        }
+    }
+    routes.truncate(limit);
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct IndexedEdges {
-    edges: Vec<EdgeGeometry>,
+    edges: Arc<Vec<EdgeGeometry>>,
     bounds: RTree<EdgeBounds>,
+    bundles: bundles::Cache,
 }
 
 #[derive(Debug)]
@@ -27,6 +79,16 @@ impl RTreeObject for EdgeBounds {
 }
 
 impl IndexedEdges {
+    pub(super) fn paint_route(
+        &self,
+        position: usize,
+        frame: &EdgeFrame<'_>,
+        ink: crate::edge_geometry::RouteInk,
+    ) -> Option<([CanvasPoint; 2], EdgePathGeometry)> {
+        let edge = self.edges.get(position)?;
+        Some((edge.world_endpoints(), edge.geometry_with_ink(frame, ink)?))
+    }
+
     pub(crate) fn new(mut edges: Vec<EdgeGeometry>) -> Self {
         crowd::mark(&mut edges);
         let bounds = RTree::bulk_load(
@@ -39,31 +101,100 @@ impl IndexedEdges {
                 })
                 .collect(),
         );
-        Self { edges, bounds }
+        Self {
+            edges: Arc::new(edges),
+            bounds,
+            bundles: bundles::Cache::default(),
+        }
     }
 
-    pub(crate) fn visible(
+    #[cfg(test)]
+    pub(crate) fn visible(&self, frame: &EdgeFrame<'_>, selection: &Selection) -> Vec<RenderEdge> {
+        self.frame_routes(frame, selection).0
+    }
+
+    pub(super) fn cancel_bundles(&self) {
+        self.bundles.cancel();
+    }
+
+    pub(super) fn frame_routes(
         &self,
-        (camera, viewport): (&Camera, CanvasRect),
+        frame: &EdgeFrame<'_>,
         selection: &Selection,
-    ) -> Vec<RenderEdge> {
-        let query = envelope(padded(viewport, EDGE_SCREEN_MARGIN).to_world(camera));
-        let crowd = crowd::CrowdCoverage::new(camera.zoom());
-        let frame = EdgeFrame::new(camera, viewport);
+    ) -> (Vec<RenderEdge>, Option<PendingBand>) {
         let selection = selection.for_edges();
-        let mut positions: Vec<_> = self
-            .bounds
-            .locate_in_envelope_intersecting(&query)
-            .map(|entry| entry.position)
-            .collect();
-        positions.sort_unstable();
-        positions
+        let (limit, hovered_file) = match selection {
+            EdgeSelection::Files(_) => (usize::MAX, None),
+            EdgeSelection::Overview(_) => (frame.ordinary_limit, frame.hovered_file),
+        };
+        if limit == 0 {
+            self.cancel_bundles();
+            return (Vec::new(), None);
+        }
+        let query = envelope(padded(frame.viewport, EDGE_SCREEN_MARGIN).to_world(frame.camera));
+        let crowd = crowd::CrowdCoverage::new(frame.camera.zoom());
+        let world = frame.viewport.to_world(frame.camera);
+        let band = if matches!(selection, EdgeSelection::Overview(_)) {
+            self.bundles.at(frame.camera.zoom(), &self.edges)
+        } else {
+            self.cancel_bundles();
+            bundles::Band::Plain
+        };
+        let mut pending = None;
+        let mut visible = match (band, selection) {
+            (bundles::Band::Ready(bundles), EdgeSelection::Overview(selection)) => bundles
+                .candidates(
+                    &query,
+                    &bundles::View {
+                        edges: &self.edges,
+                        frame,
+                        world,
+                        crowd: &crowd,
+                        selection,
+                    },
+                ),
+            (band, _) => {
+                if let bundles::Band::Pending(receipt) = band {
+                    pending = Some(receipt);
+                }
+                self.bounds
+                    .locate_in_envelope_intersecting(&query)
+                    .filter_map(|entry| {
+                        let edge = self.edges.get(entry.position)?;
+                        let hovered = hovered_file.is_some_and(|file| edge.touches_file(file));
+                        let (coverage, tier) = if hovered {
+                            // Снимаем прореживание, не отключая обычное затухание длинных связей.
+                            (EdgeCoverage::Sampled([1.0; 5]), HOVER_TIER)
+                        } else {
+                            (edge.coverage(&crowd, selection)?, 0)
+                        };
+                        let geometry = edge.visible_geometry(frame, coverage)?;
+                        Some(VisibleRoute {
+                            position: entry.position,
+                            edge,
+                            geometry,
+                            tier,
+                            strength: edge.strength(),
+                            count: edge.strength().1,
+                        })
+                    })
+                    .collect()
+            }
+        };
+        if visible.len() > limit {
+            // Лимит применяем после отсечения, сортируем только оставшиеся маршруты.
+            keep_best_routes(&mut visible, limit, world);
+        }
+        visible.sort_unstable_by_key(|route| route.position);
+        let rendered = visible
             .into_iter()
-            .filter_map(|position| {
-                let edge = self.edges.get(position)?;
-                edge.visible_with(&frame, edge.coverage(&crowd, selection)?)
+            .map(|route| {
+                let mut rendered = route.edge.render(route.geometry, route.position);
+                rendered.count = route.count;
+                rendered
             })
-            .collect()
+            .collect();
+        (rendered, pending)
     }
 }
 

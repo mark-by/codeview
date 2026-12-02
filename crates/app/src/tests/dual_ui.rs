@@ -8,7 +8,8 @@ use std::{
 
 use codeview_canvas::{CanvasMode, CanvasStatus};
 use codeview_graph::NodeId;
-use codeview_persistence::{AppDirectories, WorkspaceStore};
+use codeview_model::RootId;
+use codeview_persistence::{AppDirectories, WorkspaceRoot, WorkspaceSettings, WorkspaceStore};
 use codeview_search::SearchOutcome;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, HeadlessAppContext, NoopTextSystem,
@@ -73,30 +74,40 @@ impl Ui {
         self.cx.run_until_parked();
     }
 
+    fn press(&mut self, keys: &[&str]) {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                for key in keys {
+                    window.press(key, cx);
+                }
+            })
+            .expect("dispatch keystrokes");
+        self.cx.run_until_parked();
+    }
+
     fn wait_ready(&mut self, skip: bool) {
+        self.wait_for(|view, cx| {
+            view.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.status().is_terminal() && snapshot.inventory().len() == 4
+            }) && view.canvas.read(cx).status() == CanvasStatus::Ready
+                && view.search_index.as_ref().is_some_and(|index| {
+                    matches!(index.find_paths(IGNORED), SearchOutcome::Matches(paths)
+                        if paths.len() == 1 && paths.iter().all(|path| index.tree_only(path) == skip))
+                })
+                && view.documents.keys().any(|id| id.path().as_str() == IGNORED) != skip
+        });
+    }
+
+    fn wait_for(&mut self, ready: impl Fn(&CodeView, &App) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             self.cx.run_until_parked();
-            if self.frame(|view, _, cx| {
-                let canvas = view.canvas.read(cx);
-                view.snapshot.as_ref().is_some_and(|snapshot| {
-                    snapshot.status().is_terminal() && snapshot.inventory().len() == 4
-                }) && canvas.status() == CanvasStatus::Ready
-                    && view.search_index.as_ref().is_some_and(|index| {
-                        matches!(index.find_paths(IGNORED), SearchOutcome::Matches(paths)
-                            if paths.len() == 1 && paths.iter().all(|path| index.tree_only(path) == skip))
-                    })
-                    && view
-                        .documents
-                        .keys()
-                        .any(|id| id.path().as_str() == IGNORED)
-                        != skip
-            }) {
+            if self.frame(|view, _, cx| ready(view, cx)) {
                 return;
             }
             assert!(
                 Instant::now() < deadline,
-                "workspace did not reach ready state (skip={skip})"
+                "workspace did not reach ready state"
             );
             // Даем реальным Tokio и watcher потокам доставить snapshot в GPUI.
             thread::park_timeout(Duration::from_millis(2));
@@ -163,6 +174,70 @@ impl Ui {
             );
         });
     }
+}
+
+#[test]
+fn ordinary_edge_limit_controls_share_state_and_restore_after_restart() -> anyhow::Result<()> {
+    let project = tempfile::tempdir()?;
+    let storage = tempfile::tempdir()?;
+    fs::write(project.path().join("main.rs"), "fn main() {}\n")?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let store = WorkspaceStore::open(&dirs)?;
+    let root = WorkspaceRoot::new(RootId::new(), project.path().to_path_buf())?;
+    // Снимок без переопределения кодируется так же, как до появления лимита.
+    store.save(&WorkspaceSettings::new(root))?;
+    let inspector = "inspector-ordinary-edge-limit";
+    let dialog = "settings-ordinary-edge-limit";
+    let ready = |view: &CodeView, cx: &App| view.canvas.read(cx).status() == CanvasStatus::Ready;
+
+    let mut ui = Ui::start(dirs.clone(), None);
+    ui.wait_for(ready);
+    ui.frame(|_, window, _| {
+        assert_eq!(
+            window.find(inspector).label(),
+            Some("Max visible edges: 128")
+        );
+    });
+    ui.click(inspector);
+    ui.press(&["down", "enter"]);
+    ui.cx.update_window(ui.window, |_, window, cx| {
+        ui.view
+            .update(cx, |view, cx| view.open_settings(window, cx));
+    })?;
+    ui.frame(|_, window, _| {
+        assert_eq!(window.find(dialog).label(), Some("Max visible edges: 32"));
+    });
+    ui.click(dialog);
+    ui.press(&["down", "down", "enter"]);
+    ui.frame(|_, window, _| {
+        assert_eq!(window.find(dialog).label(), Some("Max visible edges: 64"));
+        assert_eq!(
+            window.find(inspector).label(),
+            Some("Max visible edges: 64")
+        );
+    });
+    drop(ui);
+
+    assert_eq!(
+        store
+            .load()?
+            .expect("сохранённые настройки")
+            .filters()
+            .ordinary_edge_limit(),
+        Some(64),
+    );
+    let mut ui = Ui::start(dirs, None);
+    ui.wait_for(ready);
+    ui.frame(|_, window, _| {
+        assert_eq!(
+            window.find(inspector).label(),
+            Some("Max visible edges: 64")
+        );
+    });
+    Ok(())
 }
 
 #[test]

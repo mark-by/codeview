@@ -113,10 +113,12 @@ impl CodeView {
                     ),
             )
             .child(
-                section("Edges", cx).child(
-                    self.dependencies_checkbox("display-dependencies", ready, cx)
-                        .small(),
-                ),
+                section("Edges", cx)
+                    .child(
+                        self.dependencies_checkbox("display-dependencies", ready, cx)
+                            .small(),
+                    )
+                    .child(self.ordinary_edge_limit_control("inspector-ordinary-edge-limit", cx)),
             )
             .child(self.render_selected_symbols(cx))
             .child(

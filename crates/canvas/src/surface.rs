@@ -6,18 +6,20 @@ pub(crate) struct CanvasSurface {
     content: AnyElement,
     view: WeakEntity<CanvasView>,
     focus: FocusHandle,
+    pointer: Option<CanvasPoint>,
 }
 
 impl CanvasSurface {
     pub(crate) fn new(
         content: AnyElement,
-        view: WeakEntity<CanvasView>,
-        focus: FocusHandle,
+        canvas: &CanvasView,
+        cx: &Context<'_, CanvasView>,
     ) -> Self {
         Self {
             content,
-            view,
-            focus,
+            view: cx.entity().downgrade(),
+            focus: canvas.focus_handle.clone(),
+            pointer: canvas.pointer,
         }
     }
 }
@@ -91,6 +93,29 @@ impl Element for CanvasSurface {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(previous) = self.pointer {
+            let position = window.mouse_position();
+            if !hitbox.is_hovered(window) || local(position, bounds) != previous {
+                let view = self.view.clone();
+                let hitbox = hitbox.clone();
+                window.defer(cx, move |window, cx| {
+                    let point = hitbox
+                        .is_hovered_at(window.mouse_position(), window)
+                        .then(|| local(window.mouse_position(), bounds));
+                    if point != Some(previous)
+                        && view
+                            .update(cx, |canvas, cx| {
+                                if canvas.pointer == Some(previous) {
+                                    canvas.hover_pointer((point, window), cx);
+                                }
+                            })
+                            .is_err()
+                    {
+                        tracing::debug!("владелец canvas завершил работу до обновления наведения");
+                    }
+                });
+            }
+        }
         // Пузырьковая фаза идёт в обратном порядке: символ получает click раньше фона.
         register_events(
             self.view.clone(),
@@ -136,16 +161,36 @@ fn register_events(
     });
     window.on_mouse_event({
         let view = view.clone();
-        move |event: &MouseMoveEvent, phase, _, cx| {
-            if !phase.bubble() {
-                return;
-            }
+        let hitbox = hitbox.clone();
+        move |event: &MouseMoveEvent, phase, window, cx| {
             let point = local(event.position, bounds);
+            let inside = hitbox.is_hovered(window);
             let handled = view.update(cx, |canvas, cx| {
-                canvas.pointer_move(point, event.pressed_button, cx)
+                if phase.capture() {
+                    if event.pressed_button.is_none() || canvas.drag.is_none() {
+                        canvas.hover_pointer((inside.then_some(point), window), cx);
+                    } else {
+                        canvas.pointer = inside.then_some(point);
+                    }
+                    false
+                } else {
+                    canvas.pointer_move(point, event.pressed_button, cx)
+                }
             });
             if handled.is_ok_and(|handled| handled) {
                 cx.stop_propagation();
+            }
+        }
+    });
+    window.on_mouse_event({
+        let view = view.clone();
+        move |_: &MouseExitEvent, phase, window, cx| {
+            if phase.capture()
+                && view
+                    .update(cx, |canvas, cx| canvas.hover_pointer((None, window), cx))
+                    .is_err()
+            {
+                tracing::debug!("владелец canvas завершил работу до выхода указателя");
             }
         }
     });
@@ -167,7 +212,7 @@ fn register_events(
         let view = view.clone();
         let hitbox = hitbox.clone();
         move |event: &ScrollEvent, phase, window, cx| {
-            if phase.bubble() && hitbox.is_hovered(window) {
+            if phase.bubble() && hitbox.should_handle_scroll(window) {
                 let point = local(event.position, bounds);
                 if view
                     .update(cx, |canvas, cx| canvas.scroll(point, event, window, cx))

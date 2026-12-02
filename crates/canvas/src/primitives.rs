@@ -86,6 +86,7 @@ impl RenderNode {
 /// Агрегированная направленная связь между видимыми endpoints.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderEdge {
+    pub(crate) route: usize,
     pub(crate) source: NodeId,
     pub(crate) target: NodeId,
     pub(crate) world_endpoints: [CanvasPoint; 2],

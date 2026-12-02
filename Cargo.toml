@@ -147,7 +147,7 @@ debug = "line-tables-only"
 
 [profile.dev]
 opt-level = 0
-debug = true
+debug = "line-tables-only"
 incremental = true
 codegen-units = 256
 split-debuginfo = "unpacked"

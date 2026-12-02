@@ -95,9 +95,21 @@ impl FilterSet {
 pub struct WorkspaceFilters {
     display: FilterSet,
     layout: FilterSet,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ordinary_edge_limit: Option<usize>,
 }
 
 impl WorkspaceFilters {
+    /// Возвращает сохранённый лимит, если workspace его явно задал.
+    pub const fn ordinary_edge_limit(&self) -> Option<usize> {
+        self.ordinary_edge_limit
+    }
+
+    /// Сохраняет переопределение лимита обычных связей.
+    pub const fn set_ordinary_edge_limit(&mut self, limit: Option<usize>) {
+        self.ordinary_edge_limit = limit;
+    }
+
     /// Возвращает display-only фильтры.
     pub const fn display(&self) -> &FilterSet {
         &self.display

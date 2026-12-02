@@ -25,6 +25,7 @@ impl CanvasView {
             .child(
                 h_flex()
                     .id("canvas-controls")
+                    .block_mouse_except_scroll()
                     .gap_1()
                     .p_1()
                     .rounded(cx.theme().radius)

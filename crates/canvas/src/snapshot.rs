@@ -9,8 +9,10 @@ use codeview_model::{FileId, LayoutRevision};
 use rstar::RTree;
 
 use crate::{
-    Camera, CanvasMode, CanvasPoint, CanvasRect, Selection, SourceExcerpt, Viewport,
+    Camera, CanvasMode, CanvasPoint, CanvasRect, DisplayFilters, Selection, SourceExcerpt,
+    Viewport,
     card_source::EDIT_DETAIL_ZOOM,
+    edge_geometry::EdgeFrame,
     folder_frames::FolderFrames,
     index::{IndexedEdges, IndexedNode, envelope},
     primitives::{NodeDetail, RenderEdge, RenderNode},
@@ -20,13 +22,14 @@ pub(crate) struct Prepare<'a> {
     pub folder_frames: &'a FolderFrames,
     pub layout: &'a LayoutSnapshot,
     pub spatial: &'a RTree<IndexedNode>,
-    pub edges: &'a IndexedEdges,
+    pub edges: &'a Arc<IndexedEdges>,
     pub sources: &'a BTreeMap<FileId, Arc<SourceExcerpt>>,
     pub dirty_folders: &'a BTreeSet<FolderId>,
     pub selection: &'a Selection,
+    pub hovered_file: Option<&'a FileId>,
     pub camera: &'a Camera,
     pub viewport: Viewport,
-    pub dependencies_visible: bool,
+    pub display: &'a DisplayFilters,
     pub mode: CanvasMode,
 }
 
@@ -36,6 +39,12 @@ pub struct RenderSnapshot {
     revision: LayoutRevision,
     nodes: Box<[RenderNode]>,
     edges: Box<[RenderEdge]>,
+    pub(super) edge_index: Arc<IndexedEdges>,
+    pub(super) pending_band: Option<crate::index::PendingBand>,
+    pub(super) edge_camera: Camera,
+    pub(super) edge_viewport: CanvasRect,
+    pub(super) edge_limit: usize,
+    pub(super) edge_immediate: bool,
     content: CanvasRect,
     index: RTree<IndexedNode>,
 }
@@ -60,7 +69,7 @@ impl RenderSnapshot {
             }
         }
         nodes.sort_by(|a, b| a.depth.cmp(&b.depth).then_with(|| a.id.cmp(&b.id)));
-        let edges = prepare_edges(&input);
+        let (edges, pending_band) = prepare_edges(&input);
         if input.mode == CanvasMode::Graph && input.camera.zoom() >= EDIT_DETAIL_ZOOM {
             assign_dependency_rows(&mut nodes, &edges);
         }
@@ -77,6 +86,13 @@ impl RenderSnapshot {
             revision: input.layout.revision(),
             nodes: nodes.into_boxed_slice(),
             edges: edges.into_boxed_slice(),
+            edge_index: Arc::clone(input.edges),
+            pending_band,
+            edge_camera: *input.camera,
+            edge_viewport: input.viewport.bounds(),
+            edge_limit: input.display.ordinary_edge_limit(),
+            edge_immediate: !input.display.dependencies_visible()
+                || input.selection.has_selection(),
             content,
             index,
         }
@@ -97,6 +113,15 @@ impl RenderSnapshot {
         &self.edges
     }
 
+    /// Готовность точного индекса для этого предварительного кадра.
+    /// После `true` повторная подготовка сцены использует готовые пучки;
+    /// `false` означает, что запрос отменён.
+    pub fn pending_bundles(&self) -> Option<impl Future<Output = bool> + Send + 'static + use<>> {
+        self.pending_band
+            .clone()
+            .map(|pending| async move { pending.await.is_ok() })
+    }
+
     /// Общие границы содержимого для Fit all.
     pub const fn content(&self) -> CanvasRect {
         self.content
@@ -104,10 +129,7 @@ impl RenderSnapshot {
 
     /// Возвращает самый глубокий узел под точкой viewport.
     pub fn hit_test(&self, point: CanvasPoint) -> Option<&NodeId> {
-        self.index
-            .locate_all_at_point(&[point.x, point.y])
-            .max_by_key(|entry| node_depth(&entry.id))
-            .map(|entry| &entry.id)
+        hit_node(&self.index, point)
     }
 
     /// Возвращает узлы, чьи области взаимодействия пересекают box selection.
@@ -117,6 +139,13 @@ impl RenderSnapshot {
             .map(|entry| entry.id.clone())
             .collect()
     }
+}
+
+pub(super) fn hit_node(index: &RTree<IndexedNode>, point: CanvasPoint) -> Option<&NodeId> {
+    index
+        .locate_all_at_point(&[point.x, point.y])
+        .max_by_key(|entry| node_depth(&entry.id))
+        .map(|entry| &entry.id)
 }
 
 pub(crate) fn spatial_nodes(
@@ -213,13 +242,20 @@ fn node_detail(id: &NodeId, bounds: CanvasRect) -> NodeDetail {
     }
 }
 
-fn prepare_edges(input: &Prepare<'_>) -> Vec<RenderEdge> {
-    if !input.dependencies_visible {
-        return Vec::new();
+fn prepare_edges(input: &Prepare<'_>) -> (Vec<RenderEdge>, Option<crate::index::PendingBand>) {
+    if !input.display.dependencies_visible() {
+        input.edges.cancel_bundles();
+        return (Vec::new(), None);
     }
-    input
-        .edges
-        .visible((input.camera, input.viewport.bounds()), input.selection)
+    input.edges.frame_routes(
+        &EdgeFrame::new(
+            input.camera,
+            input.viewport.bounds(),
+            input.display.ordinary_edge_limit(),
+        )
+        .with_hovered_file(input.hovered_file),
+        input.selection,
+    )
 }
 
 fn node_depth(id: &NodeId) -> usize {

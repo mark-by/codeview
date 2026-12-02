@@ -1,10 +1,24 @@
+const DEFAULT_ORDINARY_EDGE_LIMIT: usize = 128;
+const MAX_ORDINARY_EDGE_LIMIT: usize = 1024;
+
 /// Фильтры отображения, которые не меняют projection и layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DisplayFilters {
     dependencies_visible: bool,
+    ordinary_edge_limit: usize,
 }
 
 impl DisplayFilters {
+    /// Предустановки лимита для интерфейса.
+    pub const ORDINARY_EDGE_LIMIT_PRESETS: [usize; 6] = [
+        32,
+        64,
+        DEFAULT_ORDINARY_EDGE_LIMIT,
+        256,
+        512,
+        MAX_ORDINARY_EDGE_LIMIT,
+    ];
+
     /// Возвращает `true`, если связи следует рисовать.
     pub const fn dependencies_visible(&self) -> bool {
         self.dependencies_visible
@@ -14,12 +28,23 @@ impl DisplayFilters {
     pub fn set_dependencies_visible(&mut self, visible: bool) {
         self.dependencies_visible = visible;
     }
+
+    /// Максимальное число обычных связей в кадре, без связей с выбранными файлами.
+    pub const fn ordinary_edge_limit(&self) -> usize {
+        self.ordinary_edge_limit
+    }
+
+    /// Задаёт лимит отображения, ограничивая его сверху максимальной предустановкой.
+    pub fn set_ordinary_edge_limit(&mut self, limit: usize) {
+        self.ordinary_edge_limit = limit.min(MAX_ORDINARY_EDGE_LIMIT);
+    }
 }
 
 impl Default for DisplayFilters {
     fn default() -> Self {
         Self {
             dependencies_visible: true,
+            ordinary_edge_limit: DEFAULT_ORDINARY_EDGE_LIMIT,
         }
     }
 }

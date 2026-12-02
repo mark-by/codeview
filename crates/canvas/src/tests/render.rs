@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use codeview_graph::{ByteSize, FileGraph, FolderId, GraphDelta, NodeId, StaticGraph};
 use codeview_model::{
@@ -7,13 +7,14 @@ use codeview_model::{
 };
 use gpui_kit::{
     App, AppContext as _, Bounds, HeadlessAppContext, InputEvent as _, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoopTextSystem, Window, WindowBounds,
-    WindowOptions, assets::Assets, div, point, prelude::*, px, size, test::TestWindowExt as _,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NoopTextSystem, ScrollDelta,
+    ScrollEvent, Window, WindowBounds, WindowOptions, assets::Assets, div, point, prelude::*, px,
+    size, test::TestWindowExt as _,
 };
 
 use crate::{
-    Camera, CanvasDelta, CanvasMode, CanvasPoint, CanvasRect, CanvasScene, CanvasState, CanvasView,
-    NodeDetail, SourceExcerpt, Viewport,
+    Camera, CanvasContent, CanvasDelta, CanvasMode, CanvasPoint, CanvasRect, CanvasScene,
+    CanvasState, CanvasView, NodeDetail, SourceExcerpt, Viewport,
 };
 
 struct Fixture {
@@ -375,6 +376,42 @@ fn selection_and_box_projection_mark_only_selected_domain_nodes() {
 }
 
 #[test]
+fn ordinary_edge_limit_preserves_layout_and_exempts_multiple_selected_files() {
+    let mut fixture = fixture(CanvasMode::Graph, true);
+    fixture.refresh_full_graph_at_current_camera();
+    let before = Arc::clone(fixture.scene.snapshot());
+    assert_eq!(before.edges().len(), 2);
+    fixture
+        .state
+        .filters_mut()
+        .display_mut()
+        .set_ordinary_edge_limit(1);
+
+    fixture.refresh_full_graph_at_current_camera();
+    let limited = fixture.scene.snapshot();
+    assert_eq!(limited.revision(), before.revision());
+    let [strongest] = limited.edges() else {
+        panic!("должна остаться одна обычная связь");
+    };
+    assert_eq!(strongest.source(), &NodeId::File(fixture.a.clone()));
+
+    fixture.state.selection_mut().replace_nodes([
+        NodeId::File(fixture.a.clone()),
+        NodeId::File(fixture.b.clone()),
+    ]);
+    fixture.refresh_full_graph_at_current_camera();
+    assert_eq!(fixture.scene.snapshot().edges().len(), 2);
+
+    fixture
+        .state
+        .filters_mut()
+        .display_mut()
+        .set_dependencies_visible(false);
+    fixture.refresh_full_graph_at_current_camera();
+    assert_eq!(fixture.scene.snapshot().edges(), &[]);
+}
+
+#[test]
 fn hiding_dependencies_preserves_layout_and_visible_nodes() {
     let mut fixture = fixture(CanvasMode::Graph, true);
     fixture.refresh_full_graph_at_current_camera();
@@ -528,38 +565,9 @@ fn file_clicks_focus_incident_edges_until_selection_is_cleared() {
     } = fixture(CanvasMode::Graph, true);
     let symbol = SymbolId::new(a.clone(), vec!["run".into()]).expect("символ run");
     let [a, b, c] = [a, b, c].map(NodeId::File);
-    let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(Assets));
-    let mut canvas = None;
-    let (window, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        crate::bind_keys(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    Default::default(),
-                    size(px(1024.0), px(768.0)),
-                ))),
-                show: false,
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                let view = cx.new(|cx| {
-                    let mut view = CanvasView::new(window, cx);
-                    view.scene = Some(scene);
-                    view.state = state;
-                    view.fit_all(cx);
-                    view
-                });
-                canvas = Some(view.clone());
-                cx.new(|_| FittedCanvas(view))
-            },
-        )
-        .expect("headless canvas")
-    });
-    let view = canvas.expect("canvas created");
+    let (mut cx, window, view) = open_canvas(scene, state);
 
-    cx.update_window(window.into(), |_, window, cx| {
+    cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         let pairs = |cx: &App| {
             view.read(cx)
@@ -637,6 +645,492 @@ fn file_clicks_focus_incident_edges_until_selection_is_cleared() {
     .expect("dispatch selection events");
 }
 
+#[test]
+fn pointer_hover_prioritizes_files_without_selecting_or_exceeding_limit() {
+    let Fixture {
+        scene,
+        mut state,
+        a,
+        b,
+        ..
+    } = fixture(CanvasMode::Graph, true);
+    state.filters_mut().display_mut().set_ordinary_edge_limit(1);
+    let (mut cx, window, view) = open_canvas(scene, state);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let [a, b] = [a, b].map(NodeId::File);
+        let center = |id: &NodeId| {
+            view.read(cx)
+                .snapshot()
+                .expect("кадр")
+                .nodes()
+                .iter()
+                .find(|node| node.id() == id)
+                .expect("видимый файл")
+                .bounds()
+                .center()
+        };
+        let (a_center, b_center) = (center(&a), center(&b));
+        let assert_route = |cx: &App, source: &NodeId, selected: bool| {
+            let canvas = view.read(cx);
+            assert_eq!(canvas.state().selection().has_selection(), selected);
+            let [edge] = canvas.snapshot().expect("кадр").edges() else {
+                panic!("видна ровно одна связь");
+            };
+            assert_eq!(edge.source(), source);
+        };
+        assert_route(cx, &a, false);
+
+        move_pointer(window, cx, (b_center, Modifiers::default()));
+        assert_route(cx, &b, false);
+        let hovered = Arc::clone(view.read(cx).snapshot().expect("кадр наведения"));
+        move_pointer(
+            window,
+            cx,
+            (
+                CanvasPoint::new(b_center.x() + 1.0, b_center.y()),
+                Modifiers::default(),
+            ),
+        );
+        assert!(Arc::ptr_eq(
+            view.read(cx).snapshot().expect("кадр"),
+            &hovered
+        ));
+        let pan = |window: &mut Window, cx: &mut App, dx: f32| {
+            window.dispatch_event(
+                ScrollEvent {
+                    position: point(px(b_center.x()), px(b_center.y())),
+                    delta: ScrollDelta::Pixels(point(px(dx), px(0.0))),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        };
+        pan(window, cx, 180.0);
+        assert!(view.read(cx).state().hovered_file().is_none());
+        pan(window, cx, -180.0);
+        assert_route(cx, &b, false);
+        move_pointer(window, cx, (a_center, Modifiers::default()));
+        assert_route(cx, &a, false);
+        move_pointer(window, cx, (b_center, Modifiers::default()));
+        window.dispatch_event(
+            MouseExitEvent {
+                position: point(px(b_center.x()), px(b_center.y())),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert_route(cx, &a, false);
+
+        click(window, cx, b_center, Modifiers::default());
+        move_pointer(window, cx, (a_center, Modifiers::default()));
+        assert_route(cx, &b, true);
+        window.press("escape", cx);
+        assert_route(cx, &a, false);
+    })
+    .expect("события указателя");
+}
+
+#[test]
+fn idle_canvas_publishes_exact_bundles_without_another_input_event()
+-> Result<(), Box<dyn std::error::Error>> {
+    let a = file("from.rs");
+    let b = file("to.rs");
+    let rows = 1100;
+    let mut records = BTreeMap::new();
+    for row in 0..rows {
+        let start = 2 * row;
+        let range = TextRange::new(ByteOffset::new(start), ByteOffset::new(start + 1))?;
+        records.insert(
+            start,
+            DependencyRecord::new(a.clone(), "to".into(), range)
+                .with_target(DependencyTarget::Resolved(b.clone())),
+        );
+    }
+    let mut delta = GraphDelta::default();
+    delta.set_file(a.clone(), FileGraph::new(ByteSize::new(2200), records));
+    delta.set_file(b, FileGraph::new(ByteSize::new(1), BTreeMap::new()));
+    let mut graph = StaticGraph::default();
+    graph.apply(GraphRevision::INITIAL, delta)?;
+    let sources = [(a, Arc::new(SourceExcerpt::new(&"x\n".repeat(1100))))].into();
+    let scene = CanvasScene::new(Arc::new(graph), sources, Viewport::new(1024., 768.))?;
+    let (mut cx, window, view) = open_canvas(scene, CanvasState::default());
+    let initial = cx
+        .update_window(window, |_, _, cx| {
+            view.update(cx, |view, cx| {
+                let camera = view.state.camera_mut();
+                *camera = Camera::default();
+                assert!(camera.zoom_by(0.01));
+                view.refresh(cx);
+                view.snapshot().cloned()
+            })
+        })?
+        .ok_or("нет предварительного кадра")?;
+    assert!(futures::executor::block_on(
+        initial.pending_bundles().ok_or("нет ожидаемого индекса")?
+    ));
+    cx.run_until_parked();
+    let published = cx
+        .update_window(window, |_, _, cx| view.read(cx).snapshot().cloned())?
+        .ok_or("нет кадра")?;
+    assert!(published.pending_bundles().is_none());
+    assert!(Arc::ptr_eq(&initial.edge_index, &published.edge_index));
+    assert!(published.edges().iter().any(|edge| edge.count() > 1));
+    cx.run_until_parked();
+    assert!(cx.update_window(window, |_, _, cx| {
+        view.read(cx)
+            .snapshot()
+            .is_some_and(|s| Arc::ptr_eq(s, &published))
+    })?);
+    Ok(())
+}
+
+#[test]
+fn temporal_edges_request_frames_without_rebuilding_the_canonical_snapshot() {
+    let Fixture {
+        scene,
+        mut state,
+        b,
+        ..
+    } = fixture(CanvasMode::Graph, true);
+    state.filters_mut().display_mut().set_ordinary_edge_limit(1);
+    let (mut cx, window, view) = open_canvas(scene, state);
+    let target = NodeId::File(b);
+    let snapshot = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            let center = view
+                .read(cx)
+                .snapshot()
+                .expect("кадр")
+                .nodes()
+                .iter()
+                .find(|node| node.id() == &target)
+                .expect("видимый файл")
+                .bounds()
+                .center();
+            move_pointer(window, cx, (center, Modifiers::default()));
+            window.render_frame(cx);
+            let snapshot = Arc::clone(view.read(cx).snapshot().expect("канонический кадр"));
+            let [edge] = snapshot.edges() else {
+                panic!("одна каноническая связь")
+            };
+            assert_eq!(edge.source(), &target);
+            assert_eq!(window.simulate_next_frame(cx), 1);
+            snapshot
+        })
+        .expect("запуск перехода");
+
+    cx.advance_clock(Duration::from_millis(32));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(Arc::ptr_eq(
+            view.read(cx).snapshot().expect("кадр после тика"),
+            &snapshot
+        ));
+        assert_eq!(window.simulate_next_frame(cx), 1);
+        cx.set_reduce_motion(true);
+        window.render_frame(cx);
+        assert_eq!(window.simulate_next_frame(cx), 0);
+    })
+    .expect("кадр анимации и reduced motion");
+}
+
+#[test]
+fn wheel_reversal_preserves_edge_ink_and_settles_to_exact_canonical_paint() {
+    use crate::edge::paint_probe;
+
+    let mut delta = GraphDelta::default();
+    let a = file("a.rs");
+    let mut imports = BTreeMap::new();
+    let line = "import './b';\n";
+    for row in 0..96 {
+        let b = file(&format!("b{row:02}.rs"));
+        let start = u32::try_from(row * line.len()).expect("import offset");
+        let range = TextRange::new(ByteOffset::new(start), ByteOffset::new(start + 1))
+            .expect("import range");
+        imports.insert(
+            u32::try_from(row).expect("row index"),
+            DependencyRecord::new(a.clone(), "b".into(), range)
+                .with_target(DependencyTarget::Resolved(b.clone())),
+        );
+        delta.set_file(b, FileGraph::new(ByteSize::new(1), BTreeMap::new()));
+    }
+    delta.set_file(a.clone(), FileGraph::new(ByteSize::new(1), imports));
+    let mut graph = StaticGraph::default();
+    graph.apply(GraphRevision::INITIAL, delta).expect("graph");
+    let viewport = Viewport::new(1024.0, 768.0);
+    let sources = BTreeMap::from([(a, Arc::new(SourceExcerpt::new(&line.repeat(96))))]);
+    let scene = CanvasScene::new(Arc::new(graph), sources, viewport).expect("scene");
+    let mut state = CanvasState::default();
+    state
+        .filters_mut()
+        .display_mut()
+        .set_ordinary_edge_limit(32);
+    let (mut app, handle, view) = open_canvas(scene, state);
+    let wheel = |pointer: CanvasPoint, delta| {
+        ScrollEvent {
+            position: point(px(pointer.x()), px(pointer.y())),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(delta))),
+            ..Default::default()
+        }
+        .to_platform_input()
+    };
+    paint_probe::enable();
+    let (camera, canonical, initial, pointer) = app
+        .update_window(handle, |_, window, cx| {
+            cx.set_reduce_motion(true);
+            view.update(cx, |view, cx| {
+                *view.state_mut().camera_mut() = Camera::default();
+                assert!(view.state_mut().camera_mut().zoom_by(0.3));
+                assert!(
+                    view.state_mut()
+                        .camera_mut()
+                        .pan_by(CanvasDelta::new(0.0, -200.0))
+                );
+                view.refresh(cx);
+            });
+            window.render_frame(cx);
+            let pointer = CanvasPoint::new(700.0, 350.0);
+            let initial = paint_probe::take();
+            let canvas = view.read(cx);
+            let snapshot = Arc::clone(canvas.snapshot().expect("initial snapshot"));
+            assert_eq!(snapshot.edges().len(), 32);
+            assert!((1..=32).contains(&initial.len()));
+            cx.set_reduce_motion(false);
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            (*view.read(cx).state().camera(), snapshot, initial, pointer)
+        })
+        .expect("initialize canonical paint");
+
+    let outgoing = app
+        .update_window(handle, |_, window, cx| {
+            window.dispatch_event(wheel(pointer, 200.0), cx);
+            let canvas = view.read(cx);
+            assert_ne!(canvas.state().camera(), &camera);
+            let snapshot = canvas.snapshot().expect("after outward wheel");
+            assert_eq!(snapshot.edges().len(), 32);
+            assert_ne!(
+                snapshot
+                    .edges()
+                    .iter()
+                    .map(|edge| edge.route)
+                    .collect::<Vec<_>>(),
+                canonical
+                    .edges()
+                    .iter()
+                    .map(|edge| edge.route)
+                    .collect::<Vec<_>>()
+            );
+            window.render_frame(cx);
+            *view.read(cx).state().camera()
+        })
+        .expect("wheel dispatched outward");
+
+    app.advance_clock(Duration::from_millis(32));
+    app.update_window(handle, |_, window, cx| {
+        assert_eq!(window.simulate_next_frame(cx), 1);
+        window.draw(cx).clear(cx);
+        let before = paint_probe::take();
+        assert!((1..=32).contains(&before.len()));
+        window.dispatch_event(wheel(pointer, -200.0), cx);
+        assert_eq!(view.read(cx).state().camera(), &camera);
+        window.draw(cx).clear(cx);
+        let after = paint_probe::take();
+        assert!((1..=32).contains(&after.len()));
+        let continuing: Vec<_> = before
+            .iter()
+            .filter_map(|route| {
+                let dy = camera.offset().y() - outgoing.offset().y();
+                let moved = route
+                    .endpoints
+                    .map(|point| CanvasPoint::new(point.x(), point.y() + dy));
+                let matched = after.iter().find(|candidate| {
+                    candidate.id == route.id
+                        && candidate.endpoints.iter().zip(moved).all(|(p, q)| {
+                            (p.x() - q.x()).abs() < 0.001 && (p.y() - q.y()).abs() < 0.001
+                        })
+                })?;
+                Some((route.opacity, matched.opacity))
+            })
+            .collect();
+        assert!(
+            !continuing.is_empty(),
+            "reversal must keep live routes present in both cameras"
+        );
+        assert!(continuing.iter().all(|(a, b)| a.to_bits() == b.to_bits()));
+    })
+    .expect("wheel reversed before handoff");
+
+    let mut live_frames = 0;
+    let mut last_paint = Vec::new();
+    for _ in 0..24 {
+        app.advance_clock(Duration::from_millis(17));
+        app.update_window(handle, |_, window, cx| {
+            let callbacks = window.simulate_next_frame(cx);
+            assert!(callbacks <= 1);
+            if callbacks == 1 {
+                live_frames += 1;
+                window.draw(cx).clear(cx);
+                last_paint = paint_probe::take();
+                assert!((1..=32).contains(&last_paint.len()));
+            }
+        })
+        .expect("advance GPUI animation");
+    }
+    assert!(live_frames > 0);
+    app.update_window(handle, |_, window, cx| {
+        assert_eq!(window.simulate_next_frame(cx), 0);
+        let snapshot = view.read(cx).snapshot().expect("settled snapshot");
+        assert_eq!(snapshot.edges(), canonical.edges());
+        assert_eq!(last_paint, initial);
+    })
+    .expect("exact final drawing with frame chain idle");
+}
+
+#[test]
+fn canvas_controls_block_file_hover_but_keep_scroll_and_button_input() {
+    let Fixture {
+        scene, state, b, ..
+    } = fixture(CanvasMode::Graph, true);
+    let (mut cx, window, view) = open_canvas(scene, state);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let zoom_in = "canvas-zoom-in";
+        let button = window.find(zoom_in).bounds().center();
+        let file = NodeId::File(b);
+        let center = view
+            .read(cx)
+            .snapshot()
+            .expect("кадр")
+            .nodes()
+            .iter()
+            .find(|node| node.id() == &file)
+            .expect("видимый файл")
+            .bounds()
+            .center();
+        let dx = f32::from(button.x) - center.x();
+        let dy = f32::from(button.y) - center.y();
+        window.dispatch_event(
+            ScrollEvent {
+                position: point(px(center.x()), px(center.y())),
+                delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        let position = CanvasPoint::new(f32::from(button.x), f32::from(button.y));
+        assert_eq!(
+            view.read(cx).snapshot().expect("кадр").hit_test(position),
+            Some(&file)
+        );
+        window.hover(zoom_in, cx);
+        assert!(view.read(cx).state().hovered_file().is_none());
+        let previous = view.read(cx).state().camera().offset().x();
+        window.scroll(zoom_in, ScrollDelta::Pixels(point(px(10.0), px(0.0))), cx);
+        assert!((view.read(cx).state().camera().offset().x() - previous - 10.0).abs() < 0.001);
+        let previous = view.read(cx).state().camera().zoom();
+        window.click(zoom_in, cx);
+        let state = view.read(cx).state();
+        assert!(state.camera().zoom() > previous);
+        assert!(!state.selection().has_selection());
+    })
+    .expect("панель управления");
+}
+
+#[test]
+fn scene_changes_clear_hover_even_when_a_file_remains_under_the_pointer() {
+    let id = file("main.rs");
+    let mut delta = GraphDelta::default();
+    delta.set_file(
+        id.clone(),
+        FileGraph::new(ByteSize::new(1), BTreeMap::new()),
+    );
+    let mut graph = StaticGraph::default();
+    graph
+        .apply(GraphRevision::INITIAL, delta)
+        .expect("граф с одним файлом");
+    let graph = Arc::new(graph);
+    let scene = CanvasScene::new(
+        Arc::clone(&graph),
+        BTreeMap::new(),
+        Viewport::new(1024.0, 768.0),
+    )
+    .expect("сцена с одним файлом");
+    let (mut cx, window, view) = open_canvas(scene, CanvasState::default());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let center = CanvasPoint::new(512.0, 384.0);
+        let assert_file_at_center = |cx: &App| {
+            assert_eq!(
+                view.read(cx).snapshot().expect("кадр").hit_test(center),
+                Some(&NodeId::File(id.clone()))
+            );
+        };
+        assert_file_at_center(cx);
+        move_pointer(window, cx, (center, Modifiers::default()));
+        assert_eq!(view.read(cx).state().hovered_file(), Some(&id));
+
+        view.update(cx, |view, cx| view.set_mode(CanvasMode::TreeMap, cx));
+        assert_file_at_center(cx);
+        assert!(view.read(cx).state().hovered_file().is_none());
+        window.render_frame(cx);
+        move_pointer(window, cx, (center, Modifiers::default()));
+        assert_eq!(view.read(cx).state().hovered_file(), Some(&id));
+
+        let replacement = CanvasContent::new(graph, BTreeMap::new(), Default::default());
+        view.update(cx, |view, cx| view.set_content(replacement, cx));
+        assert_file_at_center(cx);
+        assert!(view.read(cx).state().hovered_file().is_none());
+    })
+    .expect("смена сцены с неподвижным указателем");
+}
+
+fn open_canvas(
+    scene: CanvasScene,
+    state: CanvasState,
+) -> (
+    HeadlessAppContext,
+    gpui_kit::AnyWindowHandle,
+    gpui_kit::Entity<CanvasView>,
+) {
+    let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(Assets));
+    let mut canvas = None;
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::bind_keys(cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1024.0), px(768.0)),
+                ))),
+                show: false,
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                let view = cx.new(|cx| {
+                    let mut view = CanvasView::new(window, cx);
+                    view.scene = Some(scene);
+                    view.state = state;
+                    view.fit_all(cx);
+                    view
+                });
+                canvas = Some(view.clone());
+                cx.new(|_| FittedCanvas(view))
+            },
+        )
+        .expect("headless canvas")
+    });
+    (cx, window, canvas.expect("canvas created"))
+}
+
 struct FittedCanvas(gpui_kit::Entity<CanvasView>);
 
 impl Render for FittedCanvas {
@@ -652,16 +1146,7 @@ impl Render for FittedCanvas {
 
 fn click(window: &mut Window, cx: &mut App, center: CanvasPoint, modifiers: Modifiers) {
     let position = point(px(center.x()), px(center.y()));
-    window.dispatch_event(
-        MouseMoveEvent {
-            position,
-            modifiers,
-            pressed_button: None,
-        }
-        .to_platform_input(),
-        cx,
-    );
-    window.render_frame(cx);
+    move_pointer(window, cx, (center, modifiers));
     window.dispatch_event(
         MouseDownEvent {
             position,
@@ -679,6 +1164,19 @@ fn click(window: &mut Window, cx: &mut App, center: CanvasPoint, modifiers: Modi
             modifiers,
             button: MouseButton::Left,
             click_count: 1,
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
+fn move_pointer(window: &mut Window, cx: &mut App, (center, modifiers): (CanvasPoint, Modifiers)) {
+    window.dispatch_event(
+        MouseMoveEvent {
+            position: point(px(center.x()), px(center.y())),
+            modifiers,
+            pressed_button: None,
         }
         .to_platform_input(),
         cx,

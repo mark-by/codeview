@@ -1,6 +1,10 @@
-use codeview_canvas::CanvasStatus;
+use codeview_canvas::{CanvasStatus, DisplayFilters};
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, StyledExt as _, WindowExt as _, checkbox::Checkbox, v_flex,
+    ActiveTheme, Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _,
+    button::Button,
+    checkbox::Checkbox,
+    menu::{DropdownMenu as _, PopupMenuItem},
+    v_flex,
 };
 use gpui_kit::*;
 
@@ -54,7 +58,8 @@ impl CodeView {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child("Hides dependency lines without rearranging files."),
-                    ),
+                    )
+                    .child(self.ordinary_edge_limit_control("settings-ordinary-edge-limit", cx)),
             )
     }
 
@@ -81,6 +86,54 @@ impl CodeView {
                     canvas.set_dependencies_visible(*visible, cx)
                 });
             })
+    }
+
+    pub(super) fn ordinary_edge_limit_control(
+        &self,
+        id: &'static str,
+        cx: &App,
+    ) -> impl IntoElement {
+        let canvas = self.canvas.read(cx);
+        let limit = canvas.state().filters().display().ordinary_edge_limit();
+        let entity = self.canvas.clone();
+        v_flex()
+            .gap_1()
+            .child(
+                Button::new(id)
+                    .small()
+                    .outline()
+                    .label(format!("Max visible edges: {limit}"))
+                    .icon(IconName::ChevronDown)
+                    .disabled(canvas.status() != CanvasStatus::Ready)
+                    .dropdown_menu(move |menu, _, cx| {
+                        let current = entity
+                            .read(cx)
+                            .state()
+                            .filters()
+                            .display()
+                            .ordinary_edge_limit();
+                        DisplayFilters::ORDINARY_EDGE_LIMIT_PRESETS
+                            .into_iter()
+                            .fold(menu, |menu, preset| {
+                                let canvas = entity.clone();
+                                menu.item(
+                                    PopupMenuItem::new(preset.to_string())
+                                        .checked(preset == current)
+                                        .on_click(move |_, _, cx| {
+                                            canvas.update(cx, |canvas, cx| {
+                                                canvas.set_ordinary_edge_limit(preset, cx);
+                                            });
+                                        }),
+                                )
+                            })
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Zoomed-out bundles count as one line. Selected files show all their edges."),
+            )
     }
 }
 

@@ -10,7 +10,7 @@ const FADE_END: f32 = 5.0;
 const RECOVERY_START: [f32; 5] = [0.125, 0.10, 0.08, 0.065, 0.05];
 pub(crate) const MIN_COVERAGE: f32 = 0.002;
 
-pub(super) type Levels = [u8; 5];
+pub(crate) type Levels = [u8; 5];
 
 pub(crate) struct CrowdCoverage {
     density: [f32; 34],
@@ -33,7 +33,7 @@ impl CrowdCoverage {
         Self { density, recovery }
     }
 
-    pub(super) fn for_edge(&self, levels: Levels, pair_count: usize) -> Option<[f32; 5]> {
+    pub(crate) fn for_edge(&self, levels: Levels, pair_count: usize) -> Option<[f32; 5]> {
         let tier = pair_count.max(1).ilog2() as usize;
         let recovery = self
             .recovery
@@ -61,13 +61,23 @@ fn smoothstep(start: f32, end: f32, value: f32) -> f32 {
 }
 
 pub(crate) fn mark(edges: &mut [EdgeGeometry]) {
-    let mut ranked: Vec<_> = edges.iter_mut().enumerate().collect();
-    ranked.sort_unstable_by_key(|(i, edge)| (std::cmp::Reverse(edge.pair_count), *i));
+    let marks = levels(edges, |edge| edge.pair_count, EdgeGeometry::samples);
+    for (edge, levels) in edges.iter_mut().zip(marks) {
+        edge.crowd = levels;
+    }
+}
+
+pub(crate) fn levels<T>(
+    routes: &[T],
+    strength: impl Fn(&T) -> usize,
+    points: impl Fn(&T) -> [CanvasPoint; 5],
+) -> Vec<Levels> {
+    let mut ranked: Vec<_> = routes.iter().enumerate().collect();
+    ranked.sort_unstable_by_key(|(i, route)| (std::cmp::Reverse(strength(route)), *i));
     let mut samples = Vec::with_capacity(ranked.len() * 5);
-    for (rank, (_, edge)) in ranked.iter().enumerate() {
+    for (rank, (_, route)) in ranked.iter().enumerate() {
         samples.extend(
-            edge.world
-                .samples()
+            points(route)
                 .into_iter()
                 .enumerate()
                 .map(|(sample, point)| Sample {
@@ -82,9 +92,13 @@ pub(crate) fn mark(edges: &mut [EdgeGeometry]) {
     samples.sort_unstable_by_key(|sample| (sample.key, sample.member.rank));
     let mut levels = vec![[0; 5]; ranked.len()];
     group(&samples, &mut levels);
-    for ((_, edge), result) in ranked.into_iter().zip(levels) {
-        edge.crowd = result;
+    let mut ordered = vec![[0; 5]; ranked.len()];
+    for ((index, _), result) in ranked.into_iter().zip(levels) {
+        if let Some(slot) = ordered.get_mut(index) {
+            *slot = result;
+        }
     }
+    ordered
 }
 
 #[derive(Clone, Copy)]

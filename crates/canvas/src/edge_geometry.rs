@@ -19,6 +19,7 @@ pub(crate) struct EdgeGeometry {
     source: NodeId,
     target: NodeId,
     world: EdgeCurve,
+    cards: [CanvasRect; 2],
     count: usize,
     pair_count: usize,
     source_row: Option<usize>,
@@ -53,6 +54,7 @@ impl EdgeGeometry {
                 ];
                 edges.push(Self {
                     world: EdgeCurve::new(endpoints, 1.0),
+                    cards: [source, target],
                     source: edge.source().clone(),
                     target: edge.target().clone(),
                     count,
@@ -92,12 +94,56 @@ impl EdgeGeometry {
         self.world.hull()
     }
 
+    pub(super) const fn world_endpoints(&self) -> [CanvasPoint; 2] {
+        self.world.endpoints()
+    }
+
+    pub(super) fn polygon(&self) -> [CanvasPoint; 4] {
+        let [a, d] = self.world.endpoints();
+        let [b, c] = self.world.controls;
+        [a, b, c, d]
+    }
+
+    pub(super) fn samples(&self) -> [CanvasPoint; 5] {
+        self.world.samples()
+    }
+
+    pub(super) fn touches_selection(&self, selection: &crate::Selection) -> bool {
+        selection.is_node_selected(&self.source) || selection.is_node_selected(&self.target)
+    }
+
+    pub(crate) const fn strength(&self) -> (usize, usize) {
+        (self.pair_count, self.count)
+    }
+
+    pub(super) fn visible_card_count(&self, viewport: CanvasRect) -> u8 {
+        let [source, target] = self.cards;
+        u8::from(source.intersects(viewport)).saturating_add(u8::from(target.intersects(viewport)))
+    }
+
+    pub(super) fn visible_files(&self, viewport: CanvasRect) -> impl Iterator<Item = &FileId> {
+        [&self.source, &self.target]
+            .into_iter()
+            .zip(self.cards)
+            .filter_map(move |(node, card)| match node {
+                NodeId::File(file) if card.intersects(viewport) => Some(file),
+                NodeId::File(_) | NodeId::Folder(_) => None,
+            })
+    }
+
+    pub(super) fn touches_file(&self, file: &FileId) -> bool {
+        [&self.source, &self.target]
+            .into_iter()
+            .any(|node| matches!(node, NodeId::File(endpoint) if endpoint == file))
+    }
+
     #[cfg(test)]
     fn visible(&self, camera: &Camera, viewport: CanvasRect) -> Option<RenderEdge> {
-        self.visible_with(
-            &EdgeFrame::new(camera, viewport),
+        self.visible_geometry(
+            &EdgeFrame::new(camera, viewport, usize::MAX),
             EdgeCoverage::Sampled([1.0; 5]),
         )
+        .map(|geometry| self.render(geometry, 0))
     }
 
     pub(crate) fn coverage(
@@ -126,41 +172,69 @@ impl EdgeGeometry {
         }
     }
 
-    pub(crate) fn visible_with(
+    pub(crate) fn visible_geometry(
         &self,
         frame: &EdgeFrame<'_>,
         coverage: EdgeCoverage,
-    ) -> Option<RenderEdge> {
+    ) -> Option<EdgePathGeometry> {
+        self.geometry_with_ink(
+            frame,
+            RouteInk {
+                coverage,
+                width: self.width,
+            },
+        )
+    }
+
+    pub(super) fn geometry_with_ink(
+        &self,
+        frame: &EdgeFrame<'_>,
+        ink: RouteInk,
+    ) -> Option<EdgePathGeometry> {
         let geometry = EdgePathGeometry {
             curve: self.world.to_screen(frame.camera),
-            width: self.width,
+            width: ink.width,
             arrow_length: frame.arrow_length,
-            coverage,
+            coverage: ink.coverage,
         };
-        geometry.intersects(frame.viewport).then(|| RenderEdge {
+        geometry.intersects(frame.viewport).then_some(geometry)
+    }
+
+    pub(crate) fn render(&self, geometry: EdgePathGeometry, route: usize) -> RenderEdge {
+        RenderEdge {
+            route,
             source: self.source.clone(),
             target: self.target.clone(),
             world_endpoints: self.world.endpoints(),
             geometry,
             count: self.count,
             source_row: self.source_row,
-        })
+        }
     }
 }
 
 pub(crate) struct EdgeFrame<'a> {
-    camera: &'a Camera,
-    viewport: CanvasRect,
+    pub(super) camera: &'a Camera,
+    pub(super) viewport: CanvasRect,
+    pub(super) ordinary_limit: usize,
+    pub(super) hovered_file: Option<&'a FileId>,
     arrow_length: f32,
 }
 
 impl<'a> EdgeFrame<'a> {
-    pub(crate) fn new(camera: &'a Camera, viewport: CanvasRect) -> Self {
+    pub(crate) fn new(camera: &'a Camera, viewport: CanvasRect, ordinary_limit: usize) -> Self {
         Self {
             camera,
             viewport,
+            ordinary_limit,
+            hovered_file: None,
             arrow_length: arrow_length(camera.zoom()),
         }
+    }
+
+    pub(super) const fn with_hovered_file(mut self, file: Option<&'a FileId>) -> Self {
+        self.hovered_file = file;
+        self
     }
 }
 
@@ -178,6 +252,21 @@ pub(crate) enum EdgeCoverage {
     SelectedFile,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct RouteInk {
+    pub(super) coverage: EdgeCoverage,
+    pub(super) width: f32,
+}
+
+impl RouteInk {
+    pub(super) fn for_count(coverage: EdgeCoverage, count: usize) -> Self {
+        Self {
+            coverage,
+            width: stroke_width(count),
+        }
+    }
+}
+
 /// Координаты кривой и экранная ширина её штриха.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct EdgePathGeometry {
@@ -188,6 +277,13 @@ pub(super) struct EdgePathGeometry {
 }
 
 impl EdgePathGeometry {
+    pub(super) const fn route_ink(self) -> RouteInk {
+        RouteInk {
+            coverage: self.coverage,
+            width: self.width,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn new(endpoints: [CanvasPoint; 2], zoom: f32, coverage: [f32; 5]) -> Self {
         Self {
@@ -339,21 +435,28 @@ pub(crate) fn padded(bounds: CanvasRect, amount: f32) -> CanvasRect {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod fairness;
+
     use codeview_graph::{FolderId, NodeId};
     use codeview_model::{FileId, RootId, SymbolId};
 
     use super::{
-        BACK_HANDLE, Camera, CanvasPoint, CanvasRect, EdgeCurve, EdgeGeometry, controls,
+        BACK_HANDLE, Camera, CanvasPoint, CanvasRect, EdgeCurve, EdgeFrame, EdgeGeometry, controls,
         stroke_width,
     };
     use crate::{CanvasDelta, Selection, index::IndexedEdges};
 
+    fn test_root() -> RootId {
+        RootId::from_uuid(Default::default())
+    }
+
     fn backwards_edge(start: CanvasPoint, end: CanvasPoint, count: usize) -> EdgeGeometry {
-        let root = RootId::from_uuid(Default::default());
+        let root = test_root();
         EdgeGeometry {
             source: NodeId::Folder(FolderId::new(root, "source".parse().expect("папка source"))),
             target: NodeId::Folder(FolderId::new(root, "target".parse().expect("папка target"))),
             world: EdgeCurve::new([start, end], 1.0),
+            cards: [start, end].map(|point| CanvasRect::between(point, point)),
             count,
             pair_count: count,
             source_row: None,
@@ -369,7 +472,7 @@ pub(crate) mod tests {
             1,
         );
         edge.target = NodeId::File(FileId::new(
-            RootId::from_uuid(Default::default()),
+            test_root(),
             "target.rs".parse().expect("путь выбранного файла"),
         ));
         let mut selection = Selection::default();
@@ -378,11 +481,13 @@ pub(crate) mod tests {
         assert!(camera.zoom_by(0.1));
         let viewport = CanvasRect::new(CanvasPoint::default(), 720.0, 40.0);
         IndexedEdges::new(vec![edge])
-            .visible((&camera, viewport), &selection)
+            .visible(&EdgeFrame::new(&camera, viewport, usize::MAX), &selection)
             .into_iter()
             .next()
             .expect("выбранная длинная связь")
     }
+
+    mod bundles;
 
     #[test]
     fn backwards_curve_entering_viewport_beyond_both_endpoints_is_kept() {
@@ -395,10 +500,152 @@ pub(crate) mod tests {
 
         assert_eq!(
             IndexedEdges::new(vec![edge])
-                .visible((&Camera::default(), viewport), &Selection::default())
+                .visible(
+                    &EdgeFrame::new(&Camera::default(), viewport, 1),
+                    &Selection::default(),
+                )
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn far_bundles_fill_budget_after_merging_different_cards_and_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let hovered = FileId::new(test_root(), "hover.rs".parse()?);
+        let mut routes = Vec::new();
+        for (row, (y, count)) in [(10., 2), (11., 3), (12., 1), (200., 4)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut route =
+                backwards_edge(CanvasPoint::new(0., y), CanvasPoint::new(1000., y), count);
+            route.source_row = Some(row);
+            route.pair_count = 12;
+            if row == 2 {
+                route.source = NodeId::File(hovered.clone());
+            }
+            routes.push(route);
+        }
+        let edges = IndexedEdges::new(routes);
+        let mut camera = Camera::default();
+        assert!(camera.zoom_by(0.04));
+        let viewport = CanvasRect::new(CanvasPoint::default(), 100., 100.);
+        let ordinary = Selection::default();
+        let frame = EdgeFrame::new(&camera, viewport, 2).with_hovered_file(Some(&hovered));
+        let visible = edges.visible(&frame, &ordinary);
+        let [first, second] = visible.as_slice() else {
+            return Err("нужны два маршрута".into());
+        };
+        assert_eq!(
+            (first.source_row(), first.count(), second.count()),
+            (Some(2), 6, 4)
+        );
+        assert!((first.geometry.width() - 6_f32.sqrt()).abs() < 0.001);
+        Ok(())
+    }
+
+    #[test]
+    fn overview_budget_prefers_strong_visible_pairs_without_reordering_draws() {
+        let route = |y, pair_count, count| {
+            let mut edge = backwards_edge(
+                CanvasPoint::new(-200.0, y),
+                CanvasPoint::new(200.0, y),
+                count,
+            );
+            edge.pair_count = pair_count;
+            edge
+        };
+        let edges = IndexedEdges::new(vec![
+            route(10.0, 5, 2),
+            route(20.0, 4, 4),
+            route(30.0, 5, 2),
+            route(40.0, 5, 4),
+            route(-8.0, 10, 10),
+        ]);
+        let viewport = CanvasRect::new(CanvasPoint::default(), 100.0, 100.0);
+
+        let visible = edges.visible(
+            &EdgeFrame::new(&Camera::default(), viewport, 2),
+            &Selection::default(),
+        );
+
+        assert_eq!(
+            visible
+                .iter()
+                .map(crate::RenderEdge::start)
+                .collect::<Vec<_>>(),
+            [
+                CanvasPoint::new(-200.0, 10.0),
+                CanvasPoint::new(-200.0, 40.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn outgoing_route_projects_against_current_camera_after_leaving_target_set() {
+        let edge = backwards_edge(
+            CanvasPoint::new(-20.0, 40.0),
+            CanvasPoint::new(120.0, 40.0),
+            1,
+        );
+        let edges = IndexedEdges::new(vec![edge]);
+        let viewport = CanvasRect::new(CanvasPoint::default(), 100.0, 100.0);
+        let mut camera = Camera::default();
+        let first = edges.visible(&EdgeFrame::new(&camera, viewport, 1), &Selection::default());
+        let [route] = first.as_slice() else {
+            panic!("один маршрут до смещения")
+        };
+
+        assert!(camera.pan_by(CanvasDelta::new(15.0, 20.0)));
+        let moved = EdgeFrame::new(&camera, viewport, 0);
+        assert_eq!(edges.visible(&moved, &Selection::default()), []);
+        let (_, outgoing) = edges
+            .paint_route(route.route, &moved, route.geometry.route_ink())
+            .expect("уходящий маршрут всё ещё пересекает viewport");
+        assert_eq!(
+            outgoing.endpoints(),
+            [CanvasPoint::new(-5.0, 60.0), CanvasPoint::new(135.0, 60.0)]
+        );
+    }
+
+    #[test]
+    fn budget_prefers_partially_visible_cards_to_stronger_crossing_routes() {
+        let through = backwards_edge(
+            CanvasPoint::new(-200.0, 20.0),
+            CanvasPoint::new(200.0, 20.0),
+            12,
+        );
+        let mut one_card = backwards_edge(
+            CanvasPoint::new(-200.0, 40.0),
+            CanvasPoint::new(80.0, 40.0),
+            6,
+        );
+        one_card.cards[1] = CanvasRect::new(CanvasPoint::new(80.0, 30.0), 50.0, 20.0);
+        let mut two_cards = backwards_edge(
+            CanvasPoint::new(130.0, 65.0),
+            CanvasPoint::new(-20.0, 65.0),
+            1,
+        );
+        two_cards.cards = [
+            CanvasRect::new(CanvasPoint::new(80.0, 55.0), 50.0, 20.0),
+            CanvasRect::new(CanvasPoint::new(-20.0, 55.0), 50.0, 20.0),
+        ];
+        let edges = IndexedEdges::new(vec![through, one_card, two_cards]);
+        let viewport = CanvasRect::new(CanvasPoint::default(), 100.0, 100.0);
+        let camera = Camera::default();
+        let selection = Selection::default();
+
+        for (limit, expected) in [(1, &[1][..]), (2, &[6, 1][..]), (3, &[12, 6, 1][..])] {
+            let visible = edges.visible(&EdgeFrame::new(&camera, viewport, limit), &selection);
+            assert_eq!(
+                visible
+                    .iter()
+                    .map(crate::RenderEdge::count)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -411,7 +658,10 @@ pub(crate) mod tests {
 
         assert_eq!(
             IndexedEdges::new(vec![edge])
-                .visible((&Camera::default(), viewport), &Selection::default())
+                .visible(
+                    &EdgeFrame::new(&Camera::default(), viewport, usize::MAX),
+                    &Selection::default(),
+                )
                 .len(),
             1
         );
@@ -468,7 +718,7 @@ pub(crate) mod tests {
         let selection = Selection::default();
         let visible = |camera: &Camera| {
             edges
-                .visible((camera, viewport), &selection)
+                .visible(&EdgeFrame::new(camera, viewport, usize::MAX), &selection)
                 .into_iter()
                 .map(|edge| edge.source().clone())
                 .collect::<Vec<_>>()
@@ -489,18 +739,77 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn hover_restores_crowd_hidden_incident_routes_within_the_ordinary_budget() {
+        let hovered = FileId::new(test_root(), "hovered.rs".parse().expect("путь файла"));
+        let route = |count: u16| {
+            // Соседние маршруты конкурируют за квоту плотности, но не за одну геометрическую группу.
+            let y = f32::from(count) * 600.0;
+            backwards_edge(
+                CanvasPoint::new(0.0, y),
+                CanvasPoint::new(1000.0, y),
+                usize::from(count),
+            )
+        };
+        let mut incoming = route(2);
+        incoming.target = NodeId::File(hovered.clone());
+        let mut outgoing = route(1);
+        outgoing.source = NodeId::File(hovered.clone());
+        let selected_source = NodeId::File(FileId::new(
+            hovered.root(),
+            "selected.rs".parse().expect("путь выбранного файла"),
+        ));
+        let mut strongest = route(4);
+        strongest.source = selected_source.clone();
+        let edges = IndexedEdges::new(vec![strongest, route(3), incoming, outgoing]);
+        let mut camera = Camera::default();
+        assert!(camera.zoom_by(0.002));
+        let viewport = CanvasRect::new(CanvasPoint::new(-1.0, -1.0), 10.0, 10.0);
+        let frame = EdgeFrame::new(&camera, viewport, 1);
+        let mut selection = Selection::default();
+
+        let baseline = edges.visible(&EdgeFrame::new(&camera, viewport, 4), &selection);
+        assert_eq!(
+            baseline
+                .iter()
+                .map(crate::RenderEdge::count)
+                .collect::<Vec<_>>(),
+            [4, 3]
+        );
+        let hover_frame = EdgeFrame::new(&camera, viewport, 1).with_hovered_file(Some(&hovered));
+        let visible = edges.visible(&hover_frame, &selection);
+        let [edge] = visible.as_slice() else {
+            panic!("наведение не должно превышать лимит");
+        };
+        assert_eq!(edge.target(), &NodeId::File(hovered.clone()));
+        assert_eq!(edge.geometry.coverage(), [1.0; 5]);
+        assert!(!edge.geometry.is_file_focused());
+        let hidden = EdgeFrame::new(&camera, viewport, 0).with_hovered_file(Some(&hovered));
+        assert_eq!(edges.visible(&hidden, &selection), []);
+
+        selection.replace_node(selected_source);
+        let selected = edges.visible(&hover_frame, &selection);
+        let [edge] = selected.as_slice() else {
+            panic!("выбор файла скрывает остальные связи");
+        };
+        assert_eq!(edge.count(), 4);
+        assert!(edge.geometry.is_file_focused());
+        selection.clear();
+        assert_eq!(edges.visible(&frame, &selection).first(), baseline.first());
+    }
+
+    #[test]
     fn selecting_an_endpoint_restores_its_thinned_dependency() {
         let (edges, camera, viewport, sources) = dense_overview();
         let mut selection = Selection::default();
         assert!(
             !edges
-                .visible((&camera, viewport), &selection)
+                .visible(&EdgeFrame::new(&camera, viewport, usize::MAX), &selection,)
                 .iter()
                 .any(|edge| edge.source() == &sources[8])
         );
         selection.replace_node(sources[8].clone());
         let selected = edges
-            .visible((&camera, viewport), &selection)
+            .visible(&EdgeFrame::new(&camera, viewport, usize::MAX), &selection)
             .into_iter()
             .find(|edge| edge.source() == &sources[8])
             .expect("выделенная зависимость не прореживается");
@@ -516,15 +825,18 @@ pub(crate) mod tests {
         let target = NodeId::File(file.clone());
         let (edges, camera, viewport, sources) = dense_overview_with_target(target.clone());
         let mut selection = Selection::default();
-        let overview = edges.visible((&camera, viewport), &selection);
+        let overview = edges.visible(&EdgeFrame::new(&camera, viewport, usize::MAX), &selection);
         assert!(!overview.iter().any(|edge| edge.target() == &target));
 
         selection.replace_symbol(SymbolId::new(file, vec!["run".into()]).expect("символ"));
-        assert_eq!(edges.visible((&camera, viewport), &selection), overview);
+        assert_eq!(
+            edges.visible(&EdgeFrame::new(&camera, viewport, usize::MAX), &selection,),
+            overview
+        );
 
         selection.replace_node(target.clone());
         selection.toggle_node(sources[9].clone());
-        let focused = edges.visible((&camera, viewport), &selection);
+        let focused = edges.visible(&EdgeFrame::new(&camera, viewport, 0), &selection);
         let [edge] = focused.as_slice() else {
             panic!("должна остаться ровно одна входящая связь: {focused:?}");
         };
@@ -532,7 +844,10 @@ pub(crate) mod tests {
         assert_eq!(edge.geometry.coverage(), [1.0; 5]);
 
         selection.clear();
-        assert_eq!(edges.visible((&camera, viewport), &selection), overview);
+        assert_eq!(
+            edges.visible(&EdgeFrame::new(&camera, viewport, usize::MAX), &selection,),
+            overview
+        );
     }
 
     fn dense_overview() -> (IndexedEdges, Camera, CanvasRect, [NodeId; 10]) {
@@ -557,7 +872,11 @@ pub(crate) mod tests {
         let dense = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
         let mut edges: Vec<_> = (10_u16..)
             .zip(dense)
-            .map(|(y, name)| edge(name, f32::from(y) * 8.0))
+            .map(|(y, name)| {
+                let mut route = edge(name, f32::from(y) * 8.0);
+                route.world.controls[0].x += f32::from(y - 10) * 600.0;
+                route
+            })
             .chain([edge("isolated", 30_000.0)])
             .collect();
         edges.get_mut(8).expect("девятая плотная связь").target = target;
@@ -584,7 +903,10 @@ pub(crate) mod tests {
 
         assert_eq!(
             IndexedEdges::new(vec![edge])
-                .visible((&Camera::default(), viewport), &Selection::default())
+                .visible(
+                    &EdgeFrame::new(&Camera::default(), viewport, usize::MAX),
+                    &Selection::default(),
+                )
                 .len(),
             1
         );

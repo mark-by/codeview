@@ -11,11 +11,12 @@ use codeview_model::{FileId, RelativePath};
 use rstar::RTree;
 
 use crate::{
-    CanvasState, ExpansionState, LayoutFilters, Prepare, RenderSnapshot, SourceExcerpt, Viewport,
+    CanvasPoint, CanvasRect, CanvasState, ExpansionState, LayoutFilters, Prepare, RenderSnapshot,
+    SourceExcerpt, Viewport,
     edge_geometry::EdgeGeometry,
     folder_frames::FolderFrames,
     index::{IndexedEdges, IndexedNode},
-    snapshot::spatial_nodes,
+    snapshot::{hit_node, spatial_nodes},
 };
 
 /// Активное представление одного и того же исходного graph.
@@ -88,7 +89,7 @@ pub struct CanvasScene {
     snapshot: Arc<RenderSnapshot>,
     spatial: RTree<IndexedNode>,
     folder_frames: FolderFrames,
-    edges: IndexedEdges,
+    edges: Arc<IndexedEdges>,
 }
 
 impl CanvasScene {
@@ -134,7 +135,7 @@ impl CanvasScene {
             snapshot: empty_snapshot(viewport),
             spatial: RTree::new(),
             folder_frames: FolderFrames::default(),
-            edges: IndexedEdges::default(),
+            edges: Arc::default(),
         };
         scene.refresh(&state, viewport)?;
         Ok(scene)
@@ -167,10 +168,15 @@ impl CanvasScene {
             CanvasMode::TreeMap => self.tree.snapshot(),
         };
         if layout_changed {
+            self.edges.cancel_bundles();
             self.spatial = spatial_nodes(&self.projection, layout);
             self.folder_frames = FolderFrames::new(&self.projection, self.mode);
             let sources = (self.mode == CanvasMode::Graph).then_some(self.sources.as_ref());
-            self.edges = IndexedEdges::new(EdgeGeometry::build(&self.projection, layout, sources));
+            self.edges = Arc::new(IndexedEdges::new(EdgeGeometry::build(
+                &self.projection,
+                layout,
+                sources,
+            )));
         }
         self.snapshot = Arc::new(RenderSnapshot::prepare(Prepare {
             folder_frames: &self.folder_frames,
@@ -180,9 +186,10 @@ impl CanvasScene {
             sources: &self.sources,
             dirty_folders: &self.dirty_folders,
             selection: state.selection(),
+            hovered_file: state.hovered_file(),
             camera: state.camera(),
             viewport,
-            dependencies_visible: state.filters().display().dependencies_visible(),
+            display: state.filters().display(),
             mode: self.mode,
         }));
         Ok(())
@@ -240,6 +247,23 @@ impl CanvasScene {
         match self.mode {
             CanvasMode::Graph => self.code.snapshot().rect(id),
             CanvasMode::TreeMap => self.tree.snapshot().rect(id),
+        }
+    }
+
+    pub(crate) fn file_at(&self, point: CanvasPoint, state: &CanvasState) -> Option<&FileId> {
+        let (mode, expansion, filters) = self.layout_key.as_ref()?;
+        if *mode != self.mode
+            || expansion != state.expansion()
+            || filters != state.filters().layout()
+        {
+            return None;
+        }
+        let world = CanvasRect::new(point, 0.0, 0.0)
+            .to_world(state.camera())
+            .origin();
+        match hit_node(&self.spatial, world)? {
+            NodeId::File(file) => Some(file),
+            NodeId::Folder(_) => None,
         }
     }
 
@@ -343,13 +367,14 @@ fn empty_snapshot(viewport: Viewport) -> Arc<RenderSnapshot> {
         folder_frames: &FolderFrames::default(),
         layout: &layout,
         spatial: &spatial,
-        edges: &IndexedEdges::default(),
+        edges: &Arc::default(),
         sources: &sources,
         dirty_folders: &BTreeSet::new(),
         selection: state.selection(),
+        hovered_file: None,
         camera: state.camera(),
         viewport,
-        dependencies_visible: true,
+        display: state.filters().display(),
         mode: CanvasMode::Graph,
     }))
 }

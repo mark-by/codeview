@@ -1,4 +1,6 @@
-use codeview_canvas::{CanvasDelta, CanvasMode, CanvasStatus, CanvasView, ExpansionState};
+use codeview_canvas::{
+    CanvasDelta, CanvasMode, CanvasStatus, CanvasView, DisplayFilters, ExpansionState,
+};
 use codeview_graph::FolderId;
 use codeview_model::{FileId, RelativePath};
 use codeview_persistence::{
@@ -34,16 +36,19 @@ impl CodeView {
     }
 
     pub(super) fn restore_canvas_state(canvas: &mut CanvasView, settings: &WorkspaceSettings) {
-        canvas
-            .state_mut()
-            .filters_mut()
-            .display_mut()
-            .set_dependencies_visible(
-                !settings
-                    .filters()
-                    .display()
-                    .is_active(HIDE_DEPENDENCIES_FILTER),
-            );
+        let display = canvas.state_mut().filters_mut().display_mut();
+        display.set_dependencies_visible(
+            !settings
+                .filters()
+                .display()
+                .is_active(HIDE_DEPENDENCIES_FILTER),
+        );
+        display.set_ordinary_edge_limit(
+            settings
+                .filters()
+                .ordinary_edge_limit()
+                .unwrap_or_else(|| DisplayFilters::default().ordinary_edge_limit()),
+        );
         canvas
             .state_mut()
             .filters_mut()
@@ -199,7 +204,12 @@ fn save_expansion(settings: &mut WorkspaceSettings, canvas: &CanvasView) {
 }
 
 fn save_filters(filters: &mut WorkspaceFilters, canvas: &CanvasView) {
-    if !canvas.state().filters().display().dependencies_visible() {
+    let display = canvas.state().filters().display();
+    let limit = display.ordinary_edge_limit();
+    filters.set_ordinary_edge_limit(
+        (limit != DisplayFilters::default().ordinary_edge_limit()).then_some(limit),
+    );
+    if !display.dependencies_visible() {
         filters.display_mut().activate(HIDE_DEPENDENCIES_FILTER);
     } else {
         filters.display_mut().deactivate(HIDE_DEPENDENCIES_FILTER);

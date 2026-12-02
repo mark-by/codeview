@@ -6,9 +6,9 @@ use gpui_kit::component::{ActiveTheme, StyledExt as _, ThemeStyled as _};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
 use crate::{
-    CanvasContent, CanvasMode, CanvasScene, CanvasState, CanvasTool, CodeRow, Selection, Viewport,
-    card_source::CodeTargets, edge::EdgeLayer, graph_labels, interaction::DragState,
-    node::render_node, surface::CanvasSurface,
+    CanvasContent, CanvasMode, CanvasPoint, CanvasScene, CanvasState, CanvasTool, CodeRow,
+    Selection, Viewport, card_source::CodeTargets, edge::EdgeView, graph_labels,
+    interaction::DragState, node::render_node, surface::CanvasSurface,
 };
 
 pub(super) const CANVAS_KEY_CONTEXT: &str = "CodeViewCanvas";
@@ -47,8 +47,11 @@ pub struct CanvasView {
     pub(crate) scene: Option<CanvasScene>,
     pub(crate) viewport: Viewport,
     pub(crate) drag: Option<DragState>,
-    focus_handle: FocusHandle,
+    pub(crate) pointer: Option<CanvasPoint>,
+    pub(super) focus_handle: FocusHandle,
     code_targets: Option<CodeTargets>,
+    edge_view: Entity<EdgeView>,
+    bundle_wait: Option<(crate::index::PendingBand, Task<()>)>,
 }
 
 impl std::fmt::Debug for CanvasView {
@@ -73,8 +76,11 @@ impl CanvasView {
             scene: None,
             viewport: Viewport::new(1024.0, 768.0),
             drag: None,
+            pointer: None,
             focus_handle,
             code_targets: None,
+            edge_view: cx.new(|_| EdgeView::default()),
+            bundle_wait: None,
         }
     }
 
@@ -122,12 +128,18 @@ impl CanvasView {
 
     /// Меняет empty/loading/ready представление без пересоздания view.
     pub fn set_status(&mut self, status: CanvasStatus, cx: &mut Context<'_, Self>) {
+        if status != CanvasStatus::Ready {
+            self.clear_pointer();
+            self.stop_waiting_for_bundles();
+        }
         self.status = status;
         cx.notify();
     }
 
     /// Показывает ошибку вместо неактуального canvas.
     pub fn set_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<'_, Self>) {
+        self.clear_pointer();
+        self.stop_waiting_for_bundles();
         self.error = Some(message.into());
         self.status = CanvasStatus::Error;
         cx.notify();
@@ -135,6 +147,7 @@ impl CanvasView {
 
     /// Устанавливает graph и уже загруженные source excerpts, затем вмещает содержимое.
     pub fn set_content(&mut self, content: CanvasContent, cx: &mut Context<'_, Self>) {
+        self.clear_pointer();
         match CanvasScene::from_content(content, self.viewport) {
             Ok(mut scene) => {
                 scene.set_mode(self.mode());
@@ -149,6 +162,9 @@ impl CanvasView {
 
     /// Переключает graph/tree map без изменения исходного graph.
     pub fn set_mode(&mut self, mode: CanvasMode, cx: &mut Context<'_, Self>) {
+        if self.mode() != mode {
+            self.clear_pointer();
+        }
         if let Some(scene) = &mut self.scene {
             scene.set_mode(mode);
             self.fit_all(cx);
@@ -190,6 +206,16 @@ impl CanvasView {
         self.refresh(cx);
     }
 
+    /// Обновляет лимит обычных связей без изменения layout или projection.
+    pub fn set_ordinary_edge_limit(&mut self, limit: usize, cx: &mut Context<'_, Self>) {
+        let display = self.state.filters_mut().display_mut();
+        let previous = display.ordinary_edge_limit();
+        display.set_ordinary_edge_limit(limit);
+        if display.ordinary_edge_limit() != previous {
+            self.refresh(cx);
+        }
+    }
+
     pub(super) fn set_tool(&mut self, tool: CanvasTool, cx: &mut Context<'_, Self>) {
         self.state.set_tool(tool);
         cx.notify();
@@ -217,21 +243,65 @@ impl CanvasView {
         }
     }
 
-    pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn prepare_frame(&mut self, cx: &mut Context<'_, Self>) {
         let Some(scene) = &mut self.scene else {
-            cx.notify();
             return;
         };
         match scene.refresh(&self.state, self.viewport) {
             Ok(()) => {
+                let snapshot = scene.snapshot();
+                self.edge_view
+                    .update(cx, |view, cx| view.set_snapshot(snapshot, cx));
+                let pending = snapshot.pending_band.clone();
+                self.await_bundles(pending, cx);
                 self.status = CanvasStatus::Ready;
                 self.error = None;
             }
             Err(error) => {
+                self.clear_pointer();
                 self.error = Some(error.to_string().into());
                 self.status = CanvasStatus::Error;
             }
         }
+    }
+
+    fn await_bundles(
+        &mut self,
+        pending: Option<crate::index::PendingBand>,
+        cx: &Context<'_, Self>,
+    ) {
+        let Some(pending) = pending else {
+            self.bundle_wait = None;
+            return;
+        };
+        if self
+            .bundle_wait
+            .as_ref()
+            .is_some_and(|(current, _)| current.ptr_eq(&pending))
+        {
+            return;
+        }
+        let signal = pending.clone();
+        let task = cx.spawn(async move |view, cx| {
+            if signal.await.is_ok() {
+                if let Err(error) = view.update(cx, Self::refresh) {
+                    tracing::trace!(%error, "canvas закрыт до публикации связей");
+                }
+            }
+        });
+        self.bundle_wait = Some((pending, task));
+    }
+
+    fn stop_waiting_for_bundles(&mut self) {
+        self.bundle_wait = None;
+        if let Some(snapshot) = self.snapshot() {
+            snapshot.edge_index.cancel_bundles();
+        }
+    }
+
+    pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
+        self.update_hovered_file();
+        self.prepare_frame(cx);
         cx.notify();
     }
 
@@ -297,7 +367,7 @@ impl CanvasView {
                     .filter(|node| is_backplate(node))
                     .map(|node| render_node(node, None, cx)),
             )
-            .child(EdgeLayer::new(snapshot.clone()))
+            .child(self.edge_view.clone())
             .children(
                 snapshot
                     .nodes()
@@ -324,11 +394,7 @@ impl CanvasView {
                         .bg(cx.theme().selection.opacity(0.25)),
                 )
             });
-        Some(CanvasSurface::new(
-            content.into_any_element(),
-            cx.entity().downgrade(),
-            self.focus_handle.clone(),
-        ))
+        Some(CanvasSurface::new(content.into_any_element(), self, cx))
     }
 }
 

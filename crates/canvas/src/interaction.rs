@@ -34,6 +34,38 @@ impl NodePress {
 }
 
 impl CanvasView {
+    pub(crate) fn clear_pointer(&mut self) {
+        self.pointer = None;
+        self.state.set_hovered_file(None);
+    }
+
+    pub(crate) fn update_hovered_file(&mut self) {
+        let file = self
+            .pointer
+            .filter(|&point| self.viewport.bounds().contains(point))
+            .and_then(|point| self.scene.as_ref()?.file_at(point, &self.state));
+        self.state.set_hovered_file(file);
+    }
+
+    pub(crate) fn hover_pointer(
+        &mut self,
+        (point, window): (Option<CanvasPoint>, &mut Window),
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.pointer = point;
+        let file = point
+            .and_then(|point| self.scene.as_ref()?.snapshot().hit_test(point))
+            .and_then(|node| match node {
+                NodeId::File(file) => Some(file),
+                NodeId::Folder(_) => None,
+            });
+        if self.state.set_hovered_file(file) {
+            self.prepare_frame(cx);
+            // Строки импортов меняются вместе со snapshot, но hover не сохраняет вид.
+            window.refresh();
+        }
+    }
+
     pub(crate) fn pointer_down(
         &mut self,
         point: CanvasPoint,
@@ -137,14 +169,15 @@ impl CanvasView {
         if self.status() != CanvasStatus::Ready {
             return;
         }
-        apply_scroll(
+        if apply_scroll(
             self.state.camera_mut(),
             point,
             event,
             window.rem_size(),
             event.modifiers.secondary(cx),
-        );
-        self.refresh(cx);
+        ) {
+            self.refresh(cx);
+        }
     }
 
     pub(crate) fn pinch(&mut self, point: CanvasPoint, delta: f32, cx: &mut Context<'_, Self>) {

@@ -1,3 +1,5 @@
+use codeview_model::FileId;
+
 use crate::{Camera, CanvasFilters, ExpansionState, Selection};
 
 /// Активный инструмент непосредственного взаимодействия с canvas.
@@ -15,12 +17,26 @@ pub enum CanvasTool {
 pub struct CanvasState {
     camera: Camera,
     selection: Selection,
+    hovered_file: Option<FileId>,
     expansion: ExpansionState,
     filters: CanvasFilters,
     tool: CanvasTool,
 }
 
 impl CanvasState {
+    /// Файл под указателем; это состояние не сохраняется.
+    pub const fn hovered_file(&self) -> Option<&FileId> {
+        self.hovered_file.as_ref()
+    }
+
+    pub(super) fn set_hovered_file(&mut self, file: Option<&FileId>) -> bool {
+        if self.hovered_file() == file {
+            return false;
+        }
+        self.hovered_file = file.cloned();
+        true
+    }
+
     /// Возвращает камеру без доступа к graph или layout.
     pub const fn camera(&self) -> &Camera {
         &self.camera

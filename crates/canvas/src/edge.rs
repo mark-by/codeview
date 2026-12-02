@@ -1,29 +1,177 @@
 mod curve;
 mod fade;
+#[cfg(test)]
+pub(super) mod paint_probe;
+mod temporal;
 
 use std::sync::Arc;
 
-use gpui_kit::*;
+use gpui_kit::{component::ActiveTheme, *};
 
 use crate::{
     CanvasPoint, CanvasRect, RenderEdge, RenderSnapshot,
-    edge_geometry::{crowd::MIN_COVERAGE, padded},
+    edge_geometry::{EdgeFrame, EdgePathGeometry, RouteInk, crowd::MIN_COVERAGE, padded},
     palette::dependency_edge,
 };
 
 use self::{
     curve::{Cubic, to_gpui},
     fade::MiddleFade,
+    temporal::RouteFades,
 };
 
-pub(crate) struct EdgeLayer {
-    snapshot: Arc<RenderSnapshot>,
+#[derive(Default)]
+pub(super) struct EdgeView {
+    snapshot: Option<Arc<RenderSnapshot>>,
+    fades: RouteFades,
+    immediate: bool,
+    frame_pending: bool,
 }
 
-impl EdgeLayer {
-    pub(crate) fn new(snapshot: Arc<RenderSnapshot>) -> Self {
-        Self { snapshot }
+impl EdgeView {
+    pub(super) fn set_snapshot(
+        &mut self,
+        snapshot: &Arc<RenderSnapshot>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|prev| Arc::ptr_eq(prev, snapshot))
+        {
+            return;
+        }
+        let same_layout = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|prev| Arc::ptr_eq(&prev.edge_index, &snapshot.edge_index));
+        let immediate = snapshot.edge_immediate || cx.reduce_motion();
+        let targets = targets(snapshot);
+        if immediate {
+            self.fades = RouteFades::default();
+        } else if self.immediate || !same_layout {
+            self.fades.reset(targets);
+        } else {
+            if self.snapshot.as_ref().is_some_and(|prev| {
+                prev.edge_camera != snapshot.edge_camera
+                    || prev.edge_viewport != snapshot.edge_viewport
+            }) {
+                let frame = edge_frame(snapshot);
+                self.fades.cull(|id, coverage| {
+                    snapshot
+                        .edge_index
+                        .paint_route(id, &frame, coverage)
+                        .is_some()
+                });
+            }
+            self.fades.retarget(
+                targets,
+                (cx.background_executor().now(), snapshot.edge_limit),
+            );
+        }
+        self.immediate = immediate;
+        self.snapshot = Some(Arc::clone(snapshot));
+        cx.notify();
     }
+
+    fn schedule_frame(&mut self, window: &mut Window, cx: &Context<'_, Self>) {
+        if self.frame_pending {
+            return;
+        }
+        self.frame_pending = true;
+        let view = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |view, cx| {
+                    view.frame_pending = false;
+                    if view.fades.is_active() {
+                        view.fades.advance(cx.background_executor().now());
+                        cx.notify();
+                        window.refresh();
+                    }
+                });
+            }
+        });
+    }
+}
+
+fn edge_frame(snapshot: &RenderSnapshot) -> EdgeFrame<'_> {
+    EdgeFrame::new(
+        &snapshot.edge_camera,
+        snapshot.edge_viewport,
+        snapshot.edge_limit,
+    )
+}
+
+fn targets(snapshot: &RenderSnapshot) -> impl Iterator<Item = (usize, RouteInk)> + '_ {
+    snapshot
+        .edges()
+        .iter()
+        .map(|edge| (edge.route, edge.geometry.route_ink()))
+}
+
+impl Render for EdgeView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let mut routes = Vec::new();
+        if let Some(snapshot) = &self.snapshot {
+            let immediate = snapshot.edge_immediate || cx.reduce_motion();
+            if immediate {
+                if !self.immediate {
+                    self.fades = RouteFades::default();
+                }
+                routes.extend(snapshot.edges().iter().map(PaintRoute::canonical));
+            } else {
+                if self.immediate {
+                    self.fades.reset(targets(snapshot));
+                }
+                let now = cx.background_executor().now();
+                self.fades.advance(now);
+                if self.fades.is_active() {
+                    let frame = edge_frame(snapshot);
+                    routes.extend(self.fades.frame(now).filter_map(|(id, coverage, opacity)| {
+                        let (endpoints, geometry) =
+                            snapshot.edge_index.paint_route(id, &frame, coverage)?;
+                        Some(PaintRoute {
+                            #[cfg(test)]
+                            id,
+                            endpoints,
+                            geometry,
+                            opacity,
+                        })
+                    }));
+                    self.schedule_frame(window, cx);
+                } else {
+                    routes.extend(snapshot.edges().iter().map(PaintRoute::canonical));
+                }
+            }
+            self.immediate = immediate;
+        }
+        EdgeLayer { routes }
+    }
+}
+
+struct PaintRoute {
+    #[cfg(test)]
+    id: usize,
+    endpoints: [CanvasPoint; 2],
+    geometry: EdgePathGeometry,
+    opacity: f32,
+}
+
+impl PaintRoute {
+    const fn canonical(edge: &RenderEdge) -> Self {
+        Self {
+            #[cfg(test)]
+            id: edge.route,
+            endpoints: edge.world_endpoints,
+            geometry: edge.geometry,
+            opacity: 1.0,
+        }
+    }
+}
+
+struct EdgeLayer {
+    routes: Vec<PaintRoute>,
 }
 
 impl Element for EdgeLayer {
@@ -69,8 +217,16 @@ impl Element for EdgeLayer {
         _: &mut App,
     ) -> Self::PrepaintState {
         let mut paths = Vec::new();
-        for edge in self.snapshot.edges() {
-            EdgeInk::new(edge, bounds).append(&mut paths);
+        #[cfg(test)]
+        paint_probe::begin();
+        for route in &self.routes {
+            #[cfg(test)]
+            let before = paths.len();
+            EdgeInk::new(route, bounds).append(&mut paths);
+            #[cfg(test)]
+            if let Some(new_paths) = paths.get(before..) {
+                paint_probe::record(route, bounds, new_paths);
+            }
         }
         paths
     }
@@ -83,9 +239,18 @@ impl Element for EdgeLayer {
         _: &mut Self::RequestLayoutState,
         paths: &mut Self::PrepaintState,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) {
-        let color = dependency_edge().opacity(0.75);
+        // При выборе файла весь слой содержит только его выделенные связи.
+        let color = if self
+            .routes
+            .first()
+            .is_some_and(|edge| edge.geometry.is_file_focused())
+        {
+            cx.theme().selection
+        } else {
+            dependency_edge().opacity(0.75)
+        };
         for (path, kept) in paths.drain(..) {
             window.paint_path(path, color.opacity(kept));
         }
@@ -93,12 +258,12 @@ impl Element for EdgeLayer {
 }
 
 struct EdgeInk<'a> {
-    edge: &'a RenderEdge,
+    edge: &'a PaintRoute,
     bounds: Bounds<Pixels>,
 }
 
 impl<'a> EdgeInk<'a> {
-    const fn new(edge: &'a RenderEdge, bounds: Bounds<Pixels>) -> Self {
+    const fn new(edge: &'a PaintRoute, bounds: Bounds<Pixels>) -> Self {
         Self { edge, bounds }
     }
 
@@ -110,7 +275,7 @@ impl<'a> EdgeInk<'a> {
         let fade = if geometry.is_file_focused() {
             None
         } else {
-            MiddleFade::for_layout_endpoints(self.edge.world_endpoints)
+            MiddleFade::for_layout_endpoints(self.edge.endpoints)
         };
         match fade {
             Some(fade) => paths.extend(self.faded(curve, fade)),
@@ -187,7 +352,7 @@ impl<'a> EdgeInk<'a> {
     fn finish(&self, mut builder: PathBuilder, kept: f32) -> Option<(Path, f32)> {
         builder.translate(self.bounds.origin);
         match builder.build() {
-            Ok(path) => Some((path, kept)),
+            Ok(path) => Some((path, kept * self.edge.opacity)),
             Err(error) => {
                 tracing::warn!(%error, "не удалось построить геометрию связи");
                 None
@@ -236,15 +401,108 @@ fn covered_spans(
 
 #[cfg(test)]
 mod tests {
-    use codeview_graph::{FolderId, NodeId};
-    use gpui_kit::{Bounds, ContentMask, PaintedPath, Path, black, point, px, size};
+    mod hub_repro;
 
-    use super::{CanvasPoint, EdgeInk};
-    use crate::{RenderEdge, edge_geometry::EdgePathGeometry};
+    use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+    use codeview_graph::{ByteSize, FileGraph, FolderId, GraphDelta, NodeId, StaticGraph};
+    use codeview_model::{
+        ByteOffset, DependencyRecord, DependencyTarget, FileId, GraphRevision, RootId, TextRange,
+    };
+    use gpui_kit::{
+        AppContext as _, Bounds, ContentMask, HeadlessAppContext, NoopTextSystem, PaintedPath,
+        Path, black, point, px, size,
+    };
+
+    use super::{CanvasPoint, EdgeInk, EdgeView};
+    use crate::{CanvasScene, CanvasState, RenderEdge, Viewport, edge_geometry::EdgePathGeometry};
+
+    #[test]
+    fn gpui_frame_chain_settles_after_repeated_retargeting() {
+        let mut app = HeadlessAppContext::new(Arc::new(NoopTextSystem));
+        let viewport = Viewport::new(1024.0, 768.0);
+        let root = RootId::from_uuid(Default::default());
+        let [a, b, target] = ["a.rs", "b.rs", "target.rs"]
+            .map(|path| FileId::new(root, path.parse().expect("путь")));
+        let mut delta = GraphDelta::default();
+        let range = TextRange::new(ByteOffset::new(0), ByteOffset::new(1)).expect("диапазон");
+        for id in [&a, &b] {
+            let dependency = DependencyRecord::new(id.clone(), "target".into(), range)
+                .with_target(DependencyTarget::Resolved(target.clone()));
+            delta.set_file(
+                id.clone(),
+                FileGraph::new(ByteSize::new(1), [(1, dependency)].into()),
+            );
+        }
+        delta.set_file(target, FileGraph::new(ByteSize::new(1), BTreeMap::new()));
+        let mut graph = StaticGraph::default();
+        graph.apply(GraphRevision::INITIAL, delta).expect("граф");
+        let mut scene =
+            CanvasScene::new(Arc::new(graph), BTreeMap::new(), viewport).expect("сцена");
+        let mut state = CanvasState::default();
+        state.filters_mut().display_mut().set_ordinary_edge_limit(1);
+        scene
+            .refresh(&state, viewport)
+            .expect("первый канонический кадр");
+        let window = app
+            .open_window(size(px(1024.0), px(768.0)), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = EdgeView::default();
+                    view.set_snapshot(scene.snapshot(), cx);
+                    view
+                })
+            })
+            .expect("headless GPUI window");
+        for file in [&b, &a, &b] {
+            assert!(state.set_hovered_file(Some(file)));
+            scene.refresh(&state, viewport).expect("канонический кадр");
+            let [expected] = scene.snapshot().edges() else {
+                panic!("один маршрут")
+            };
+            assert_eq!(expected.source(), &NodeId::File(file.clone()));
+            app.update_window(window.into(), |root, window, cx| {
+                let view = root.downcast::<EdgeView>().expect("слой связей");
+                view.update(cx, |view, cx| view.set_snapshot(scene.snapshot(), cx));
+                window.draw(cx).clear(cx);
+                assert_eq!(window.simulate_next_frame(cx), 1);
+            })
+            .expect("первый кадр");
+
+            for frame in 1..=14 {
+                app.advance_clock(Duration::from_millis(17));
+                app.update_window(window.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let callbacks = window.simulate_next_frame(cx);
+                    assert!(callbacks <= 1);
+                    if frame == 1 {
+                        assert_eq!(callbacks, 1);
+                    }
+                })
+                .expect("тик GPUI");
+            }
+            app.advance_clock(Duration::from_millis(762));
+            app.update_window(window.into(), |root, window, cx| {
+                let view = root.downcast::<EdgeView>().expect("слой связей");
+                assert!(!view.read(cx).fades.is_active());
+                let now = cx.background_executor().now();
+                assert_eq!(
+                    view.read(cx).fades.frame(now).collect::<Vec<_>>(),
+                    [(expected.route, expected.geometry.route_ink(), 1.0)]
+                );
+                assert_eq!(window.simulate_next_frame(cx), 0);
+                assert!(Arc::ptr_eq(
+                    view.read(cx).snapshot.as_ref().expect("слой"),
+                    scene.snapshot()
+                ));
+            })
+            .expect("переход завершился без нового ввода");
+        }
+    }
 
     fn edge(world_endpoints: [CanvasPoint; 2], zoom: f32) -> RenderEdge {
         let endpoints = world_endpoints.map(|p| CanvasPoint::new(p.x() * zoom, p.y() * zoom));
         RenderEdge {
+            route: 0,
             source: NodeId::Folder(FolderId::new(
                 codeview_model::RootId::from_uuid(Default::default()),
                 "source".parse().expect("папка source"),
@@ -304,7 +562,7 @@ mod tests {
 
     fn paths(edge: &RenderEdge, bounds: Bounds<gpui_kit::Pixels>) -> Vec<(Path, f32)> {
         let mut paths = Vec::new();
-        EdgeInk::new(edge, bounds).append(&mut paths);
+        EdgeInk::new(&super::PaintRoute::canonical(edge), bounds).append(&mut paths);
         paths
     }
 
