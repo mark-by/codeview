@@ -1,0 +1,153 @@
+use std::{fs, path::Path, sync::Arc};
+
+use codeview_canvas::{CanvasMode, CanvasScene, CanvasState, Viewport};
+use codeview_graph::NodeId;
+use codeview_persistence::AppDirectories;
+use codeview_workspace::WorkspaceStatus;
+
+use crate::runtime::{open_workspace, prepare_snapshot};
+
+mod git_lines;
+mod lsp_real;
+mod lsp_sync;
+mod lsp_workflow;
+mod overview;
+mod restart;
+mod symbol_targets;
+mod symbols;
+
+fn fixture(root: &Path) {
+    fs::create_dir_all(root.join("src")).expect("create Rust fixture directory");
+    fs::create_dir_all(root.join("web")).expect("create JavaScript fixture directory");
+    fs::write(
+        root.join("src/main.rs"),
+        "mod util;\nfn main() { util::run(); }\n",
+    )
+    .expect("write Rust entrypoint");
+    fs::write(root.join("src/util.rs"), "pub fn run() {}\n").expect("write Rust module");
+    fs::write(
+        root.join("web/main.js"),
+        "import { run } from './util.js';\nrun();\n",
+    )
+    .expect("write JavaScript entrypoint");
+    fs::write(root.join("web/util.js"), "export function run() {}\n")
+        .expect("write JavaScript module");
+}
+
+#[tokio::test]
+async fn open_root_renders_graph_and_tree_map_snapshots() {
+    let workspace = tempfile::tempdir().expect("create mixed-language fixture");
+    fixture(workspace.path());
+    let storage = tempfile::tempdir().expect("create isolated application storage");
+    let directories = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+
+    let opened = open_workspace(Some(workspace.path().to_path_buf()), directories)
+        .await
+        .expect("open real workspace")
+        .expect("explicit root opens a coordinator");
+    let snapshot = opened
+        .coordinator
+        .wait_for_idle()
+        .await
+        .expect("workspace reaches a terminal snapshot");
+    assert!(matches!(
+        snapshot.status(),
+        WorkspaceStatus::Ready { .. } | WorkspaceStatus::Partial { .. }
+    ));
+    assert_eq!(snapshot.source().len(), 4);
+    assert_eq!(snapshot.graph().files().len(), 4);
+    assert!(
+        snapshot
+            .graph()
+            .files()
+            .keys()
+            .any(|file| file.path().as_str() == "src/main.rs")
+    );
+    assert!(
+        snapshot
+            .graph()
+            .files()
+            .values()
+            .any(|file| !file.edges().is_empty())
+    );
+
+    let prepared = prepare_snapshot(&snapshot).expect("prepare app render model");
+    let viewport = Viewport::new(1024.0, 768.0);
+    let mut scene = CanvasScene::new(prepared.graph, prepared.sources, viewport)
+        .expect("create production graph scene");
+    let mut state = CanvasState::default();
+    for folder in ["src", "web"] {
+        state.expansion_mut().expand(codeview_graph::FolderId::new(
+            snapshot.root().id(),
+            folder.parse().expect("valid fixture folder"),
+        ));
+    }
+    scene
+        .refresh(&state, viewport)
+        .expect("expand production graph folders");
+    fit_scene(&mut scene, &mut state, viewport);
+    let graph = scene.snapshot();
+    assert!(graph.nodes().iter().any(|node| matches!(
+        node.id(),
+        NodeId::File(file) if file.path().as_str() == "src/main.rs"
+    )));
+    assert!(!graph.edges().is_empty());
+
+    scene.set_mode(CanvasMode::TreeMap);
+    scene
+        .refresh(&state, viewport)
+        .expect("prepare production tree-map scene");
+    fit_scene(&mut scene, &mut state, viewport);
+    let tree = scene.snapshot();
+    assert!(!tree.nodes().is_empty());
+    assert!(tree.nodes().iter().any(|node| node.label() == "util.js"));
+
+    drop(scene);
+    drop(snapshot);
+    let coordinator = Arc::try_unwrap(opened.coordinator).expect("test owns the only coordinator");
+    coordinator.shutdown().await.expect("shutdown coordinator");
+}
+
+#[tokio::test]
+async fn prepare_snapshot_uses_file_path_for_syntax_profile() {
+    let workspace = tempfile::tempdir().expect("create Python fixture");
+    fs::write(workspace.path().join("example.py"), "# comment\n").expect("write Python source");
+    let storage = tempfile::tempdir().expect("create isolated application storage");
+    let directories = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let opened = open_workspace(Some(workspace.path().to_path_buf()), directories)
+        .await
+        .expect("open real workspace")
+        .expect("explicit root opens a coordinator");
+    let snapshot = opened
+        .coordinator
+        .wait_for_idle()
+        .await
+        .expect("workspace reaches a terminal snapshot");
+
+    let prepared = prepare_snapshot(&snapshot).expect("prepare app render model");
+
+    let source = prepared
+        .sources
+        .iter()
+        .find(|(file, _)| file.path().as_str() == "example.py")
+        .map(|(_, source)| source)
+        .expect("prepared Python source");
+    assert_eq!(source.lines()[0].spans()[0].class_index(), 3);
+
+    drop(snapshot);
+    let coordinator = Arc::try_unwrap(opened.coordinator).expect("test owns the only coordinator");
+    coordinator.shutdown().await.expect("shutdown coordinator");
+}
+
+fn fit_scene(scene: &mut CanvasScene, state: &mut CanvasState, viewport: Viewport) {
+    let content = scene.snapshot().content();
+    assert!(content.width() > 0.0 && content.height() > 0.0);
+    assert!(state.camera_mut().fit_to(content, viewport));
+    scene.refresh(state, viewport).expect("fit visible scene");
+}

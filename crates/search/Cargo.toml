@@ -1,0 +1,26 @@
+[package]
+name = "codeview-search"
+description = "File, folder, and text search for CodeView"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+codeview-model.workspace = true
+codeview-source.workspace = true
+futures.workspace = true
+gpui-kit.workspace = true
+ignore.workspace = true
+nucleo.workspace = true
+rayon.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

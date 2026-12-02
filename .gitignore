@@ -1,0 +1,6 @@
+/target/
+/.metrics/
+**/*.rs.bk
+.DS_Store
+docs
+AGENTS.md

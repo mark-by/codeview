@@ -1,0 +1,31 @@
+[package]
+name = "codeview-source"
+description = "Filesystem enumeration, watching, and document input for CodeView"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+codeview-model.workspace = true
+dashmap.workspace = true
+futures.workspace = true
+ignore.workspace = true
+notify.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

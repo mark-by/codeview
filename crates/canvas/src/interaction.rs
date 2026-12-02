@@ -1,0 +1,207 @@
+use codeview_graph::{FolderId, NodeId};
+use codeview_model::FileId;
+use gpui_kit::*;
+
+use crate::{Camera, CanvasDelta, CanvasPoint, CanvasRect, CanvasStatus, CanvasTool, CanvasView};
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum DragState {
+    Pan {
+        last: CanvasPoint,
+    },
+    Box {
+        start: CanvasPoint,
+        current: CanvasPoint,
+    },
+}
+
+impl CanvasView {
+    pub(crate) fn pointer_down(
+        &mut self,
+        point: CanvasPoint,
+        event: &MouseDownEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.status() != CanvasStatus::Ready {
+            return;
+        }
+        if event.button == MouseButton::Right || self.state.tool() == CanvasTool::Move {
+            self.drag = Some(DragState::Pan { last: point });
+            return;
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
+        if event.modifiers.shift {
+            self.drag = Some(DragState::Box {
+                start: point,
+                current: point,
+            });
+            if let Some(NodeId::File(target)) = self
+                .scene
+                .as_ref()
+                .and_then(|scene| scene.snapshot().hit_test(point))
+                .cloned()
+            {
+                self.select_file_range(target);
+            }
+            self.refresh(cx);
+            return;
+        }
+        let Some(node) = self
+            .scene
+            .as_ref()
+            .and_then(|scene| scene.snapshot().hit_test(point))
+            .cloned()
+        else {
+            self.state.selection_mut().clear();
+            self.refresh(cx);
+            return;
+        };
+        if event.click_count > 1 {
+            self.activate(node, cx);
+            return;
+        }
+        if event.modifiers.secondary(cx) {
+            self.state.selection_mut().toggle_node(node);
+        } else {
+            self.state.selection_mut().replace_node(node);
+        }
+        self.refresh(cx);
+    }
+
+    pub(crate) fn pointer_move(
+        &mut self,
+        point: CanvasPoint,
+        pressed: Option<MouseButton>,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if pressed.is_none() {
+            self.drag = None;
+            return false;
+        }
+        let Some(drag) = self.drag else {
+            return false;
+        };
+        match drag {
+            DragState::Pan { last } => {
+                self.drag = Some(DragState::Pan { last: point });
+                self.state
+                    .camera_mut()
+                    .pan_by(CanvasDelta::new(point.x() - last.x(), point.y() - last.y()));
+            }
+            DragState::Box { start, .. } => {
+                self.drag = Some(DragState::Box {
+                    start,
+                    current: point,
+                });
+                if let Some(scene) = &self.scene {
+                    let nodes = scene.snapshot().nodes_in(CanvasRect::between(start, point));
+                    self.state.selection_mut().replace_nodes(nodes);
+                }
+            }
+        }
+        self.refresh(cx);
+        true
+    }
+
+    pub(crate) fn pointer_up(&mut self, _: MouseButton, _: &mut Context<'_, Self>) -> bool {
+        self.drag.take().is_some()
+    }
+
+    pub(crate) fn scroll(
+        &mut self,
+        point: CanvasPoint,
+        event: &ScrollEvent,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.status() != CanvasStatus::Ready {
+            return;
+        }
+        apply_scroll(
+            self.state.camera_mut(),
+            point,
+            event,
+            window.rem_size(),
+            event.modifiers.secondary(cx),
+        );
+        self.refresh(cx);
+    }
+
+    pub(crate) fn pinch(&mut self, point: CanvasPoint, delta: f32, cx: &mut Context<'_, Self>) {
+        if apply_pinch(self.state.camera_mut(), point, delta) {
+            self.refresh(cx);
+        }
+    }
+
+    pub(crate) fn box_area(&self) -> Option<CanvasRect> {
+        match self.drag {
+            Some(DragState::Box { start, current }) => Some(CanvasRect::between(start, current)),
+            _ => None,
+        }
+    }
+
+    fn select_file_range(&mut self, target: FileId) {
+        let ordered: Vec<FileId> = self
+            .scene
+            .as_ref()
+            .into_iter()
+            .flat_map(|scene| scene.snapshot().nodes())
+            .filter_map(|node| match node.id() {
+                NodeId::File(file) => Some(file.clone()),
+                NodeId::Folder(_) => None,
+            })
+            .collect();
+        self.state
+            .selection_mut()
+            .select_file_range(target, &ordered);
+    }
+
+    fn activate(&mut self, node: NodeId, cx: &mut Context<'_, Self>) {
+        match node {
+            NodeId::Folder(folder) => self.toggle_folder(folder, cx),
+            NodeId::File(file) => self.fit_node(NodeId::File(file), cx),
+        }
+    }
+
+    fn toggle_folder(&mut self, folder: FolderId, cx: &mut Context<'_, Self>) {
+        self.state.expansion_mut().toggle(folder);
+        self.refresh(cx);
+    }
+
+    fn fit_node(&mut self, node: NodeId, cx: &mut Context<'_, Self>) {
+        let content = self
+            .scene
+            .as_ref()
+            .and_then(|scene| scene.node(&node))
+            .map(|rect| CanvasRect::from_layout(rect, &Camera::default()));
+        if let Some(content) = content {
+            self.state.camera_mut().fit_to(content, self.viewport);
+            self.refresh(cx);
+        }
+    }
+}
+
+pub(crate) fn apply_scroll(
+    camera: &mut Camera,
+    point: CanvasPoint,
+    event: &ScrollEvent,
+    line_height: Pixels,
+    zoom: bool,
+) -> bool {
+    let delta = event.delta.pixel_delta(line_height);
+    if zoom {
+        let factor = (-f32::from(delta.y) * 0.01).exp();
+        camera.zoom_at(point, factor)
+    } else if event.modifiers.shift {
+        let horizontal = if delta.x == px(0.0) { delta.y } else { delta.x };
+        camera.pan_by(CanvasDelta::new(f32::from(horizontal), 0.0))
+    } else {
+        camera.pan_by(CanvasDelta::new(f32::from(delta.x), f32::from(delta.y)))
+    }
+}
+
+pub(crate) fn apply_pinch(camera: &mut Camera, point: CanvasPoint, delta: f32) -> bool {
+    camera.zoom_at(point, 1.0 + delta)
+}

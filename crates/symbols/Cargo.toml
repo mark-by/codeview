@@ -1,0 +1,17 @@
+[package]
+name = "codeview-symbols"
+description = "Selected symbols and LSP answer views for CodeView"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+codeview-lsp.workspace = true
+codeview-model.workspace = true
+futures.workspace = true
+gpui-kit.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

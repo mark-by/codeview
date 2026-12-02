@@ -1,0 +1,254 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    thread,
+};
+
+use codeview_canvas::SourceExcerpt;
+use codeview_graph::{FolderId, GraphDelta, StaticGraph};
+use codeview_lsp::{Language, ServerState};
+use codeview_model::{FileId, GraphRevision, RootRevision};
+use codeview_persistence::{AppDirectories, WorkspaceSettings, WorkspaceStore};
+use codeview_search::SearchIndex;
+use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator};
+use tokio::sync::oneshot;
+
+use super::{git_lines, lsp_workspace::LspWorkspace};
+
+const LANGUAGES: [Language; 6] = [
+    Language::CSharp,
+    Language::Rust,
+    Language::Go,
+    Language::Python,
+    Language::TypeScript,
+    Language::JavaScript,
+];
+const EXCERPT_LINES: usize = 240;
+
+pub(crate) struct OpenedWorkspace {
+    pub(crate) coordinator: Arc<WorkspaceCoordinator>,
+    pub(crate) settings: WorkspaceSettings,
+    pub(crate) previously_saved: bool,
+    pub(crate) servers: BTreeMap<Language, ServerState>,
+    pub(crate) lsp: Arc<LspWorkspace>,
+}
+
+pub(crate) struct PreparedSnapshot {
+    pub(crate) revision: RootRevision,
+    pub(crate) graph_revision: GraphRevision,
+    pub(crate) graph: Arc<StaticGraph>,
+    pub(crate) sources: BTreeMap<FileId, Arc<SourceExcerpt>>,
+    pub(crate) dirty_folders: BTreeSet<FolderId>,
+    pub(crate) documents: BTreeMap<FileId, Arc<str>>,
+    pub(crate) search: SearchIndex,
+}
+
+#[derive(Debug)]
+pub(crate) struct WorkspaceRuntime {
+    runtime: Result<tokio::runtime::Runtime, String>,
+    directories: AppDirectories,
+    settings_writer: Result<SettingsWriter, String>,
+}
+
+#[derive(Debug)]
+struct SettingsWriter {
+    requests: Option<mpsc::Sender<SettingsWrite>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+enum SettingsWrite {
+    Save(WorkspaceSettings),
+    Barrier(oneshot::Sender<()>),
+}
+
+impl SettingsWriter {
+    fn new(directories: AppDirectories) -> std::io::Result<Self> {
+        let (requests, receiver) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("codeview-settings".into())
+            .spawn(move || {
+                for request in receiver {
+                    match request {
+                        SettingsWrite::Save(settings) => {
+                            let result = WorkspaceStore::open(&directories)
+                                .and_then(|store| store.save(&settings));
+                            if let Err(error) = result {
+                                tracing::warn!(%error, "workspace settings were not saved");
+                            }
+                        }
+                        SettingsWrite::Barrier(sender) => {
+                            if sender.send(()).is_err() {
+                                tracing::debug!("workspace open no longer needs its write barrier");
+                            }
+                        }
+                    }
+                }
+            })?;
+        Ok(Self {
+            requests: Some(requests),
+            worker: Some(worker),
+        })
+    }
+
+    fn send(&self, request: SettingsWrite) -> Result<(), String> {
+        self.requests
+            .as_ref()
+            .ok_or_else(|| "Workspace settings writer is closed".to_owned())?
+            .send(request)
+            .map_err(|error| error.to_string())
+    }
+}
+
+impl Drop for SettingsWriter {
+    fn drop(&mut self) {
+        drop(self.requests.take());
+        if let Some(worker) = self.worker.take() {
+            if worker.join().is_err() {
+                tracing::error!("workspace settings writer panicked");
+            }
+        }
+    }
+}
+
+impl WorkspaceRuntime {
+    pub(crate) fn new(directories: AppDirectories) -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("codeview-workspace")
+            .build()
+            .map_err(|error| error.to_string());
+        let settings_writer =
+            SettingsWriter::new(directories.clone()).map_err(|error| error.to_string());
+        Self {
+            runtime,
+            directories,
+            settings_writer,
+        }
+    }
+
+    pub(crate) fn open(
+        &self,
+        root: Option<PathBuf>,
+    ) -> Result<oneshot::Receiver<anyhow::Result<Option<OpenedWorkspace>>>, String> {
+        let runtime = self.runtime.as_ref().map_err(Clone::clone)?;
+        let directories = self.directories.clone();
+        let (sender, receiver) = oneshot::channel();
+        let (barrier, written) = oneshot::channel();
+        self.settings_writer
+            .as_ref()
+            .map_err(Clone::clone)?
+            .send(SettingsWrite::Barrier(barrier))?;
+        runtime.spawn(async move {
+            let result = match written.await {
+                Ok(()) => open_workspace(root, directories).await,
+                Err(error) => Err(error.into()),
+            };
+            if sender.send(result).is_err() {
+                tracing::debug!("workspace open result dropped with its closed view");
+            }
+        });
+        Ok(receiver)
+    }
+
+    pub(crate) fn spawn<F>(&self, future: F) -> Result<tokio::task::JoinHandle<F::Output>, String>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.runtime
+            .as_ref()
+            .map_err(Clone::clone)
+            .map(|runtime| runtime.spawn(future))
+    }
+
+    pub(crate) fn persist(&self, settings: WorkspaceSettings) -> Result<(), String> {
+        self.settings_writer
+            .as_ref()
+            .map_err(Clone::clone)?
+            .send(SettingsWrite::Save(settings))
+    }
+}
+
+pub(crate) async fn open_workspace(
+    root: Option<PathBuf>,
+    directories: AppDirectories,
+) -> anyhow::Result<Option<OpenedWorkspace>> {
+    let saved = load_settings(&directories)?;
+    let root = match root.or_else(|| saved.as_ref().map(|value| value.root().path().to_owned())) {
+        Some(root) => root,
+        None => return Ok(None),
+    };
+    let coordinator = WorkspaceCoordinator::open(&root, &directories).await?;
+    let saved = saved.filter(|settings| settings.root() == coordinator.root());
+    let previously_saved = saved.is_some();
+    let settings = saved.unwrap_or_else(|| WorkspaceSettings::new(coordinator.root().clone()));
+    let lsp = Arc::new(
+        LspWorkspace::open(
+            coordinator.root().id(),
+            coordinator.root().path().to_owned(),
+            directories.cache_dir(),
+        )
+        .await?,
+    );
+    let servers = discover_servers(&lsp).await?;
+    Ok(Some(OpenedWorkspace {
+        coordinator: Arc::new(coordinator),
+        settings,
+        previously_saved,
+        servers,
+        lsp,
+    }))
+}
+
+fn load_settings(directories: &AppDirectories) -> anyhow::Result<Option<WorkspaceSettings>> {
+    Ok(WorkspaceStore::open(directories)?.load()?)
+}
+
+async fn discover_servers(lsp: &LspWorkspace) -> anyhow::Result<BTreeMap<Language, ServerState>> {
+    let mut servers = BTreeMap::new();
+    for language in LANGUAGES {
+        servers.insert(language, lsp.state(language).await?);
+    }
+    Ok(servers)
+}
+
+pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<PreparedSnapshot> {
+    let mut delta = GraphDelta::default();
+    for (file, content) in snapshot.graph().files() {
+        delta.set_file(file.clone(), content.as_ref().clone());
+    }
+    let mut graph = StaticGraph::default();
+    graph.apply(graph.revision(), delta)?;
+    let mut changes = git_lines::collect(snapshot, EXCERPT_LINES);
+    let dirty_folders = git_lines::folders::collect(snapshot.root().path(), snapshot.root().id());
+    let mut documents = BTreeMap::new();
+    let sources = snapshot
+        .source()
+        .files()
+        .filter_map(|source| {
+            let text = std::str::from_utf8(source.content()).ok()?;
+            let excerpt = text
+                .match_indices('\n')
+                .nth(EXCERPT_LINES - 1)
+                .and_then(|(end, _)| text.get(..=end))
+                .unwrap_or(text);
+            let file = source.metadata().id().clone();
+            documents.insert(file.clone(), Arc::from(text));
+            let mut source = SourceExcerpt::for_path(excerpt, file.path().as_str());
+            if let Some(rows) = changes.remove(&file) {
+                source = source.with_line_changes(rows);
+            }
+            Some((file, Arc::new(source)))
+        })
+        .collect();
+    Ok(PreparedSnapshot {
+        revision: snapshot.root_revision(),
+        graph_revision: snapshot.graph().revision(),
+        graph: Arc::new(graph),
+        sources,
+        dirty_folders,
+        documents,
+        search: SearchIndex::from_snapshot(snapshot.source()),
+    })
+}

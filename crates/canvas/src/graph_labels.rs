@@ -2,13 +2,20 @@ use std::cmp::Reverse;
 
 use codeview_graph::NodeId;
 use gpui_kit::{component::ActiveTheme, *};
-use rstar::{AABB, RTree, primitives::Rectangle};
+use rstar::{RTree, primitives::Rectangle};
 
 use crate::{
     CanvasPoint, CanvasRect, RenderNode, Viewport,
     index::envelope,
     node::{HEADER_REMS, label_size, label_width, render_label},
 };
+
+struct Label<'a, T> {
+    node: &'a RenderNode,
+    title: T,
+    bounds: CanvasRect,
+    opacity: f32,
+}
 
 pub(super) fn render(
     nodes: &[RenderNode],
@@ -27,22 +34,35 @@ pub(super) fn render(
         (title, line.width().ceil())
     })
     .into_iter()
-    .map(|(node, title, bounds)| {
-        let theme = cx.theme();
-        let background = if matches!(node.id(), NodeId::File(_)) {
-            theme.popover
-        } else {
-            theme.secondary
-        };
-        div()
-            .absolute()
-            .left(px(bounds.origin().x()))
-            .top(px(bounds.origin().y()))
-            .w(px(bounds.width()))
-            .bg(background)
-            .text_color(theme.foreground)
-            .child(render_label(node, title, cx))
-    })
+    .map(
+        |Label {
+             node,
+             title,
+             bounds,
+             opacity,
+         }| {
+            let theme = cx.theme();
+            let label = div()
+                .absolute()
+                .left(px(bounds.origin().x()))
+                .top(px(bounds.origin().y()))
+                .w(px(bounds.width()));
+            match node.id() {
+                NodeId::Folder(_) => label
+                    .bg(theme.secondary)
+                    .child(render_label(node, title, cx)),
+                NodeId::File(_) => label
+                    .h(px(bounds.height()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .whitespace_nowrap()
+                    .text_size(label_size(rem))
+                    .text_color(theme.foreground.opacity(opacity))
+                    .child(title),
+            }
+        },
+    )
     .collect()
 }
 
@@ -54,36 +74,50 @@ fn label_title(node: &RenderNode) -> SharedString {
     }
 }
 
-fn candidate(node: &RenderNode, viewport: CanvasRect, rem: Pixels) -> Option<(CanvasPoint, f32)> {
-    let height = f32::from(rem * HEADER_REMS);
-    let inset = node.graph_zoom?.min(1.0);
-    let frame = node.bounds();
-    let folder = matches!(node.id(), NodeId::Folder(_));
-    let anchor = CanvasPoint::new(
-        frame.origin().x() + inset,
-        if folder {
-            frame.origin().y() - height
-        } else {
-            frame.origin().y() + inset
-        },
-    );
-    let available = if folder {
-        viewport.right() - anchor.x()
-    } else {
-        (frame.right() - inset).min(viewport.right()) - anchor.x()
-    };
-    let bottom = if folder {
-        viewport.bottom()
-    } else {
-        (frame.bottom() - inset).min(viewport.bottom())
-    };
-    if !viewport.contains(anchor)
-        || anchor.y() + height > bottom
-        || available < f32::from(label_width(node, px(0.0), rem))
-    {
+fn label_opacity(node: &RenderNode, rem: Pixels) -> f32 {
+    match node.id() {
+        NodeId::Folder(_) => 1.0,
+        NodeId::File(_) => {
+            // Ширина на экране важнее масштаба камеры и длины имени.
+            let width_rems = node.bounds().width() / f32::from(rem);
+            let fade_rems = if node.is_selected() { 1.0 } else { 2.0 };
+            ((width_rems - 0.5) / fade_rems).clamp(0.0, 1.0)
+        }
+    }
+}
+
+fn label_bounds(node: &RenderNode, viewport: CanvasRect, extent: Size<f32>) -> Option<CanvasRect> {
+    let Size { width, height } = extent;
+    if width > viewport.width() {
         return None;
     }
-    Some((anchor, available))
+    let frame = node.bounds();
+    let inset = node.graph_zoom?.min(1.0);
+    let x = frame.origin().x() + inset;
+    let y = frame.origin().y() + inset;
+    let above = frame.origin().y() - height;
+    let anchor = match node.id() {
+        NodeId::Folder(_) => CanvasPoint::new(x, above),
+        NodeId::File(_) => {
+            let inside_x = x.max(viewport.origin().x());
+            if inside_x + width <= (frame.right() - inset).min(viewport.right())
+                && y + height <= frame.bottom() - inset
+            {
+                CanvasPoint::new(inside_x, y)
+            } else {
+                let center_x = frame.center().x() - width * 0.5;
+                let left = viewport.origin().x();
+                CanvasPoint::new(
+                    center_x.clamp(left, left + (viewport.width() - width)),
+                    above,
+                )
+            }
+        }
+    };
+    let bounds = CanvasRect::new(anchor, width, height);
+    (viewport.contains(anchor)
+        && viewport.contains(CanvasPoint::new(bounds.right(), bounds.bottom())))
+    .then_some(bounds)
 }
 
 fn resolve<T>(
@@ -91,16 +125,18 @@ fn resolve<T>(
     viewport: CanvasRect,
     rem: Pixels,
     measure: impl Fn(&RenderNode) -> (T, Pixels),
-) -> Vec<(&RenderNode, T, CanvasRect)> {
+) -> Vec<Label<'_, T>> {
     let height = f32::from(rem * HEADER_REMS);
     let mut candidates: Vec<_> = nodes
         .iter()
         .filter_map(|node| {
-            candidate(node, viewport, rem).map(|(anchor, available)| (node, anchor, available))
+            node.graph_zoom?;
+            let opacity = label_opacity(node, rem);
+            (opacity > 0.0).then_some((node, opacity))
         })
         .collect();
     // Имена папок важнее файлов; внутри одного уровня выделенное идёт первым.
-    candidates.sort_unstable_by_key(|(node, _, _)| {
+    candidates.sort_unstable_by_key(|(node, _)| {
         (
             matches!(node.id(), NodeId::File(_)),
             Reverse(node.is_selected()),
@@ -111,20 +147,12 @@ fn resolve<T>(
 
     let mut occupied = RTree::<Rectangle<[f32; 2]>>::new();
     let mut accepted = Vec::new();
-    for (node, anchor, available) in candidates {
-        if occupied
-            .locate_in_envelope_intersecting(&AABB::from_point([anchor.x(), anchor.y()]))
-            .next()
-            .is_some()
-        {
-            continue;
-        }
+    for (node, opacity) in candidates {
         let (title, extent) = measure(node);
         let width = f32::from(label_width(node, extent, rem));
-        if width > available {
+        let Some(bounds) = label_bounds(node, viewport, size(width, height)) else {
             continue;
-        }
-        let bounds = CanvasRect::new(anchor, width, height);
+        };
         let region = envelope(bounds);
         if occupied
             .locate_in_envelope_intersecting(&region)
@@ -132,7 +160,12 @@ fn resolve<T>(
             .is_none()
         {
             occupied.insert(Rectangle::from_aabb(region));
-            accepted.push((node, title, bounds));
+            accepted.push(Label {
+                node,
+                title,
+                bounds,
+                opacity,
+            });
         }
     }
     accepted
@@ -140,7 +173,7 @@ fn resolve<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::resolve;
+    use super::{Label, resolve};
     use crate::{CanvasPoint, CanvasRect, NodeDetail, RenderNode, Viewport};
     use codeview_graph::{FolderId, NodeId};
     use codeview_model::{FileId, RootId};
@@ -164,6 +197,7 @@ mod tests {
             depth: path.matches('/').count(),
             selected: false,
             collapsed: false,
+            dirty_folder: false,
             source: None,
         }
     }
@@ -183,7 +217,7 @@ mod tests {
                 |node| (node.id().clone(), px(64.0)),
             )
             .into_iter()
-            .map(|(_, id, _)| id)
+            .map(|label| label.title)
             .collect::<Vec<_>>()
         };
         assert_eq!(visible(&nodes), [nodes.first().expect("app").id().clone()]);
@@ -202,7 +236,7 @@ mod tests {
             px(16.0),
             |_| ("docs/", px(40.0)),
         );
-        let (_, title, bounds) = labels.first().expect("visible overview folder label");
+        let Label { title, bounds, .. } = labels.first().expect("visible overview folder label");
         assert_eq!(*title, "docs/");
         assert_eq!(bounds.bottom(), nodes[0].bounds().origin().y());
         assert!(bounds.right() > nodes[0].bounds().right());
@@ -212,18 +246,21 @@ mod tests {
     fn folder_name_wins_collision_with_selected_file_name() {
         let mut nodes = [node("main.rs", 50.0, 0.65), node("app/src", 50.0, 0.65)];
         nodes[0].selected = true;
-        nodes[1].bounds = CanvasRect::new(CanvasPoint::new(32.5, 64.0), 208.0, 65.0);
-        let labels = resolve(
-            &nodes,
-            Viewport::new(500.0, 300.0).bounds(),
-            px(16.0),
-            |node| (node.id().clone(), px(64.0)),
-        );
-        assert_eq!(labels.len(), 1);
-        assert_eq!(
-            labels.first().expect("one accepted label").0.id(),
-            nodes[1].id()
-        );
+        for (file_width, folder_top) in [(208.0, 64.0), (64.0, 40.0)] {
+            nodes[0].bounds = CanvasRect::new(CanvasPoint::new(32.5, 40.0), file_width, 65.0);
+            nodes[1].bounds = CanvasRect::new(CanvasPoint::new(32.5, folder_top), 208.0, 65.0);
+            let labels = resolve(
+                &nodes,
+                Viewport::new(500.0, 300.0).bounds(),
+                px(16.0),
+                |_| ((), px(64.0)),
+            );
+            assert_eq!(labels.len(), 1);
+            assert_eq!(
+                labels.first().expect("one accepted label").node.id(),
+                nodes[1].id()
+            );
+        }
     }
 
     #[test]
@@ -232,18 +269,92 @@ mod tests {
         for zoom in [0.35, 0.65] {
             let nodes = [node("main.rs", 0.0, zoom)];
             let labels = resolve(&nodes, viewport, px(16.0), |_| ("main.rs", px(54.0)));
-            let (_, name, bounds) = labels.first().expect("visible file label");
+            let Label { title, bounds, .. } = labels.first().expect("visible file label");
             assert_eq!(
-                (*name, bounds.width(), bounds.height()),
+                (*title, bounds.width(), bounds.height()),
                 ("main.rs", 70.0, 24.0)
             );
         }
-        let distant = [node("main.rs", 0.0, 0.1)];
+        let distant = [node("main.rs", 0.0, 0.02)];
         assert!(
             resolve(&distant, viewport, px(16.0), |_| -> ((), _) {
                 panic!("must cull before shaping")
             })
             .is_empty()
         );
+    }
+
+    #[test]
+    fn long_file_name_centers_above_a_narrow_card_and_stays_inside_viewport() {
+        let viewport = Viewport::new(500.0, 300.0).bounds();
+        for (card_left, label_left) in [(200.0, 152.0), (-8.0, 0.0), (434.0, 340.0)] {
+            let mut file = node("symbol_selection.rs", 0.0, 0.15);
+            file.bounds = CanvasRect::new(CanvasPoint::new(card_left, 40.0), 64.0, 32.0);
+            let nodes = [file];
+            let labels = resolve(&nodes, viewport, px(16.0), |node| {
+                (node.label().to_owned(), px(144.0))
+            });
+            let Label { title, bounds, .. } = labels.first().expect("full name above narrow card");
+            assert_eq!(title, "symbol_selection.rs");
+            assert_eq!(
+                *bounds,
+                CanvasRect::new(CanvasPoint::new(label_left, 16.0), 160.0, 24.0)
+            );
+        }
+
+        let nodes = [node("symbol_selection.rs", 0.0, 0.15)];
+        assert!(
+            resolve(
+                &nodes,
+                Viewport::new(150.0, 300.0).bounds(),
+                px(16.0),
+                |_| ((), px(144.0))
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn file_name_switches_rows_at_the_card_edge_and_never_crosses_viewport() {
+        let viewport = Viewport::new(160.0, 100.0).bounds();
+        for (top, width, height, expected) in [
+            (30.0, 160.0, 26.0, Some(CanvasPoint::new(1.0, 31.0))),
+            (30.0, 160.0, 25.0, Some(CanvasPoint::new(40.0, 6.0))),
+            (20.0, 64.0, 25.0, None),
+            (80.0, 160.0, 26.0, None),
+        ] {
+            let mut file = node("main.rs", 0.0, 1.0);
+            file.bounds = CanvasRect::new(CanvasPoint::new(0.0, top), width, height);
+            let nodes = [file];
+            let labels = resolve(&nodes, viewport, px(16.0), |_| ((), px(64.0)));
+            assert_eq!(labels.first().map(|label| label.bounds.origin()), expected);
+        }
+
+        let mut file = node("symbol_selection.rs", 0.0, 0.15);
+        file.bounds = CanvasRect::new(CanvasPoint::new(50.0, 40.0), 64.0, 32.0);
+        let nodes = [file];
+        let labels = resolve(&nodes, viewport, px(16.0), |_| ((), px(144.0)));
+        assert_eq!(
+            labels.first().map(|label| label.bounds),
+            Some(CanvasRect::new(CanvasPoint::new(0.0, 16.0), 160.0, 24.0))
+        );
+    }
+
+    #[test]
+    fn file_name_fades_with_screen_width_but_selection_keeps_it_readable() {
+        let viewport = Viewport::new(500.0, 300.0).bounds();
+        let opacity = |width, selected| {
+            let mut file = node("symbol_selection.rs", 0.0, 0.15);
+            file.bounds = CanvasRect::new(CanvasPoint::new(200.0, 40.0), width, 32.0);
+            file.selected = selected;
+            resolve(&[file], viewport, px(16.0), |_| ((), px(144.0)))
+                .first()
+                .map(|label| label.opacity)
+        };
+        assert_eq!(opacity(8.0, true), None);
+        assert!(opacity(16.0, false).is_some_and(|alpha| 0.0 < alpha && alpha < 0.5));
+        assert!(opacity(32.0, false).is_some_and(|alpha| 0.5 < alpha && alpha < 1.0));
+        assert_eq!(opacity(24.0, true), Some(1.0));
+        assert_eq!(opacity(80.0, false), Some(1.0));
     }
 }

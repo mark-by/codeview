@@ -1,0 +1,184 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use codeview_analysis::{AnalysisDelta, AnalyzerRegistry, ProjectIndex, Resolution};
+use codeview_graph::{ProjectionOptions, StaticGraph};
+use codeview_layout::{CodeLayout, CodeMeasurements, Extent, LayoutSnapshot, TreeMap};
+use codeview_model::{FileId, RootRevision};
+use codeview_persistence::WorkspaceRoot;
+use codeview_source::{SourceChange, SourceSnapshot, SourceTracker};
+
+use crate::graph::WorkspaceDelta;
+use crate::{GraphSnapshot, RevisionSnapshot, SnapshotParts, SnapshotState, WorkspaceError};
+
+/// Единственное изменяемое состояние корня, доступное только writer actor.
+#[derive(Debug)]
+pub struct LiveWorkspace {
+    pub(crate) root: WorkspaceRoot,
+    pub(crate) tracker: SourceTracker,
+    pub(crate) analyzer: AnalyzerRegistry,
+    pub(crate) source: Arc<SourceSnapshot>,
+    pub(crate) root_revision: RootRevision,
+    pub(crate) pending: BTreeMap<FileId, SourceChange>,
+    pub(crate) deltas: BTreeMap<FileId, AnalysisDelta>,
+    pub(crate) resolutions: BTreeMap<FileId, Resolution>,
+    pub(crate) index: ProjectIndex,
+    pub(crate) graph: StaticGraph,
+    pub(crate) snapshot_files: BTreeMap<FileId, Arc<codeview_graph::FileGraph>>,
+    pub(crate) graph_snapshot: Arc<GraphSnapshot>,
+    pub(crate) code: CodeLayout,
+    pub(crate) code_snapshot: Arc<LayoutSnapshot>,
+    pub(crate) tree: TreeMap,
+    pub(crate) tree_snapshot: Arc<LayoutSnapshot>,
+    pub(crate) projection: ProjectionOptions,
+    pub(crate) measurements: CodeMeasurements,
+    pub(crate) tree_extent: Extent,
+}
+
+impl LiveWorkspace {
+    pub(crate) fn new(
+        root: WorkspaceRoot,
+        tracker: SourceTracker,
+        analyzer: AnalyzerRegistry,
+    ) -> Self {
+        let graph = StaticGraph::default();
+        let code = CodeLayout::default();
+        let tree = TreeMap::default();
+        Self {
+            root,
+            tracker,
+            analyzer,
+            source: Arc::new(SourceSnapshot::default()),
+            root_revision: RootRevision::INITIAL,
+            pending: BTreeMap::new(),
+            deltas: BTreeMap::new(),
+            resolutions: BTreeMap::new(),
+            index: ProjectIndex::default(),
+            graph_snapshot: Arc::new(GraphSnapshot::new(graph.revision(), BTreeMap::new())),
+            snapshot_files: BTreeMap::new(),
+            graph,
+            code_snapshot: Arc::new(code.snapshot().clone()),
+            code,
+            tree_snapshot: Arc::new(tree.snapshot().clone()),
+            tree,
+            projection: ProjectionOptions::default(),
+            measurements: CodeMeasurements::default(),
+            tree_extent: Extent::new(1_200, 800),
+        }
+    }
+
+    /// Возвращает durable identity корня без предоставления mutable access readers.
+    pub const fn root(&self) -> &WorkspaceRoot {
+        &self.root
+    }
+
+    /// Возвращает последнюю применённую ревизию корня.
+    pub const fn root_revision(&self) -> RootRevision {
+        self.root_revision
+    }
+
+    pub(crate) fn apply_source(&mut self, changes: &[SourceChange]) -> Result<(), WorkspaceError> {
+        if !changes.is_empty() {
+            self.root_revision = self
+                .root_revision
+                .checked_next()
+                .ok_or(WorkspaceError::RootRevisionExhausted)?;
+        }
+        self.source = Arc::new(self.tracker.snapshot());
+        for change in changes {
+            self.pending.insert(change.file().clone(), change.clone());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn pending_changes(&self) -> Vec<SourceChange> {
+        self.pending.values().cloned().collect()
+    }
+
+    pub(crate) fn complete_operation(&mut self) {
+        self.pending.clear();
+    }
+
+    pub(crate) fn commit(&mut self, delta: WorkspaceDelta) -> Result<(), WorkspaceError> {
+        let base = self.graph.revision();
+        self.graph.apply(base, delta.graph)?;
+        for (file, next) in delta.files {
+            match next {
+                Some(content) => {
+                    self.snapshot_files.insert(file, content);
+                }
+                None => {
+                    self.snapshot_files.remove(&file);
+                }
+            }
+        }
+        let projection = self.graph.project(&self.projection);
+        self.code.update(&projection, &self.measurements)?;
+        self.tree.update(&projection, self.tree_extent)?;
+        self.graph_snapshot = Arc::new(GraphSnapshot::new(
+            self.graph.revision(),
+            self.snapshot_files.clone(),
+        ));
+        self.code_snapshot = Arc::new(self.code.snapshot().clone());
+        self.tree_snapshot = Arc::new(self.tree.snapshot().clone());
+        Ok(())
+    }
+
+    pub(crate) fn snapshot(&self, state: SnapshotState<'_>) -> RevisionSnapshot {
+        RevisionSnapshot::new(
+            SnapshotParts {
+                root: self.root.clone(),
+                root_revision: self.root_revision,
+                source: Arc::clone(&self.source),
+                graph: Arc::clone(&self.graph_snapshot),
+                code_layout: Arc::clone(&self.code_snapshot),
+                tree_map: Arc::clone(&self.tree_snapshot),
+            },
+            state,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use codeview_model::RootId;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn no_changes_preserve_root_revision() {
+        let temp = TempDir::new().expect("временный каталог должен создаваться");
+        std::fs::write(temp.path().join("main.js"), "export {};").expect("fixture должен писаться");
+        let root = WorkspaceRoot::new(RootId::new(), temp.path().to_path_buf())
+            .expect("абсолютный root должен быть валидным");
+        let tracker =
+            SourceTracker::new(root.id(), root.path()).expect("tracker должен создаваться");
+        let analyzer = AnalyzerRegistry::new().expect("анализаторы должны загружаться");
+        let mut live = LiveWorkspace::new(root, tracker, analyzer);
+        let generation = live
+            .tracker
+            .start_scan()
+            .expect("первый scan должен запускаться");
+        let changes = live
+            .tracker
+            .scan(&generation)
+            .expect("первый scan должен работать");
+        live.apply_source(&changes)
+            .expect("changes должны применяться");
+        let revision = live.root_revision();
+
+        let generation = live
+            .tracker
+            .start_scan()
+            .expect("второй scan должен запускаться");
+        let unchanged = live
+            .tracker
+            .scan(&generation)
+            .expect("второй scan должен работать");
+        live.apply_source(&unchanged)
+            .expect("пустые changes должны применяться");
+
+        assert!(unchanged.is_empty());
+        assert_eq!(live.root_revision(), revision);
+    }
+}

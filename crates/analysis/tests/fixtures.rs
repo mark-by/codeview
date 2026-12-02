@@ -1,0 +1,163 @@
+//! Исполняемые fixtures шести языковых адаптеров без языковых серверов.
+
+use std::error::Error;
+
+use codeview_analysis::{AnalysisDelta, AnalysisInput, AnalyzerRegistry, Language, SymbolKind};
+use codeview_model::{DependencyTarget, DocumentRevision, FileId, RelativePath, RootId};
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+#[derive(Clone, Copy)]
+struct FixtureExpectation<'a> {
+    source: &'a str,
+    specifier: &'a str,
+    symbol_path: &'a [&'a str],
+    symbol_kind: SymbolKind,
+}
+
+fn analyze(language: Language, path: &str, source: &str) -> TestResult<AnalysisDelta> {
+    let file = FileId::new(RootId::new(), RelativePath::new(path)?);
+    let input = AnalysisInput::new(file, language, source.to_owned());
+    let mut registry = AnalyzerRegistry::new()?;
+    Ok(registry.analyze(&input)?)
+}
+
+fn assert_fixture(delta: &AnalysisDelta, expected: FixtureExpectation<'_>) -> TestResult {
+    assert!(
+        delta.errors().is_empty(),
+        "ошибки разбора: {:?}",
+        delta.errors()
+    );
+    assert_eq!(
+        delta.revision(),
+        DocumentRevision::from_content(expected.source.as_bytes())
+    );
+
+    let dependencies = delta.dependencies();
+    assert_eq!(dependencies.len(), 1);
+    let dependency = dependencies
+        .first()
+        .ok_or("fixture должен содержать одну зависимость")?;
+    assert_eq!(dependency.specifier(), expected.specifier);
+    assert_eq!(dependency.target(), &DependencyTarget::Unresolved);
+    let start = usize::try_from(dependency.range().start().get())?;
+    let end = usize::try_from(dependency.range().end().get())?;
+    assert_eq!(expected.source.get(start..end), Some(expected.specifier));
+    assert_eq!(delta.unresolved_references().count(), 1);
+
+    let symbol = delta
+        .symbols()
+        .iter()
+        .find(|symbol| symbol.kind() == expected.symbol_kind)
+        .ok_or("fixture должен содержать ожидаемый symbol outline")?;
+    assert_eq!(symbol.id().path(), expected.symbol_path);
+    Ok(())
+}
+
+#[test]
+fn csharp_fixture_extracts_using_and_class_outline() {
+    let source = include_str!("fixtures/csharp.cs");
+    let delta = analyze(Language::CSharp, "src/Greeter.cs", source)
+        .expect("C# fixture должен анализироваться");
+
+    assert_fixture(
+        &delta,
+        FixtureExpectation {
+            source,
+            specifier: "System.Text",
+            symbol_path: &["Demo", "Greeter"],
+            symbol_kind: SymbolKind::Class,
+        },
+    )
+    .expect("C# fixture должен сохранять dependency и outline");
+}
+
+#[test]
+fn rust_fixture_extracts_use_and_function_outline() {
+    let source = include_str!("fixtures/rust.rs");
+    let delta = analyze(Language::Rust, "src/main.rs", source)
+        .expect("Rust fixture должен анализироваться");
+
+    assert_fixture(
+        &delta,
+        FixtureExpectation {
+            source,
+            specifier: "crate::store",
+            symbol_path: &["load"],
+            symbol_kind: SymbolKind::Function,
+        },
+    )
+    .expect("Rust fixture должен сохранять dependency и outline");
+}
+
+#[test]
+fn go_fixture_extracts_import_and_function_outline() {
+    let source = include_str!("fixtures/go.go");
+    let delta =
+        analyze(Language::Go, "main.go", source).expect("Go fixture должен анализироваться");
+
+    assert_fixture(
+        &delta,
+        FixtureExpectation {
+            source,
+            specifier: "example.com/demo/store",
+            symbol_path: &["Load"],
+            symbol_kind: SymbolKind::Function,
+        },
+    )
+    .expect("Go fixture должен сохранять dependency и outline");
+}
+
+#[test]
+fn python_fixture_extracts_relative_import_and_function_outline() {
+    let source = include_str!("fixtures/python.py");
+    let delta = analyze(Language::Python, "demo/main.py", source)
+        .expect("Python fixture должен анализироваться");
+
+    assert_fixture(
+        &delta,
+        FixtureExpectation {
+            source,
+            specifier: ".store",
+            symbol_path: &["load_project"],
+            symbol_kind: SymbolKind::Function,
+        },
+    )
+    .expect("Python fixture должен сохранять dependency и outline");
+}
+
+#[test]
+fn typescript_fixture_extracts_import_and_function_outline() {
+    let source = include_str!("fixtures/typescript.ts");
+    let delta = analyze(Language::TypeScript, "src/main.ts", source)
+        .expect("TypeScript fixture должен анализироваться");
+
+    assert_fixture(
+        &delta,
+        FixtureExpectation {
+            source,
+            specifier: "./store.js",
+            symbol_path: &["loadProject"],
+            symbol_kind: SymbolKind::Function,
+        },
+    )
+    .expect("TypeScript fixture должен сохранять dependency и outline");
+}
+
+#[test]
+fn javascript_fixture_extracts_import_and_function_outline() {
+    let source = include_str!("fixtures/javascript.js");
+    let delta = analyze(Language::JavaScript, "src/main.js", source)
+        .expect("JavaScript fixture должен анализироваться");
+
+    assert_fixture(
+        &delta,
+        FixtureExpectation {
+            source,
+            specifier: "./store.js",
+            symbol_path: &["loadProject"],
+            symbol_kind: SymbolKind::Function,
+        },
+    )
+    .expect("JavaScript fixture должен сохранять dependency и outline");
+}

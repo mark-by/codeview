@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use crate::geometry::Dimensions;
@@ -10,8 +11,8 @@ pub(super) struct Packing {
 
 /// Пробы ширины из f1329; при равной оценке остаётся первая.
 pub(super) fn pack(
-    sizes: impl Iterator<Item = Dimensions> + Clone,
-    gap: f64,
+    sizes: &(impl Iterator<Item = Dimensions> + Clone),
+    gap: Dimensions,
     score: impl Fn(Dimensions) -> f64,
 ) -> Packing {
     let (area, widest) = sizes.clone().fold((0.0, 0.0_f64), |(area, widest), size| {
@@ -60,6 +61,76 @@ pub(super) fn pack(
     best
 }
 
+/// У рамок колонки не перекрываются по x, поэтому их можно сдвигать по y независимо.
+pub(super) fn pack_columns(
+    sizes: &(impl Iterator<Item = Dimensions> + Clone),
+    gap: Dimensions,
+    score: impl Fn(Dimensions) -> f64,
+) -> Packing {
+    let (area, widest) = sizes.clone().fold((0.0, 1.0_f64), |(area, widest), size| {
+        let size = padded(size, gap);
+        (
+            size.width.mul_add(size.height, area),
+            widest.max(size.width),
+        )
+    });
+    let len = sizes.clone().count();
+    let mut counts = BTreeSet::from([1]);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "Число колонок ограничено числом узлов"
+    )]
+    for scale in [0.6, 0.8, 1.0, 1.25, 1.5, 2.0] {
+        counts.insert(((scale * area.sqrt() / widest).round() as usize).clamp(1, len.max(1)));
+    }
+    let mut best = Packing::default();
+    let mut best_score = f64::INFINITY;
+    for count in counts {
+        let trial = column_trial(sizes.clone(), gap, count);
+        let trial_score = score(trial.size);
+        if trial_score < best_score {
+            best = trial;
+            best_score = trial_score;
+        }
+    }
+    best
+}
+
+fn column_trial(sizes: impl Iterator<Item = Dimensions>, gap: Dimensions, count: usize) -> Packing {
+    let mut columns = vec![Dimensions::default(); count];
+    let mut slots = Vec::with_capacity(sizes.size_hint().0);
+    for size in sizes {
+        if let Some((index, column)) = columns
+            .iter_mut()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a.height.total_cmp(&b.height))
+        {
+            slots.push((index, column.height));
+            column.width = column.width.max(size.width);
+            column.height += size.height + gap.height;
+        }
+    }
+    let mut size = Dimensions::default();
+    for column in &mut columns {
+        let x = size.width;
+        size.width += column.width + gap.width;
+        size.height = size.height.max(column.height);
+        column.width = x;
+    }
+    let positions = slots
+        .into_iter()
+        .filter_map(|(index, y)| {
+            columns
+                .get(index)
+                .map(|column| (column.width, (size.height - column.height).mul_add(0.5, y)))
+        })
+        .collect();
+    size.width = (size.width - gap.width).max(0.0);
+    size.height = (size.height - gap.height).max(0.0);
+    Packing { size, positions }
+}
+
 pub(super) fn compactness(size: Dimensions) -> f64 {
     // f1329 округляет произведения отдельно перед сложением.
     let longest_squared = size.width.max(size.height).powi(2);
@@ -81,8 +152,11 @@ struct Slot {
     last: Segment,
 }
 
-fn padded(size: Dimensions, gap: f64) -> Dimensions {
-    Dimensions::new((size.width + gap).max(1.0), (size.height + gap).max(1.0))
+fn padded(size: Dimensions, gap: Dimensions) -> Dimensions {
+    Dimensions::new(
+        (size.width + gap.width).max(1.0),
+        (size.height + gap.height).max(1.0),
+    )
 }
 
 fn lowest_slot(skyline: &[Segment], width_needed: f64) -> Option<Slot> {

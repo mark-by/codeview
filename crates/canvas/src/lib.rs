@@ -26,15 +26,16 @@ mod surface;
 mod view;
 
 pub use camera::{Camera, CanvasDelta};
+pub use card_source::CodeRow;
 pub use expansion::{ExpansionState, FolderId};
 pub use filter::{CanvasFilters, DisplayFilters, LayoutFilters};
 pub use geometry::{CanvasPoint, CanvasRect, Viewport};
 pub use primitives::{NodeDetail, RenderEdge, RenderNode};
-pub use scene::{CanvasMode, CanvasScene, CanvasSceneError};
+pub use scene::{CanvasContent, CanvasMode, CanvasScene, CanvasSceneError};
 pub use selection::Selection;
 pub(crate) use snapshot::Prepare;
 pub use snapshot::RenderSnapshot;
-pub use source::{SourceExcerpt, SourceLine, SourceSpan, SyntaxRole};
+pub use source::{LineChange, SourceExcerpt, SourceLine, SourceSpan, SyntaxRole};
 pub use state::{CanvasState, CanvasTool};
 pub use view::{CanvasStatus, CanvasView, bind_keys};
 

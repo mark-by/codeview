@@ -1,0 +1,37 @@
+[package]
+name = "codeview-app"
+description = "GPUI shell for the CodeView local code explorer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "codeview"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+codeview-analysis.workspace = true
+codeview-canvas.workspace = true
+codeview-commands.workspace = true
+codeview-graph.workspace = true
+codeview-layout.workspace = true
+codeview-lsp.workspace = true
+codeview-model.workspace = true
+codeview-persistence.workspace = true
+codeview-search.workspace = true
+codeview-source.workspace = true
+codeview-symbols.workspace = true
+codeview-workspace.workspace = true
+gpui-kit.workspace = true
+similar = { version = "2.7", default-features = false }
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

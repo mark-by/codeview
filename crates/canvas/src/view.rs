@@ -1,13 +1,14 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{ops::Range, rc::Rc, sync::Arc};
 
-use codeview_graph::{NodeId, StaticGraph};
+use codeview_graph::NodeId;
 use codeview_model::FileId;
 use gpui_kit::component::{ActiveTheme, StyledExt as _, ThemeStyled as _};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
 use crate::{
-    CanvasMode, CanvasScene, CanvasState, CanvasTool, SourceExcerpt, Viewport, edge::EdgeLayer,
-    graph_labels, interaction::DragState, node::render_node, surface::CanvasSurface,
+    CanvasContent, CanvasMode, CanvasScene, CanvasState, CanvasTool, CodeRow, Viewport,
+    card_source::CodeTargets, edge::EdgeLayer, graph_labels, interaction::DragState,
+    node::render_node, surface::CanvasSurface,
 };
 
 pub(super) const CANVAS_KEY_CONTEXT: &str = "CodeViewCanvas";
@@ -39,7 +40,6 @@ pub enum CanvasStatus {
 }
 
 /// GPUI-граница, владеющая независимым [`CanvasState`] и keyboard focus.
-#[derive(Debug)]
 pub struct CanvasView {
     pub(crate) state: CanvasState,
     status: CanvasStatus,
@@ -48,6 +48,17 @@ pub struct CanvasView {
     pub(crate) viewport: Viewport,
     pub(crate) drag: Option<DragState>,
     focus_handle: FocusHandle,
+    code_targets: Option<CodeTargets>,
+}
+
+impl std::fmt::Debug for CanvasView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CanvasView")
+            .field("state", &self.state)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
 }
 
 impl CanvasView {
@@ -63,7 +74,18 @@ impl CanvasView {
             viewport: Viewport::new(1024.0, 768.0),
             drag: None,
             focus_handle,
+            code_targets: None,
         }
+    }
+
+    /// Предоставляет интерактивные элементы для диапазонов видимых строк графа.
+    /// Canvas позиционирует их по тем же глифам, которыми рисует исходник.
+    pub fn with_code_targets(
+        mut self,
+        targets: impl Fn(&FileId, CodeRow<'_>, &App) -> Vec<(Range<usize>, AnyElement)> + 'static,
+    ) -> Self {
+        self.code_targets = Some(Rc::new(targets));
+        self
     }
 
     /// Возвращает доменное состояние для inspector и команд.
@@ -102,13 +124,8 @@ impl CanvasView {
     }
 
     /// Устанавливает graph и уже загруженные source excerpts, затем вмещает содержимое.
-    pub fn set_graph(
-        &mut self,
-        graph: Arc<StaticGraph>,
-        sources: BTreeMap<FileId, Arc<SourceExcerpt>>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        match CanvasScene::new(graph, sources, self.viewport) {
+    pub fn set_content(&mut self, content: CanvasContent, cx: &mut Context<'_, Self>) {
+        match CanvasScene::from_content(content, self.viewport) {
             Ok(mut scene) => {
                 scene.set_mode(self.mode());
                 self.scene = Some(scene);
@@ -196,7 +213,8 @@ impl CanvasView {
         cx.notify();
     }
 
-    pub(crate) fn fit_all(&mut self, cx: &mut Context<'_, Self>) {
+    /// Вмещает всю сцену после изменения раскрытия папок.
+    pub fn fit_all(&mut self, cx: &mut Context<'_, Self>) {
         self.state.selection_mut().clear();
         self.state.camera_mut().fit();
         self.refresh(cx);
@@ -255,7 +273,7 @@ impl CanvasView {
                     .nodes()
                     .iter()
                     .filter(|node| is_backplate(node))
-                    .map(|node| render_node(node, cx)),
+                    .map(|node| render_node(node, None, cx)),
             )
             .child(EdgeLayer::new(snapshot.clone()))
             .children(
@@ -263,7 +281,7 @@ impl CanvasView {
                     .nodes()
                     .iter()
                     .filter(|node| !is_backplate(node))
-                    .map(|node| render_node(node, cx)),
+                    .map(|node| render_node(node, self.code_targets.as_ref(), cx)),
             )
             .children(graph_labels::render(
                 snapshot.nodes(),
@@ -306,7 +324,9 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::zoom_in_action))
             .on_action(cx.listener(Self::zoom_out_action))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                focus_handle.focus(window, cx);
+                if !window.default_prevented() {
+                    focus_handle.focus(window, cx);
+                }
             })
             .relative()
             .v_flex()

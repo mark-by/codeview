@@ -1,0 +1,24 @@
+[package]
+name = "codeview-canvas"
+description = "Retained canvas state and GPUI rendering for CodeView"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+codeview-graph.workspace = true
+codeview-layout.workspace = true
+codeview-model.workspace = true
+gpui-kit.workspace = true
+parking_lot.workspace = true
+rstar.workspace = true
+smallvec.workspace = true
+tracing.workspace = true
+
+[[bench]]
+name = "viewport_prepare"
+harness = false
+
+[lints]
+workspace = true

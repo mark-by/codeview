@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use codeview_canvas::CanvasStatus;
+use codeview_canvas::{CanvasContent, CanvasStatus};
 use codeview_workspace::WorkspaceStatus;
 use gpui_kit::Context;
 
@@ -128,10 +128,11 @@ impl CodeView {
             }
             apply_snapshot_expansion(
                 canvas.state_mut().expansion_mut(),
-                &prepared.graph,
+                prepared.graph.files().keys(),
                 expansion,
             );
-            canvas.set_graph(prepared.graph.clone(), sources, cx);
+            let content = CanvasContent::new(prepared.graph, sources, prepared.dirty_folders);
+            canvas.set_content(content, cx);
             if restore {
                 if let Some(settings) = &settings {
                     canvas.set_mode(Self::restored_mode(settings.mode()), cx);

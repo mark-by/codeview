@@ -1,0 +1,250 @@
+use codeview_lsp::{Language, QueryOutcome, ServerSession, ServerState};
+use codeview_model::RootRevision;
+use codeview_symbols::{QueryRevisions, SelectedSymbol, SelectionChange, SelectionMode};
+use gpui_kit::{Context, SharedString};
+
+use super::{
+    lsp_workspace::{PreparedDocument, language_for},
+    shell::CodeView,
+    symbol_targets::SymbolTarget,
+    symbols::StartedQuery,
+};
+
+struct SelectionPreparation {
+    generation: u64,
+    target: SymbolTarget,
+    language: Language,
+    root_revision: RootRevision,
+    prepared: anyhow::Result<PreparedDocument>,
+    server: Result<ServerState, codeview_lsp::LspError>,
+}
+
+impl CodeView {
+    pub(super) fn select_symbol(
+        &mut self,
+        target: SymbolTarget,
+        additive: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let selected = SelectedSymbol::new(target.id().clone(), target.offset());
+        let mode = if additive {
+            SelectionMode::Additive
+        } else {
+            SelectionMode::Replace
+        };
+        let change = self.symbols.select(selected, target.class(), mode);
+        if change == SelectionChange::AlreadySelected {
+            return;
+        }
+        self.canvas.update(cx, |canvas, cx| {
+            if change == SelectionChange::Replaced {
+                canvas.state_mut().selection_mut().clear();
+                canvas
+                    .state_mut()
+                    .selection_mut()
+                    .replace_symbol(target.id().clone());
+            } else {
+                canvas
+                    .state_mut()
+                    .selection_mut()
+                    .toggle_symbol(target.id().clone());
+            }
+            cx.notify();
+        });
+        self.symbol_error = None;
+        let generation = self.symbols.generation();
+        let Some(language) = language_for(target.id().file()) else {
+            self.symbol_error = Some("No language server for this file type".into());
+            cx.notify();
+            return;
+        };
+        let (Some(lsp), Some(snapshot), Some(text)) = (
+            self.lsp.clone(),
+            self.snapshot.clone(),
+            self.documents.get(target.id().file()).cloned(),
+        ) else {
+            self.symbol_error = Some("The selected document is no longer available".into());
+            cx.notify();
+            return;
+        };
+        if matches!(self.servers.get(&language), Some(ServerState::Ready { .. })) {
+            self.servers.insert(language, ServerState::Starting);
+        }
+        let root_revision = snapshot.root_revision();
+        let worker = self.runtime.spawn(async move {
+            let prepared = lsp
+                .prepare_document(target.id().file().clone(), text, root_revision)
+                .await;
+            let server = lsp.state(language).await;
+            SelectionPreparation {
+                generation,
+                target,
+                language,
+                root_revision,
+                prepared,
+                server,
+            }
+        });
+        match worker {
+            Ok(worker) => self.await_preparation(worker, cx),
+            Err(error) => self.fail_symbol(error, cx),
+        }
+        cx.notify();
+    }
+
+    fn await_preparation(
+        &mut self,
+        worker: tokio::task::JoinHandle<SelectionPreparation>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        cx.spawn(async move |view, cx| {
+            match worker.await {
+                Ok(preparation) => {
+                    if let Err(error) = view.update(cx, |view, cx| {
+                        view.start_prepared_queries(preparation, cx);
+                    }) {
+                        tracing::debug!(%error, "symbol preparation belongs to a closed view");
+                    }
+                }
+                Err(error) => {
+                    if let Err(update_error) = view.update(cx, |view, cx| {
+                        view.fail_symbol(error.to_string(), cx);
+                    }) {
+                        tracing::debug!(%update_error, "symbol preparation error belongs to a closed view");
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn start_prepared_queries(
+        &mut self,
+        preparation: SelectionPreparation,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match preparation.server {
+            Ok(state) => {
+                self.servers.insert(preparation.language, state);
+            }
+            Err(error) => self.symbol_error = Some(error.to_string().into()),
+        }
+        if !self.symbols.is_current(preparation.generation) {
+            cx.notify();
+            return;
+        }
+        let prepared = match preparation.prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.fail_symbol(error.to_string(), cx);
+                return;
+            }
+        };
+        let selected =
+            SelectedSymbol::new(preparation.target.id().clone(), preparation.target.offset());
+        let revisions = QueryRevisions::new(preparation.root_revision, prepared.revision());
+        let started = self.symbols.begin_queries(&selected, revisions);
+        for query in started {
+            self.start_query(prepared.session().clone(), query, cx);
+        }
+        cx.notify();
+    }
+
+    fn start_query(
+        &mut self,
+        session: ServerSession,
+        started: StartedQuery,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let StartedQuery {
+            query,
+            cancellation,
+            generation,
+        } = started;
+        let worker = self
+            .runtime
+            .spawn(async move { session.query(query, cancellation.as_ref()).await });
+        let worker = match worker {
+            Ok(worker) => worker,
+            Err(error) => {
+                self.fail_symbol(error, cx);
+                return;
+            }
+        };
+        self.await_query(worker, generation, cx);
+    }
+
+    fn await_query(
+        &mut self,
+        worker: tokio::task::JoinHandle<QueryOutcome>,
+        generation: u64,
+        cx: &mut Context<'_, Self>,
+    ) {
+        cx.spawn(async move |view, cx| match worker.await {
+            Ok(outcome) => {
+                if let Err(error) = view.update(cx, |view, cx| {
+                    view.symbols.complete(&outcome);
+                    if !view.symbols.is_current(generation) {
+                        tracing::debug!("late symbol answer completed after selection change");
+                    }
+                    cx.notify();
+                }) {
+                    tracing::debug!(%error, "symbol answer belongs to a closed view");
+                }
+            }
+            Err(error) => {
+                if let Err(update_error) = view.update(cx, |view, cx| {
+                    view.fail_symbol(error.to_string(), cx);
+                }) {
+                    tracing::debug!(%update_error, "query error belongs to a closed view");
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn synchronize_symbol_selection(&mut self, cx: &mut Context<'_, Self>) {
+        let canvas_has_symbols = self
+            .canvas
+            .read(cx)
+            .state()
+            .selection()
+            .selected_symbols()
+            .next()
+            .is_some();
+        if !canvas_has_symbols && !self.symbols.state().selection().symbols().is_empty() {
+            self.symbols.clear();
+            self.symbol_error = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn clear_symbols(&mut self, cx: &mut Context<'_, Self>) {
+        self.symbols.clear();
+        self.symbol_error = None;
+        self.canvas.update(cx, |canvas, cx| {
+            canvas.state_mut().selection_mut().clear();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub(super) fn remove_symbol(
+        &mut self,
+        id: &codeview_model::SymbolId,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.symbols.remove(id) {
+            self.canvas.update(cx, |canvas, cx| {
+                canvas.state_mut().selection_mut().toggle_symbol(id.clone());
+                cx.notify();
+            });
+            cx.notify();
+        }
+    }
+
+    fn fail_symbol(&mut self, error: String, cx: &mut Context<'_, Self>) {
+        self.symbol_error = Some(SharedString::from(error));
+        cx.notify();
+    }
+}

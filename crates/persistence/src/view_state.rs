@@ -1,0 +1,115 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use codeview_model::RelativePath;
+use serde::{Deserialize, Serialize};
+
+/// Сохраняемый набор раскрытых папок.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpansionState {
+    expanded: BTreeSet<RelativePath>,
+}
+
+impl ExpansionState {
+    /// Отмечает папку раскрытой.
+    pub fn expand(&mut self, path: RelativePath) {
+        self.expanded.insert(path);
+    }
+
+    /// Отмечает папку свёрнутой.
+    pub fn collapse(&mut self, path: &RelativePath) {
+        self.expanded.remove(path);
+    }
+
+    /// Проверяет сохранённое состояние папки.
+    pub fn is_expanded(&self, path: &RelativePath) -> bool {
+        self.expanded.contains(path)
+    }
+}
+
+/// Панели, видимость которых принадлежит durable workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Panel {
+    /// Локальные файлы.
+    LocalFiles,
+    /// Настройки tree map.
+    TreeMap,
+    /// Настройки layout.
+    Layout,
+    /// Настройки связей.
+    Edges,
+    /// Выбранные символы.
+    SelectedSymbols,
+    /// Языковые серверы.
+    LanguageServers,
+}
+
+/// Видимость известных панелей без сохранения их transient-содержимого.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelStates {
+    visible: BTreeMap<Panel, bool>,
+}
+
+impl PanelStates {
+    /// Изменяет видимость панели.
+    pub fn set_visible(&mut self, panel: Panel, visible: bool) {
+        self.visible.insert(panel, visible);
+    }
+
+    /// Возвращает видимость панели; незаданная панель скрыта.
+    pub fn is_visible(&self, panel: Panel) -> bool {
+        self.visible.get(&panel).copied().unwrap_or(false)
+    }
+}
+
+/// Именованные активные фильтры одного класса.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterSet {
+    active: BTreeSet<String>,
+}
+
+impl FilterSet {
+    /// Активирует стабильный идентификатор фильтра.
+    pub fn activate(&mut self, filter: &str) {
+        self.active.insert(filter.to_owned());
+    }
+
+    /// Деактивирует фильтр.
+    pub fn deactivate(&mut self, filter: &str) {
+        self.active.remove(filter);
+    }
+
+    /// Проверяет активность фильтра.
+    pub fn is_active(&self, filter: &str) -> bool {
+        self.active.contains(filter)
+    }
+}
+
+/// Раздельные display-only и layout-affecting фильтры.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceFilters {
+    display: FilterSet,
+    layout: FilterSet,
+}
+
+impl WorkspaceFilters {
+    /// Возвращает display-only фильтры.
+    pub const fn display(&self) -> &FilterSet {
+        &self.display
+    }
+
+    /// Возвращает display-only фильтры для изменения.
+    pub const fn display_mut(&mut self) -> &mut FilterSet {
+        &mut self.display
+    }
+
+    /// Возвращает фильтры, влияющие на layout.
+    pub const fn layout(&self) -> &FilterSet {
+        &self.layout
+    }
+
+    /// Возвращает фильтры, влияющие на layout, для изменения.
+    pub const fn layout_mut(&mut self) -> &mut FilterSet {
+        &mut self.layout
+    }
+}

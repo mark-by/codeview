@@ -1,0 +1,347 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+    sync::Arc,
+};
+
+use codeview_graph::{FolderId, NodeId, Projection, ProjectionOptions, StaticGraph};
+use codeview_layout::{CodeLayout, CodeMeasurements, Extent, LayoutError, TreeMap};
+use codeview_model::{FileId, RelativePath};
+use rstar::RTree;
+
+use crate::{
+    CanvasState, ExpansionState, LayoutFilters, Prepare, RenderSnapshot, SourceExcerpt, Viewport,
+    edge_geometry::EdgeGeometry,
+    folder_frames::FolderFrames,
+    index::{IndexedEdges, IndexedNode},
+    snapshot::spatial_nodes,
+};
+
+/// Активное представление одного и того же исходного graph.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum CanvasMode {
+    /// Карточки кода и directed dependencies.
+    #[default]
+    Graph,
+    /// Вложенные блоки с площадью по `ByteSize`.
+    TreeMap,
+}
+
+/// Ошибка подготовки геометрии, отображаемая вместо устаревшего snapshot.
+#[derive(Debug)]
+pub struct CanvasSceneError(LayoutError);
+
+impl fmt::Display for CanvasSceneError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "Couldn’t prepare canvas layout: {}", self.0)
+    }
+}
+
+impl Error for CanvasSceneError {}
+
+/// Данные сцены, подготовленные для одной ревизии workspace.
+#[derive(Debug)]
+pub struct CanvasContent {
+    graph: Arc<StaticGraph>,
+    sources: BTreeMap<FileId, Arc<SourceExcerpt>>,
+    dirty_folders: BTreeSet<FolderId>,
+}
+
+impl CanvasContent {
+    /// Объединяет граф, превью исходников и статус папок.
+    pub const fn new(
+        graph: Arc<StaticGraph>,
+        sources: BTreeMap<FileId, Arc<SourceExcerpt>>,
+        dirty_folders: BTreeSet<FolderId>,
+    ) -> Self {
+        Self {
+            graph,
+            sources,
+            dirty_folders,
+        }
+    }
+}
+
+/// Владелец graph/layout caches и последнего GPUI-независимого кадра.
+#[derive(Debug)]
+pub struct CanvasScene {
+    graph: Arc<StaticGraph>,
+    projection: Projection,
+    projection_options: ProjectionOptions,
+    layout_key: Option<(CanvasMode, ExpansionState, LayoutFilters)>,
+    sources: Arc<BTreeMap<FileId, Arc<SourceExcerpt>>>,
+    dirty_folders: BTreeSet<FolderId>,
+    code_measurements: CodeMeasurements,
+    code: CodeLayout,
+    tree: TreeMap,
+    mode: CanvasMode,
+    snapshot: Arc<RenderSnapshot>,
+    spatial: RTree<IndexedNode>,
+    folder_frames: FolderFrames,
+    edges: IndexedEdges,
+}
+
+impl CanvasScene {
+    /// Создаёт scene; вызывающая сторона может передать уже прочитанные источники.
+    pub fn new(
+        graph: Arc<StaticGraph>,
+        sources: BTreeMap<FileId, Arc<SourceExcerpt>>,
+        viewport: Viewport,
+    ) -> Result<Self, CanvasSceneError> {
+        Self::from_content(
+            CanvasContent::new(graph, sources, BTreeSet::new()),
+            viewport,
+        )
+    }
+
+    /// Создаёт сцену с подготовленным набором папок, затронутых Git-изменениями.
+    pub fn from_content(
+        content: CanvasContent,
+        viewport: Viewport,
+    ) -> Result<Self, CanvasSceneError> {
+        let CanvasContent {
+            graph,
+            sources,
+            dirty_folders,
+        } = content;
+        let state = CanvasState::default();
+        let projection_options = projection_options(&graph, &state);
+        let projection = graph.project(&projection_options);
+        let code_measurements = measure_code(&graph, &sources);
+        let mut scene = Self {
+            graph,
+            projection,
+            projection_options,
+            layout_key: None,
+            sources: Arc::new(sources),
+            dirty_folders,
+            code_measurements,
+            code: CodeLayout::default(),
+            tree: TreeMap::default(),
+            mode: CanvasMode::Graph,
+            snapshot: empty_snapshot(viewport),
+            spatial: RTree::new(),
+            folder_frames: FolderFrames::default(),
+            edges: IndexedEdges::default(),
+        };
+        scene.refresh(&state, viewport)?;
+        Ok(scene)
+    }
+
+    /// Текущий режим отображения.
+    pub const fn mode(&self) -> CanvasMode {
+        self.mode
+    }
+
+    /// Переключает режим без изменения graph или expansion.
+    pub fn set_mode(&mut self, mode: CanvasMode) {
+        self.mode = mode;
+    }
+
+    /// Последний подготовленный кадр.
+    pub fn snapshot(&self) -> &Arc<RenderSnapshot> {
+        &self.snapshot
+    }
+
+    /// Обновляет projection и только затронутый cache активного layout.
+    pub fn refresh(
+        &mut self,
+        state: &CanvasState,
+        viewport: Viewport,
+    ) -> Result<(), CanvasSceneError> {
+        let layout_changed = self.refresh_layout(state)?;
+        let layout = match self.mode {
+            CanvasMode::Graph => self.code.snapshot(),
+            CanvasMode::TreeMap => self.tree.snapshot(),
+        };
+        if layout_changed {
+            self.spatial = spatial_nodes(&self.projection, layout);
+            self.folder_frames = FolderFrames::new(&self.projection, self.mode);
+            self.edges = IndexedEdges::new(EdgeGeometry::build(&self.projection, layout));
+        }
+        self.snapshot = Arc::new(RenderSnapshot::prepare(Prepare {
+            folder_frames: &self.folder_frames,
+            layout,
+            spatial: &self.spatial,
+            edges: &self.edges,
+            sources: &self.sources,
+            dirty_folders: &self.dirty_folders,
+            selection: state.selection(),
+            camera: state.camera(),
+            viewport,
+            dependencies_visible: state.filters().display().dependencies_visible(),
+            mode: self.mode,
+        }));
+        Ok(())
+    }
+
+    fn refresh_layout(&mut self, state: &CanvasState) -> Result<bool, CanvasSceneError> {
+        let changed = self
+            .layout_key
+            .as_ref()
+            .is_none_or(|(mode, expansion, filters)| {
+                *mode != self.mode
+                    || expansion != state.expansion()
+                    || filters != state.filters().layout()
+            });
+        if !changed {
+            return Ok(false);
+        }
+        let options = projection_options(&self.graph, state);
+        if options != self.projection_options {
+            self.projection = self.graph.project(&options);
+            self.projection_options = options;
+        }
+        match self.mode {
+            CanvasMode::Graph => {
+                self.code
+                    .update(&self.projection, &self.code_measurements)?;
+            }
+            CanvasMode::TreeMap => {
+                self.tree.update(&self.projection, Extent::new(1200, 800))?;
+            }
+        }
+        self.layout_key = Some((
+            self.mode,
+            state.expansion().clone(),
+            *state.filters().layout(),
+        ));
+        Ok(true)
+    }
+
+    pub(crate) fn node(&self, id: &NodeId) -> Option<codeview_layout::Rect> {
+        match self.mode {
+            CanvasMode::Graph => self.code.snapshot().rect(id),
+            CanvasMode::TreeMap => self.tree.snapshot().rect(id),
+        }
+    }
+}
+
+use crate::card_source::{BODY_INSETS, ROW, column_advance, estimated_gutter};
+
+// Метрики CodeView при масштабе 1: rem = 16, заголовок 1.5 rem.
+const HEADER: u32 = 24;
+const CARD_BORDERS: u32 = 2;
+pub(super) const FOLDER_HEADER: u32 = HEADER + CARD_BORDERS;
+const MONO_COLUMN: u32 = 9;
+const MAX_COLUMNS: u32 = 100;
+const MIN_WIDTH: u32 = 160;
+
+fn measure_code(
+    graph: &StaticGraph,
+    sources: &BTreeMap<FileId, Arc<SourceExcerpt>>,
+) -> CodeMeasurements {
+    let header_height = HEADER + CARD_BORDERS;
+    let mut measurements = CodeMeasurements::new(Extent::new(MIN_WIDTH, header_height), 32)
+        .with_folder_header(FOLDER_HEADER);
+    for file in graph.files().keys() {
+        let gutter = sources
+            .get(file)
+            .map_or(0, |source| estimated_gutter(source.lines().len()));
+        let width_limit = BODY_INSETS + gutter + MAX_COLUMNS * MONO_COLUMN + CARD_BORDERS;
+        let name_width = label_width(file.path().as_str(), BODY_INSETS);
+        let (width, height) = sources.get(file).map_or((0, header_height), |source| {
+            let rows = u32::try_from(source.lines().len()).unwrap_or(u32::MAX);
+            let columns = source.lines().iter().map(line_columns).max().unwrap_or(0);
+            (
+                BODY_INSETS + gutter + columns * MONO_COLUMN + CARD_BORDERS,
+                (header_height + BODY_INSETS).saturating_add(rows.saturating_mul(ROW)),
+            )
+        });
+        measurements.set_size(
+            NodeId::File(file.clone()),
+            Extent::new(width.max(name_width).clamp(MIN_WIDTH, width_limit), height),
+        );
+    }
+    for folder in graph
+        .files()
+        .keys()
+        .flat_map(folders)
+        .collect::<BTreeSet<_>>()
+    {
+        let width = label_width(folder.path().as_str(), BODY_INSETS + 12 + 4);
+        measurements.set_size(
+            NodeId::Folder(folder),
+            Extent::new(width.max(MIN_WIDTH), header_height),
+        );
+    }
+    measurements
+}
+
+fn line_columns(line: &crate::SourceLine) -> u32 {
+    let mut column = 0;
+    for ch in line.spans().iter().flat_map(|span| span.text().chars()) {
+        column += column_advance(ch, column);
+        if column >= MAX_COLUMNS as usize {
+            return MAX_COLUMNS;
+        }
+    }
+    column as u32
+}
+
+fn label_width(path: &str, insets: u32) -> u32 {
+    let label = path.rsplit('/').next().unwrap_or_default();
+    let chars = u32::try_from(label.chars().count()).unwrap_or(u32::MAX);
+    // Консервативная оценка для пропорционального заголовка размером 0.875 rem.
+    chars
+        .saturating_mul(14)
+        .saturating_add(insets + CARD_BORDERS)
+}
+
+impl From<LayoutError> for CanvasSceneError {
+    fn from(error: LayoutError) -> Self {
+        Self(error)
+    }
+}
+
+fn projection_options(graph: &StaticGraph, state: &CanvasState) -> ProjectionOptions {
+    let mut options = ProjectionOptions::default();
+    for file in graph.files().keys() {
+        if state.filters().layout().code_files_only() && !is_code(file) {
+            options.set_file_in_layout(file.clone(), false);
+        }
+        for folder in folders(file) {
+            options.set_collapsed(folder.clone(), !state.expansion().is_expanded(&folder));
+        }
+    }
+    options
+}
+
+fn folders(file: &FileId) -> Vec<FolderId> {
+    file.path()
+        .as_str()
+        .match_indices('/')
+        .filter_map(|(end, _)| RelativePath::new(file.path().as_str().get(..end)?).ok())
+        .map(|path| FolderId::new(file.root(), path))
+        .collect()
+}
+
+fn is_code(file: &FileId) -> bool {
+    let path = file.path().as_str();
+    ["cs", "rs", "go", "py", "ts", "tsx", "js", "jsx"]
+        .iter()
+        .any(|extension| path.ends_with(&format!(".{extension}")))
+}
+
+fn empty_snapshot(viewport: Viewport) -> Arc<RenderSnapshot> {
+    let graph = StaticGraph::default();
+    let projection = graph.project(&ProjectionOptions::default());
+    let layout = codeview_layout::LayoutSnapshot::default();
+    let state = CanvasState::default();
+    let sources = BTreeMap::new();
+    let spatial = spatial_nodes(&projection, &layout);
+    Arc::new(RenderSnapshot::prepare(Prepare {
+        folder_frames: &FolderFrames::default(),
+        layout: &layout,
+        spatial: &spatial,
+        edges: &IndexedEdges::default(),
+        sources: &sources,
+        dirty_folders: &BTreeSet::new(),
+        selection: state.selection(),
+        camera: state.camera(),
+        viewport,
+        dependencies_visible: true,
+        mode: CanvasMode::Graph,
+    }))
+}

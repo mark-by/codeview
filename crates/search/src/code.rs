@@ -1,0 +1,144 @@
+use codeview_model::{ByteOffset, FileId, Location, TextRange};
+use codeview_source::SourceFile;
+
+use crate::SearchError;
+
+#[derive(Debug)]
+pub(super) enum IndexedContent {
+    Text(IndexedText),
+    NonUtf8,
+    TooLarge,
+}
+
+#[derive(Debug)]
+pub(super) struct IndexedText {
+    text: Box<str>,
+    line_starts: Box<[u32]>,
+}
+
+/// Однобазовый номер строки, содержащей совпадение.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LineNumber(u32);
+
+impl LineNumber {
+    /// Возвращает номер строки, начиная с единицы.
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    fn from_index(index: usize) -> Self {
+        #[expect(
+            clippy::expect_used,
+            reason = "число строк не превышает число байтов уже проверенного текста"
+        )]
+        let zero_based = u32::try_from(index).expect("индекс строки должен помещаться в u32");
+        #[expect(
+            clippy::expect_used,
+            reason = "последняя допустимая строка имеет однобазовый номер u32::MAX"
+        )]
+        Self(
+            zero_based
+                .checked_add(1)
+                .expect("номер строки не должен переполняться"),
+        )
+    }
+}
+
+/// Одно непересекающееся literal-совпадение в исходном файле.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeMatch {
+    location: Location,
+    line: LineNumber,
+}
+
+impl CodeMatch {
+    /// Возвращает файл и полуоткрытый байтовый диапазон совпадения.
+    pub const fn location(&self) -> &Location {
+        &self.location
+    }
+
+    /// Возвращает однобазовый номер строки совпадения.
+    pub const fn line(&self) -> LineNumber {
+        self.line
+    }
+}
+
+impl IndexedContent {
+    pub(crate) fn from_source(file: &SourceFile) -> Self {
+        let Ok(text) = std::str::from_utf8(file.content()) else {
+            return Self::NonUtf8;
+        };
+        if u32::try_from(text.len()).is_err() {
+            return Self::TooLarge;
+        }
+        let mut line_starts = vec![0];
+        for (index, _) in text.match_indices('\n') {
+            let Some(next) = index
+                .checked_add(1)
+                .and_then(|value| u32::try_from(value).ok())
+            else {
+                return Self::TooLarge;
+            };
+            line_starts.push(next);
+        }
+        Self::Text(IndexedText {
+            text: Box::from(text),
+            line_starts: line_starts.into_boxed_slice(),
+        })
+    }
+
+    pub(crate) const fn text(&self) -> Option<&IndexedText> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::NonUtf8 | Self::TooLarge => None,
+        }
+    }
+
+    pub(crate) fn search(&self, file: &FileId, query: &str) -> Result<Vec<CodeMatch>, SearchError> {
+        match self {
+            Self::Text(text) => Ok(text.search(file, query)),
+            Self::NonUtf8 => Err(SearchError::NonUtf8(file.clone())),
+            Self::TooLarge => Err(SearchError::FileTooLarge(file.clone())),
+        }
+    }
+}
+
+impl IndexedText {
+    pub(crate) fn search(&self, file: &FileId, query: &str) -> Vec<CodeMatch> {
+        self.text
+            .match_indices(query)
+            .map(|(start, matched)| {
+                let end = matched.len().checked_add(start);
+                #[expect(
+                    clippy::expect_used,
+                    reason = "конец совпадения принадлежит уже проверенному тексту"
+                )]
+                let end = end.expect("диапазон совпадения должен существовать");
+                let start = byte_offset(start);
+                let range =
+                    TextRange::new(ByteOffset::new(start), ByteOffset::new(byte_offset(end)));
+                #[expect(
+                    clippy::expect_used,
+                    reason = "literal-совпадение всегда имеет неубывающий диапазон"
+                )]
+                let range = range.expect("диапазон совпадения должен быть валидным");
+                let line_index = self
+                    .line_starts
+                    .partition_point(|line_start| *line_start <= start)
+                    .saturating_sub(1);
+                CodeMatch {
+                    location: Location::new(file.clone(), range),
+                    line: LineNumber::from_index(line_index),
+                }
+            })
+            .collect()
+    }
+}
+
+fn byte_offset(value: usize) -> u32 {
+    #[expect(
+        clippy::expect_used,
+        reason = "размер индексируемого текста заранее ограничен u32::MAX"
+    )]
+    u32::try_from(value).expect("байтовое смещение должно помещаться в u32")
+}

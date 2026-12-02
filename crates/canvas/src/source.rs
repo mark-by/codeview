@@ -122,10 +122,20 @@ impl SourceLine {
     }
 }
 
+/// Изменение существующей строки исходника относительно Git HEAD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineChange {
+    /// Новая строка без соответствия в HEAD.
+    Added,
+    /// Строка, заменившая строку из HEAD.
+    Modified,
+}
+
 /// Лениво переданный вызывающей стороной фрагмент исходника для code card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceExcerpt {
     lines: Box<[SourceLine]>,
+    changes: Box<[Option<LineChange>]>,
 }
 
 impl SourceExcerpt {
@@ -140,21 +150,45 @@ impl SourceExcerpt {
     }
 
     fn highlighted(source: &str, path: Option<&str>) -> Self {
-        Self {
-            lines: syntax::highlight(source, path).into(),
-        }
+        Self::from_lines(syntax::highlight(source, path))
     }
 
     /// Принимает уже классифицированные строки из анализатора.
     pub fn from_lines(lines: Vec<SourceLine>) -> Self {
         Self {
             lines: lines.into(),
+            changes: Box::default(),
         }
     }
 
     /// Строки в порядке исходника.
     pub fn lines(&self) -> &[SourceLine] {
         &self.lines
+    }
+
+    /// Заменяет метки строк. Индексы вне фрагмента игнорируются.
+    #[must_use]
+    pub fn with_line_changes(
+        mut self,
+        changes: impl IntoIterator<Item = (usize, LineChange)>,
+    ) -> Self {
+        self.changes = Box::default();
+        for (index, change) in changes {
+            if index < self.lines.len() {
+                if self.changes.is_empty() {
+                    self.changes = vec![None; self.lines.len()].into_boxed_slice();
+                }
+                if let Some(row) = self.changes.get_mut(index) {
+                    *row = Some(change);
+                }
+            }
+        }
+        self
+    }
+
+    /// Возвращает изменение строки по индексу от нуля, если она отмечена.
+    pub fn line_change(&self, index: usize) -> Option<LineChange> {
+        self.changes.get(index).copied().flatten()
     }
 }
 

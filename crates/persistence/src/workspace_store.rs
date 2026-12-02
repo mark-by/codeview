@@ -1,0 +1,68 @@
+use parking_lot::Mutex;
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::{
+    AppDirectories, PersistenceError, StorageKind, WorkspaceSettings,
+    database::{WORKSPACE_SCHEMA, open_with_schema},
+};
+
+/// Durable workspace store; не содержит runtime-процессов, задач и LSP answers.
+#[derive(Debug)]
+pub struct WorkspaceStore {
+    connection: Mutex<Connection>,
+}
+
+impl WorkspaceStore {
+    /// Открывает или создаёт versioned workspace store в Application Support.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает filesystem, SQLite или schema-version ошибку без сброса durable-данных.
+    pub fn open(directories: &AppDirectories) -> Result<Self, PersistenceError> {
+        directories.create_application_support()?;
+        let connection =
+            open_with_schema(&directories.workspace_database_path(), &WORKSPACE_SCHEMA)?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+        })
+    }
+
+    /// Атомарно заменяет durable-снимок workspace.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку JSON-кодирования или SQLite; предыдущий снимок сохраняется.
+    pub fn save(&self, settings: &WorkspaceSettings) -> Result<(), PersistenceError> {
+        let encoded =
+            serde_json::to_string(settings).map_err(|source| PersistenceError::Encode {
+                kind: StorageKind::Workspace,
+                source,
+            })?;
+        self.connection.lock().execute(
+            "INSERT INTO workspace (singleton, settings) VALUES (1, ?1)
+             ON CONFLICT(singleton) DO UPDATE SET settings = excluded.settings",
+            params![encoded],
+        )?;
+        Ok(())
+    }
+
+    /// Загружает durable-снимок или `None` для нового workspace.
+    ///
+    /// # Errors
+    ///
+    /// Повреждённые durable-данные возвращают ошибку и не подменяются значениями по умолчанию.
+    pub fn load(&self) -> Result<Option<WorkspaceSettings>, PersistenceError> {
+        let encoded = self
+            .connection
+            .lock()
+            .query_row(
+                "SELECT settings FROM workspace WHERE singleton = 1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        encoded
+            .map(|json| serde_json::from_str(&json).map_err(PersistenceError::InvalidWorkspace))
+            .transpose()
+    }
+}

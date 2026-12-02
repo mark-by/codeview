@@ -1,0 +1,19 @@
+[package]
+name = "codeview-graph"
+description = "Static dependency graph and projections for CodeView"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+codeview-model.workspace = true
+dashmap.workspace = true
+petgraph.workspace = true
+rayon.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

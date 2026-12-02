@@ -1,0 +1,143 @@
+use codeview_model::{DependencyKind, DependencyRecord, FileId, SymbolId, TextRange};
+use tree_sitter::Node;
+
+use crate::{
+    AnalysisInput, ExtractionError, Language, SymbolKind, SymbolOutline, languages,
+    output::Extraction, syntax::node_range,
+};
+
+pub(crate) struct RawDependency {
+    pub(crate) specifier: String,
+    pub(crate) kind: DependencyKind,
+    pub(crate) range: TextRange,
+    pub(crate) python_members: Vec<String>,
+}
+
+impl RawDependency {
+    pub(crate) const fn new(specifier: String, kind: DependencyKind, range: TextRange) -> Self {
+        Self {
+            specifier,
+            kind,
+            range,
+            python_members: Vec::new(),
+        }
+    }
+}
+
+struct ExtractContext<'a> {
+    language: Language,
+    source: &'a str,
+    file: &'a FileId,
+}
+
+#[derive(Default)]
+struct ExtractionState {
+    parents: Vec<String>,
+    result: Extraction,
+}
+
+#[derive(Clone, Copy)]
+struct SymbolDeclaration<'a> {
+    node: Node<'a>,
+    kind: SymbolKind,
+}
+
+pub(crate) fn extract(input: &AnalysisInput, root: Node<'_>) -> Extraction {
+    let context = ExtractContext {
+        language: input.language(),
+        source: input.source(),
+        file: input.file(),
+    };
+    let mut state = ExtractionState::default();
+    visit(&context, root, &mut state);
+    state.result
+}
+
+fn visit(context: &ExtractContext<'_>, node: Node<'_>, state: &mut ExtractionState) {
+    collect_syntax_error(node, &mut state.result.errors);
+    context.collect_dependencies(node, &mut state.result);
+
+    if let Some(kind) = languages::symbol_kind(context.language, node.kind()) {
+        let declaration = SymbolDeclaration { node, kind };
+        match context.build_symbol(declaration, &state.parents) {
+            Ok((symbol, name)) => {
+                state.result.symbols.push(symbol);
+                let depth = state.parents.len();
+                state.parents.push(name);
+                visit_children(context, node, state);
+                if node.kind() != "file_scoped_namespace_declaration" {
+                    state.parents.truncate(depth);
+                }
+                return;
+            }
+            Err(error) => state.result.errors.push(error),
+        }
+    }
+    visit_children(context, node, state);
+}
+
+fn collect_syntax_error(node: Node<'_>, errors: &mut Vec<ExtractionError>) {
+    if !node.is_error() && !node.is_missing() {
+        return;
+    }
+    match node_range(node) {
+        Ok(range) => errors.push(ExtractionError::Syntax { range }),
+        Err(error) => errors.push(error),
+    }
+}
+
+impl ExtractContext<'_> {
+    fn collect_dependencies(&self, node: Node<'_>, extraction: &mut Extraction) {
+        match languages::dependencies(self.language, node, self.source) {
+            Ok(Some(dependencies)) => {
+                for dependency in dependencies {
+                    if !dependency.python_members.is_empty() {
+                        extraction
+                            .python_members
+                            .insert(dependency.range, dependency.python_members);
+                    }
+                    extraction.dependencies.push(
+                        DependencyRecord::new(
+                            self.file.clone(),
+                            dependency.specifier,
+                            dependency.range,
+                        )
+                        .with_kind(dependency.kind),
+                    );
+                }
+            }
+            Ok(None) => {}
+            Err(error) => extraction.errors.push(error),
+        }
+    }
+
+    fn build_symbol(
+        &self,
+        declaration: SymbolDeclaration<'_>,
+        parents: &[String],
+    ) -> Result<(SymbolOutline, String), ExtractionError> {
+        let node = declaration.node;
+        let range = node_range(node)?;
+        let name_node = node
+            .child_by_field_name("name")
+            .ok_or(ExtractionError::MissingSymbolName { range })?;
+        let name = crate::syntax::node_text(name_node, self.source)?;
+        if name.is_empty() {
+            return Err(ExtractionError::MissingSymbolName { range });
+        }
+        let mut path = parents.to_vec();
+        path.push(name.to_owned());
+        let id = SymbolId::new(self.file.clone(), path)?;
+        Ok((
+            SymbolOutline::new(id, declaration.kind, range),
+            name.to_owned(),
+        ))
+    }
+}
+
+fn visit_children(context: &ExtractContext<'_>, node: Node<'_>, state: &mut ExtractionState) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        visit(context, child, state);
+    }
+}

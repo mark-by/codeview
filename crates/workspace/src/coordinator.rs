@@ -1,0 +1,277 @@
+use std::{fmt, path::Path, sync::Arc};
+
+use codeview_analysis::AnalyzerRegistry;
+use codeview_model::{OperationId, RelativePath, RootId};
+use codeview_persistence::{
+    AppDirectories, DerivedCache, WorkspaceRoot, WorkspaceSettings, WorkspaceStore,
+};
+use codeview_source::{SourceError, SourceTracker};
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+
+use crate::pipeline::Engine;
+use crate::{
+    CacheReport, CurrentOperation, OperationControl, OperationProgress, OperationStage,
+    PipelineKind, PipelineRequest, ProgressCount, RevisionSnapshot, SnapshotPublisher,
+    SnapshotState, WorkspaceError, WorkspaceStatus,
+};
+
+const COMMAND_CAPACITY: usize = 8;
+
+enum Command {
+    Run(PipelineRequest),
+    Shutdown,
+}
+
+#[derive(Clone)]
+struct RequestFactory {
+    snapshots: watch::Sender<Arc<RevisionSnapshot>>,
+    current: CurrentOperation,
+}
+
+impl RequestFactory {
+    fn request(&self, kind: PipelineKind) -> PipelineRequest {
+        let operation = Arc::new(OperationControl::new(OperationId::new()));
+        self.current.replace(Arc::clone(&operation));
+        let publisher = SnapshotPublisher::new(
+            self.snapshots.clone(),
+            self.current.clone(),
+            Arc::clone(&operation),
+        );
+        let status = WorkspaceStatus::Loading(OperationProgress::new(
+            operation.id(),
+            OperationStage::Scanning,
+            ProgressCount::new(0, 0),
+        ));
+        let snapshot = self.snapshots.borrow().with_status(status);
+        self.snapshots.send_replace(Arc::new(snapshot));
+        PipelineRequest {
+            kind,
+            control: operation,
+            publisher,
+        }
+    }
+}
+
+struct ActorContext {
+    engine: Engine,
+    commands: mpsc::Receiver<Command>,
+    factory: RequestFactory,
+}
+
+/// Асинхронный handle единственного writer для одного локального корня.
+pub struct WorkspaceCoordinator {
+    root: WorkspaceRoot,
+    commands: mpsc::Sender<Command>,
+    snapshots: watch::Receiver<Arc<RevisionSnapshot>>,
+    current: CurrentOperation,
+    factory: RequestFactory,
+    worker: JoinHandle<Result<(), WorkspaceError>>,
+}
+
+impl fmt::Debug for WorkspaceCoordinator {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WorkspaceCoordinator")
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WorkspaceCoordinator {
+    /// Открывает один корень, восстанавливает durable identity и запускает начальный scan.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает filesystem, storage, grammar или worker initialization ошибку.
+    pub async fn open(root: &Path, directories: &AppDirectories) -> Result<Self, WorkspaceError> {
+        let root_path = root.to_path_buf();
+        let directories = directories.clone();
+        let engine =
+            tokio::task::spawn_blocking(move || open_engine(&root_path, &directories)).await??;
+        let root = engine.live.root().clone();
+        let operation = Arc::new(OperationControl::new(OperationId::new()));
+        let current = CurrentOperation::default();
+        current.replace(Arc::clone(&operation));
+        let initial_status = WorkspaceStatus::Loading(OperationProgress::new(
+            operation.id(),
+            OperationStage::Scanning,
+            ProgressCount::new(0, 0),
+        ));
+        let initial = engine.live.snapshot(SnapshotState {
+            status: initial_status,
+            failures: &[],
+            cache_report: CacheReport::default(),
+        });
+        let (snapshots, receiver) = watch::channel(Arc::new(initial));
+        let factory = RequestFactory {
+            snapshots: snapshots.clone(),
+            current: current.clone(),
+        };
+        let publisher = SnapshotPublisher::new(snapshots, current.clone(), Arc::clone(&operation));
+        let initial = PipelineRequest {
+            kind: PipelineKind::Scan,
+            control: operation,
+            publisher,
+        };
+        let (commands, command_receiver) = mpsc::channel(COMMAND_CAPACITY);
+        let actor = ActorContext {
+            engine,
+            commands: command_receiver,
+            factory: factory.clone(),
+        };
+        let worker = tokio::spawn(run_actor(actor, initial));
+        Ok(Self {
+            root,
+            commands,
+            snapshots: receiver,
+            current,
+            factory,
+            worker,
+        })
+    }
+
+    /// Возвращает durable identity открытого корня.
+    pub const fn root(&self) -> &WorkspaceRoot {
+        &self.root
+    }
+
+    /// Возвращает новейший неизменяемый snapshot без ожидания writer.
+    pub fn snapshot(&self) -> Arc<RevisionSnapshot> {
+        self.snapshots.borrow().clone()
+    }
+
+    /// Подписывается на новейшие snapshots с latest-value semantics.
+    pub fn subscribe(&self) -> watch::Receiver<Arc<RevisionSnapshot>> {
+        self.snapshots.clone()
+    }
+
+    /// Ставит полный Rescan в bounded writer queue и отменяет предыдущую операцию.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает [`WorkspaceError::Closed`], если writer уже завершён.
+    pub async fn rescan(&self) -> Result<OperationId, WorkspaceError> {
+        self.enqueue(PipelineKind::Scan).await
+    }
+
+    /// Сверяет указанные относительные пути через тот же pipeline, что watcher.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает [`WorkspaceError::Closed`], если writer уже завершён.
+    pub async fn reconcile_paths(
+        &self,
+        paths: &[RelativePath],
+    ) -> Result<OperationId, WorkspaceError> {
+        self.enqueue(PipelineKind::Reconcile(paths.to_vec())).await
+    }
+
+    /// Кооперативно отменяет активные scan и analysis без ожидания blocking I/O.
+    pub fn cancel_current(&self) -> Option<OperationId> {
+        self.current.current().map(|operation| {
+            let id = operation.id();
+            operation.cancel();
+            id
+        })
+    }
+
+    /// Ожидает терминальный snapshot текущей операции без polling.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает [`WorkspaceError::Closed`], если writer исчез до terminal state.
+    pub async fn wait_for_idle(&self) -> Result<Arc<RevisionSnapshot>, WorkspaceError> {
+        let mut snapshots = self.snapshots.clone();
+        loop {
+            let snapshot = snapshots.borrow_and_update().clone();
+            if snapshot.status().is_terminal() {
+                return Ok(snapshot);
+            }
+            snapshots
+                .changed()
+                .await
+                .map_err(|_| WorkspaceError::Closed)?;
+        }
+    }
+
+    /// Отменяет работу, закрывает writer queue и ожидает завершение actor.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку закрытия канала, worker join или actor failure.
+    pub async fn shutdown(self) -> Result<(), WorkspaceError> {
+        self.cancel_current();
+        self.commands
+            .send(Command::Shutdown)
+            .await
+            .map_err(|_| WorkspaceError::Closed)?;
+        self.worker.await?
+    }
+
+    async fn enqueue(&self, kind: PipelineKind) -> Result<OperationId, WorkspaceError> {
+        let request = self.factory.request(kind);
+        let id = request.control.id();
+        self.commands
+            .send(Command::Run(request))
+            .await
+            .map_err(|_| WorkspaceError::Closed)?;
+        Ok(id)
+    }
+}
+
+async fn run_actor(
+    mut context: ActorContext,
+    initial: PipelineRequest,
+) -> Result<(), WorkspaceError> {
+    let mut pending = Some(initial);
+    loop {
+        if let Some(request) = pending.take() {
+            let engine = context.engine;
+            context.engine = tokio::task::spawn_blocking(move || engine.execute(request)).await?;
+        }
+        tokio::select! {
+            command = context.commands.recv() => {
+                match command {
+                    Some(Command::Run(request)) => pending = Some(request),
+                    Some(Command::Shutdown) | None => return Ok(()),
+                }
+            }
+            () = context.engine.live.tracker.wait_for_changes() => {
+                pending = Some(context.factory.request(PipelineKind::Watch));
+            }
+        }
+    }
+}
+
+fn open_engine(root: &Path, directories: &AppDirectories) -> Result<Engine, WorkspaceError> {
+    let store = WorkspaceStore::open(directories)?;
+    let canonical = std::fs::canonicalize(root).map_err(|source| SourceError::Root {
+        path: root.to_path_buf(),
+        source,
+    })?;
+    let settings = restore_settings(&store, &canonical)?;
+    let root = settings.root().clone();
+    let tracker = SourceTracker::new(root.id(), root.path())?;
+    store.save(&settings)?;
+    let analyzer = AnalyzerRegistry::new()?;
+    let cache = DerivedCache::open(directories)?;
+    Ok(Engine::new(
+        crate::LiveWorkspace::new(root, tracker, analyzer),
+        cache,
+    ))
+}
+
+fn restore_settings(
+    store: &WorkspaceStore,
+    canonical: &Path,
+) -> Result<WorkspaceSettings, WorkspaceError> {
+    let saved = store.load()?;
+    match saved.filter(|settings| settings.root().path() == canonical) {
+        Some(settings) => Ok(settings),
+        None => Ok(WorkspaceSettings::new(WorkspaceRoot::new(
+            RootId::new(),
+            canonical.to_path_buf(),
+        )?)),
+    }
+}

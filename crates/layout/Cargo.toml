@@ -1,0 +1,19 @@
+[package]
+name = "codeview-layout"
+description = "Code graph and tree-map layout for CodeView"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+codeview-graph.workspace = true
+codeview-model.workspace = true
+rayon.workspace = true
+rstar.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

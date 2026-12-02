@@ -1,24 +1,264 @@
-use std::sync::Arc;
+use std::{ops::Range, rc::Rc, sync::Arc};
 
+use codeview_model::FileId;
 use gpui_kit::{component::ActiveTheme, *};
+use smallvec::SmallVec;
 
 use crate::{
-    SourceExcerpt, SourceLine,
+    LineChange, SourceExcerpt, SourceLine,
     source::{SyntaxClass, code_paper},
 };
 
-const TAB_COLUMNS: usize = 4;
-const INSET_REMS: f32 = 0.5;
-const ROW_REMS: f32 = 1.125;
+mod geometry;
+
+use geometry::SourceGeometry;
+pub(crate) use geometry::{BODY_INSETS, ROW, column_advance, estimated_gutter};
+
+pub(crate) type CodeTargets =
+    Rc<dyn Fn(&FileId, CodeRow<'_>, &App) -> Vec<(Range<usize>, AnyElement)>>;
+
+/// Строка карточки до расширения табуляции: диапазоны задаются в байтах UTF-8.
+#[derive(Debug)]
+pub struct CodeRow<'a> {
+    index: usize,
+    source: &'a SourceLine,
+}
+
+impl<'a> CodeRow<'a> {
+    /// Индекс строки с нуля в блоке исходника.
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Исходные фрагменты без преобразований для экрана.
+    pub const fn source(&self) -> &'a SourceLine {
+        self.source
+    }
+}
+
+struct TextRow {
+    origin: Point<Pixels>,
+    shaped: ShapedLine,
+}
+
+struct Frame {
+    row: Pixels,
+    marks: Vec<(Bounds<Pixels>, Hsla)>,
+    numbers: Vec<TextRow>,
+    text: Vec<TextRow>,
+    targets: Vec<AnyElement>,
+    clip: Bounds<Pixels>,
+}
+
+impl Frame {
+    fn paint(self, window: &mut Window, cx: &mut App) {
+        for (bounds, color) in self.marks {
+            window.paint_quad(fill(bounds, color));
+        }
+        for number in self.numbers {
+            number.paint(self.row, window, cx);
+        }
+        window.with_content_mask(Some(ContentMask { bounds: self.clip }), |window| {
+            for mut target in self.targets {
+                target.paint(window, cx);
+            }
+            for row in self.text {
+                row.paint(self.row, window, cx);
+            }
+        });
+    }
+}
+
+impl TextRow {
+    fn paint(self, row: Pixels, window: &mut Window, cx: &mut App) {
+        if let Err(error) = self
+            .shaped
+            .paint(self.origin, row, TextAlign::Left, None, window, cx)
+        {
+            tracing::debug!(%error, "не удалось нарисовать строку исходника");
+        }
+    }
+}
+
+struct CardSource {
+    source: Arc<SourceExcerpt>,
+    zoom: f32,
+    strips: bool,
+    font: Font,
+    font_size: Pixels,
+    targets: Option<(FileId, CodeTargets)>,
+}
+
+impl CardSource {
+    fn prepaint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Frame {
+        let system = window.text_system();
+        let digit_advance = |ch| {
+            system
+                .advance(system.resolve_font(&self.font), self.font_size, ch)
+                .map_or(self.font_size * 0.6, |advance| advance.width)
+        };
+        let column = digit_advance(' ');
+        let digit = (b'0'..=b'9')
+            .map(|ch| digit_advance(char::from(ch)))
+            .fold(column, Pixels::max);
+        let clip = if self.strips {
+            strip_clip(window)
+        } else {
+            window.content_mask().bounds
+        };
+        let lines = self.source.lines();
+        let geometry = SourceGeometry::new(
+            bounds,
+            clip,
+            window.rem_size() * self.zoom,
+            digit,
+            lines.len(),
+        );
+        let mut frame = Frame {
+            row: geometry.row_height(),
+            marks: Vec::new(),
+            numbers: Vec::new(),
+            text: Vec::new(),
+            targets: Vec::new(),
+            clip: geometry.code_clip(),
+        };
+        let theme = cx.theme();
+        let (added, modified, number_ink) = (theme.success, theme.info, theme.muted_foreground);
+        let rows = geometry.visible_rows(lines.len());
+        let mut next = rows.start;
+        while next < rows.end {
+            let start = next;
+            next += 1;
+            if let Some(change) = self.source.line_change(start) {
+                while next < rows.end && self.source.line_change(next) == Some(change) {
+                    next += 1;
+                }
+                let color = match change {
+                    LineChange::Added => added,
+                    LineChange::Modified => modified,
+                };
+                frame.marks.push((geometry.marker(start..next), color));
+            }
+        }
+        for (index, line) in lines.iter().enumerate().skip(rows.start).take(rows.len()) {
+            let code = geometry.code_row(index);
+            if self.strips {
+                frame.marks.extend(
+                    run_rects(line, code, column)
+                        .filter(|(rect, _)| clip.intersects(rect))
+                        .map(|(rect, class)| (rect, class.ink())),
+                );
+                continue;
+            }
+            let number = (index + 1).to_string();
+            let run = text_run(&self.font, number_ink, number.len());
+            let number =
+                window
+                    .text_system()
+                    .shape_line(number.into(), self.font_size, &[run], None);
+            frame.numbers.push(TextRow {
+                origin: geometry.number_origin(index, number.width),
+                shaped: number,
+            });
+            if !code.intersects(&frame.clip) || line.spans().is_empty() {
+                continue;
+            }
+            let (text, runs, tabs) = styled_line(line, &self.font);
+            let shaped = window
+                .text_system()
+                .shape_line(text.into(), self.font_size, &runs, None);
+            if let Some((file, targets)) = &self.targets {
+                let clip = frame.clip;
+                let mask = Some(ContentMask { bounds: clip });
+                window.with_content_mask(mask, |window| {
+                    for (range, mut element) in targets(
+                        file,
+                        CodeRow {
+                            index,
+                            source: line,
+                        },
+                        cx,
+                    ) {
+                        if let Some(bounds) = target_bounds(&shaped, code, clip, &tabs, range) {
+                            let available = bounds.size.map(AvailableSpace::Definite);
+                            element.prepaint_as_root(bounds.origin, available, window, cx);
+                            frame.targets.push(element);
+                        }
+                    }
+                });
+            }
+            frame.text.push(TextRow {
+                origin: code.origin,
+                shaped,
+            });
+        }
+        frame
+    }
+}
+
+fn target_bounds(
+    shaped: &LineLayout,
+    code: Bounds<Pixels>,
+    clip: Bounds<Pixels>,
+    tabs: &[(usize, usize)],
+    range: Range<usize>,
+) -> Option<Bounds<Pixels>> {
+    let expand = |byte: usize| {
+        byte + tabs
+            .iter()
+            .take_while(|(at, _)| *at < byte)
+            .map(|(_, extra)| extra)
+            .sum::<usize>()
+    };
+    let range = expand(range.start)..expand(range.end);
+    let (left, right) = shaped_extent(shaped, range)?;
+    let bounds = Bounds::new(
+        code.origin + point(left, px(0.0)),
+        size(right - left, code.size.height),
+    )
+    .intersect(&clip);
+    (bounds.size.width > px(0.0) && bounds.size.height > px(0.0)).then_some(bounds)
+}
+
+fn shaped_extent(shaped: &LineLayout, range: Range<usize>) -> Option<(Pixels, Pixels)> {
+    let glyphs = || shaped.runs.iter().flat_map(|run| &run.glyphs);
+    if glyphs().map(|glyph| glyph.index).is_sorted() {
+        return Some((
+            shaped.x_for_index(range.start),
+            shaped.x_for_index(range.end),
+        ));
+    }
+
+    // В строках с bidi логический byte offset и порядок глифов различаются.
+    let mut positions = glyphs()
+        .filter(|glyph| range.contains(&glyph.index))
+        .map(|glyph| glyph.position.x);
+    let first = positions.next()?;
+    let (left, last) = positions.fold((first, first), |(left, right), x| {
+        (left.min(x), right.max(x))
+    });
+    let right = glyphs()
+        .map(|glyph| glyph.position.x)
+        .filter(|&x| x > last)
+        .fold(shaped.width, Pixels::min);
+    Some((left, right))
+}
 
 pub(crate) fn render(
     source: Arc<SourceExcerpt>,
     zoom: f32,
     strips: bool,
+    targets: Option<(FileId, CodeTargets)>,
     cx: &App,
 ) -> impl IntoElement {
-    let font_size = cx.theme().mono_font_size * zoom;
-    let family = cx.theme().mono_font_family.clone();
+    let source = CardSource {
+        source,
+        zoom,
+        strips,
+        font: font(cx.theme().mono_font_family.clone()),
+        font_size: cx.theme().mono_font_size * zoom,
+        targets,
+    };
     div()
         .flex_1()
         .min_h_0()
@@ -26,61 +266,8 @@ pub(crate) fn render(
         .bg(code_paper())
         .child(
             canvas(
-                |_, _, _| (),
-                move |bounds, (), window, cx| {
-                    let rem = window.rem_size();
-                    let inset = rem * (INSET_REMS * zoom);
-                    let row = rem * (ROW_REMS * zoom);
-                    let width = bounds.size.width - inset * 2.0;
-                    let height = bounds.size.height - inset * 2.0;
-                    if width <= px(0.0) || height <= px(0.0) || row <= px(0.0) {
-                        return;
-                    }
-                    let font = font(family.clone());
-                    let system = window.text_system();
-                    let column = system
-                        .advance(system.resolve_font(&font), font_size, ' ')
-                        .map_or(font_size * 0.6, |advance| advance.width);
-                    let origin = bounds.origin + point(inset, inset);
-                    let rows = (height / row).floor() as usize;
-                    let clip = strips.then(|| strip_clip(window));
-                    if clip.is_some_and(|clip| {
-                        !clip.intersects(&Bounds::new(origin, size(width, height)))
-                    }) {
-                        return;
-                    }
-                    for (index, line) in source.lines().iter().take(rows).enumerate() {
-                        let at = origin + point(px(0.0), row * index as f32);
-                        if let Some(clip) = clip {
-                            if at.y + row < clip.top() {
-                                continue;
-                            }
-                            if at.y > clip.bottom() {
-                                break;
-                            }
-                        }
-                        if !strips {
-                            let (text, runs) = styled_line(line, &font);
-                            let shaped = window.text_system().shape_line(
-                                text.into(),
-                                font_size,
-                                &runs,
-                                None,
-                            );
-                            if let Err(error) =
-                                shaped.paint(at, row, TextAlign::Left, None, window, cx)
-                            {
-                                tracing::debug!(%error, "не удалось нарисовать строку исходника");
-                            }
-                        } else {
-                            for rect in run_rects(line, Bounds::new(at, size(width, row)), column) {
-                                if clip.is_none_or(|clip| clip.intersects(&rect)) {
-                                    window.paint_quad(fill(rect, cx.theme().primary));
-                                }
-                            }
-                        }
-                    }
-                },
+                move |bounds, window, cx| source.prepaint(bounds, window, cx),
+                |_, frame, window, cx| frame.paint(window, cx),
             )
             .size_full(),
         )
@@ -96,9 +283,13 @@ fn strip_clip(window: &Window) -> Bounds<Pixels> {
     )
 }
 
-fn styled_line(line: &SourceLine, font: &Font) -> (String, Vec<TextRun>) {
+type TabOffsets = SmallVec<[(usize, usize); 4]>;
+
+fn styled_line(line: &SourceLine, font: &Font) -> (String, Vec<TextRun>, TabOffsets) {
     let mut text = String::new();
     let mut runs = Vec::with_capacity(line.spans().len());
+    let mut tabs = TabOffsets::new();
+    let mut offset = 0;
     let mut column = 0;
     for span in line.spans() {
         let start = text.len();
@@ -106,29 +297,37 @@ fn styled_line(line: &SourceLine, font: &Font) -> (String, Vec<TextRun>) {
             let advance = column_advance(ch, column);
             if ch == '\t' {
                 text.extend(std::iter::repeat_n(' ', advance));
+                if advance > 1 {
+                    tabs.push((offset, advance - 1));
+                }
             } else {
                 text.push(ch);
             }
             column += advance;
+            offset += ch.len_utf8();
         }
-        runs.push(TextRun {
-            len: text.len() - start,
-            font: font.clone(),
-            color: span.class().ink(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        });
+        runs.push(text_run(font, span.class().ink(), text.len() - start));
     }
-    (text, runs)
+    (text, runs, tabs)
+}
+
+fn text_run(font: &Font, color: Hsla, len: usize) -> TextRun {
+    TextRun {
+        len,
+        font: font.clone(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
 }
 
 fn run_rects(
     line: &SourceLine,
     bounds: Bounds<Pixels>,
     column: Pixels,
-) -> impl Iterator<Item = Bounds<Pixels>> + '_ {
-    line_runs(line).map_while(move |(start, end, _class)| {
+) -> impl Iterator<Item = (Bounds<Pixels>, SyntaxClass)> + '_ {
+    line_runs(line).map_while(move |(start, end, class)| {
         let left = column * start as f32;
         if left >= bounds.size.width {
             return None;
@@ -138,7 +337,7 @@ fn run_rects(
             bounds.origin + point(left, bounds.size.height / 3.0),
             size(right - left, bounds.size.height / 3.0),
         );
-        Some(rect)
+        Some((rect, class))
     })
 }
 
@@ -168,18 +367,15 @@ fn line_runs(line: &SourceLine) -> impl Iterator<Item = (usize, usize, SyntaxCla
         })
 }
 
-const fn column_advance(ch: char, column: usize) -> usize {
-    if ch == '\t' {
-        TAB_COLUMNS - column % TAB_COLUMNS
-    } else {
-        1
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{SourceExcerpt, SyntaxClass, line_runs, styled_line};
-    use gpui_kit::{Rgba, font, rgb};
+    use super::{
+        SourceExcerpt, SourceGeometry, SyntaxClass, line_runs, styled_line, target_bounds,
+    };
+    use gpui_kit::{
+        Bounds, FontId, GlyphId, LineLayout, Rgba, ShapedGlyph, ShapedRun, font, point, px, rgb,
+        size,
+    };
 
     #[test]
     fn distant_runs_keep_indent_tab_stops_gaps_and_syntax_roles() {
@@ -200,7 +396,7 @@ mod tests {
     fn shaped_text_runs_keep_distinct_colors_for_keyword_and_declaration() {
         let source = SourceExcerpt::new("\tlet type");
         let line = source.lines().first().expect("строка исходника");
-        let (text, runs) = styled_line(line, &font("monospace"));
+        let (text, runs, _) = styled_line(line, &font("monospace"));
         assert_eq!(text, "    let type");
         let keyword = runs.get(1).expect("цвет слова let");
         let declaration = runs.last().expect("цвет слова type");
@@ -208,5 +404,60 @@ mod tests {
         assert_eq!(declaration.len, 4);
         assert!((Rgba::from(keyword.color).g - rgb(0xff7b72).g).abs() <= 0.5 / 255.0);
         assert!((Rgba::from(declaration.color).g - rgb(0xffa657).g).abs() <= 0.5 / 255.0);
+    }
+
+    #[test]
+    fn panned_row_ten_uses_shaped_unicode_and_tab_positions_without_gutter_hits() {
+        let source = SourceExcerpt::new("\t猫 café");
+        let (text, _, tabs) = styled_line(&source.lines()[0], &font("monospace"));
+        assert_eq!(text, "    猫 café");
+        // Модель результата шейпера: CJK-глиф шире ASCII, а é занимает два байта.
+        let shaped = LineLayout {
+            width: px(56.0),
+            len: text.len(),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                glyphs: [
+                    (0, 0.),
+                    (1, 5.),
+                    (2, 10.),
+                    (3, 15.),
+                    (4, 20.),
+                    (7, 33.),
+                    (8, 38.),
+                    (9, 43.),
+                    (10, 48.),
+                    (11, 51.),
+                ]
+                .into_iter()
+                .map(|(index, x)| ShapedGlyph {
+                    id: GlyphId(0),
+                    position: point(px(x), px(0.)),
+                    index,
+                    is_emoji: false,
+                })
+                .collect(),
+            }],
+            ..LineLayout::default()
+        };
+        let viewport = Bounds::new(point(px(170.), px(0.)), size(px(28.), px(20.)));
+        let body = Bounds::new(point(px(100.), px(-164.)), size(px(130.), px(400.)));
+        let geometry = SourceGeometry::new(body, viewport, px(16.), px(8.), 20);
+        assert_eq!(geometry.visible_rows(20), 8..10);
+        let row = geometry.code_row(9);
+        let target = target_bounds(&shaped, row, geometry.code_clip(), &tabs, 5..10)
+            .expect("visible identifier on row ten");
+        assert_eq!(
+            target,
+            Bounds::new(point(px(182.), px(6.)), size(px(16.), px(14.)))
+        );
+        assert!(
+            !target.contains(&point(px(171.), px(7.))),
+            "blank before identifier"
+        );
+        assert!(
+            !target.contains(&geometry.marker(9..10).origin),
+            "git gutter"
+        );
     }
 }

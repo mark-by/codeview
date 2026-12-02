@@ -1,7 +1,7 @@
 use gpui_kit::component::{ActiveTheme, Sizable as _, h_flex, v_flex};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
-use crate::{CanvasRect, NodeDetail, RenderNode, source::code_paper};
+use crate::{CanvasRect, NodeDetail, RenderNode, card_source::CodeTargets, source::code_paper};
 use codeview_graph::NodeId;
 
 pub(super) const HEADER_REMS: f32 = 1.5;
@@ -10,7 +10,6 @@ const LABEL_INSET_REMS: f32 = 0.5;
 const ICON_REMS: f32 = 0.75;
 const ICON_GAP_REMS: f32 = 0.25;
 const SOLID_FILE_SIDE: Pixels = px(12.0);
-const MIN_STRIP_FONT: Pixels = px(1.75);
 const SOURCE_GLYPH_THRESHOLD: Pixels = px(7.0);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -21,7 +20,9 @@ enum FileLod {
 }
 
 fn file_lod(bounds: CanvasRect, font_size: Pixels) -> FileLod {
-    if px(bounds.width().min(bounds.height())) < SOLID_FILE_SIDE || font_size < MIN_STRIP_FONT {
+    // У длинного файла шрифт уже нечитаем, но цветные полосы ещё различимы.
+    // Только экранный размер карточки определяет переход к сплошной заливке.
+    if px(bounds.width().min(bounds.height())) < SOLID_FILE_SIDE {
         FileLod::Solid
     } else if font_size < SOURCE_GLYPH_THRESHOLD {
         FileLod::Strips
@@ -30,15 +31,32 @@ fn file_lod(bounds: CanvasRect, font_size: Pixels) -> FileLod {
     }
 }
 
-pub(crate) fn render_node(node: &RenderNode, cx: &App) -> impl IntoElement + 'static {
+pub(crate) fn render_node(
+    node: &RenderNode,
+    targets: Option<&CodeTargets>,
+    cx: &App,
+) -> impl IntoElement + 'static {
     let bounds = node.bounds();
     let selected = node.is_selected();
+    let file_colour = match node.id() {
+        NodeId::File(file) => Some(crate::palette::file_colour(file.path().as_str())),
+        NodeId::Folder(_) => None,
+    };
     let border = if selected {
         cx.theme().selection
     } else {
-        cx.theme().primary
+        file_colour.unwrap_or_else(|| {
+            if node.is_dirty_folder() {
+                cx.theme().success
+            } else {
+                cx.theme().border
+            }
+        })
     };
     let background = match node.id() {
+        NodeId::File(_) if node.graph_zoom.is_none() && node.detail() == NodeDetail::Block => {
+            file_colour.unwrap_or(cx.theme().popover)
+        }
         NodeId::File(_) => cx.theme().popover,
         NodeId::Folder(_) => cx.theme().secondary,
     };
@@ -66,14 +84,10 @@ pub(crate) fn render_node(node: &RenderNode, cx: &App) -> impl IntoElement + 'st
         .text_color(cx.theme().foreground);
     if let Some(zoom) = node.graph_zoom {
         match node.id() {
-            NodeId::File(_) => {
+            NodeId::File(file) => {
                 let strips = match file_lod(bounds, cx.theme().mono_font_size * zoom) {
                     FileLod::Solid => {
-                        return card.bg(if selected {
-                            cx.theme().selection
-                        } else {
-                            cx.theme().primary
-                        });
+                        return card.bg(file_colour.unwrap_or(cx.theme().popover));
                     }
                     FileLod::Strips => true,
                     FileLod::Text => false,
@@ -84,7 +98,12 @@ pub(crate) fn render_node(node: &RenderNode, cx: &App) -> impl IntoElement + 'st
                     .when_some(
                         node.source.as_ref().map(std::sync::Arc::clone),
                         |card, source| {
-                            card.child(crate::card_source::render(source, zoom, strips, cx))
+                            let targets = targets
+                                .filter(|_| !strips)
+                                .map(|targets| (file.clone(), targets.clone()));
+                            card.child(crate::card_source::render(
+                                source, zoom, strips, targets, cx,
+                            ))
                         },
                     )
             }
@@ -130,15 +149,17 @@ pub(super) fn render_label(
         .text_size(rems(LABEL_REMS))
         .line_height(rems(1.25))
         .when(matches!(node.id(), NodeId::Folder(_)), |element| {
-            element.text_color(cx.theme().primary)
-        })
-        .when(matches!(node.id(), NodeId::Folder(_)), |element| {
+            let title_colour = if node.is_dirty_folder() {
+                cx.theme().success
+            } else {
+                cx.theme().muted_foreground
+            };
             let icon = if node.is_collapsed() {
                 gpui_kit::assets::IconName::ChevronRight
             } else {
                 gpui_kit::assets::IconName::ChevronDown
             };
-            element.child(
+            element.text_color(title_colour).child(
                 gpui_kit::component::Icon::new(icon)
                     .xsmall()
                     .size(rems(ICON_REMS)),
@@ -202,7 +223,7 @@ mod tests {
     fn graph_file_goes_from_text_to_strips_to_solid() {
         assert_eq!(
             file_lod(projected(1200.0, 8000.0, 0.1), px(1.4)),
-            FileLod::Solid
+            FileLod::Strips
         );
         assert_eq!(
             file_lod(projected(1200.0, 8000.0, 0.16), px(2.24)),

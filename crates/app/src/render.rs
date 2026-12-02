@@ -1,0 +1,74 @@
+use gpui_kit::component::{ActiveTheme, StyledExt as _, h_flex};
+use gpui_kit::{prelude::FluentBuilder as _, *};
+
+use super::{
+    commands::AppCommand,
+    shell::{
+        CodeView, FocusSearch, OpenCommandPalette, OpenSettings, SHELL_KEY_CONTEXT, ShowFindInCode,
+        ShowFindInFile, ShowLocalFiles, ShowTreeMap, TogglePanels,
+    },
+};
+
+impl Render for CodeView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.trace_workspace("render", cx);
+        div()
+            .track_focus(&self.focus_handle)
+            .key_context(SHELL_KEY_CONTEXT)
+            .on_action(cx.listener(|view, _: &OpenCommandPalette, window, cx| {
+                view.open_command_palette(window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &OpenSettings, window, cx| {
+                view.action(AppCommand::Settings, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &FocusSearch, window, cx| {
+                view.action(AppCommand::FocusSearch, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &TogglePanels, window, cx| {
+                view.action(AppCommand::TogglePanels, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &ShowLocalFiles, window, cx| {
+                view.action(AppCommand::ShowLocalFiles, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &ShowTreeMap, window, cx| {
+                view.action(AppCommand::ShowTreeMap, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &ShowFindInCode, window, cx| {
+                view.action(AppCommand::ShowFindInCode, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &ShowFindInFile, window, cx| {
+                view.action(AppCommand::ShowFindInFile, window, cx);
+            }))
+            .v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(self.render_title_bar(cx))
+            .child(
+                h_flex()
+                    .items_stretch()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .when(self.left_visible, |element| {
+                        element.child(self.render_navigation(cx))
+                    })
+                    .child(
+                        div()
+                            .v_flex()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(self.canvas.clone())
+                            .children(self.render_map_symbol_targets(cx))
+                            .children(self.render_answer_overlay(cx)),
+                    )
+                    .when(self.right_visible, |element| {
+                        element.child(self.render_inspector(cx))
+                    }),
+            )
+            .child(self.render_status(cx))
+    }
+}

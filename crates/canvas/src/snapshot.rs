@@ -1,0 +1,200 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use codeview_graph::{FolderId, NodeId, Projection};
+use codeview_layout::LayoutSnapshot;
+use codeview_model::{FileId, LayoutRevision};
+use rstar::RTree;
+
+use crate::{
+    Camera, CanvasMode, CanvasPoint, CanvasRect, Selection, SourceExcerpt, Viewport,
+    folder_frames::FolderFrames,
+    index::{IndexedEdges, IndexedNode, envelope},
+    primitives::{NodeDetail, RenderEdge, RenderNode},
+};
+
+pub(crate) struct Prepare<'a> {
+    pub folder_frames: &'a FolderFrames,
+    pub layout: &'a LayoutSnapshot,
+    pub spatial: &'a RTree<IndexedNode>,
+    pub edges: &'a IndexedEdges,
+    pub sources: &'a BTreeMap<FileId, Arc<SourceExcerpt>>,
+    pub dirty_folders: &'a BTreeSet<FolderId>,
+    pub selection: &'a Selection,
+    pub camera: &'a Camera,
+    pub viewport: Viewport,
+    pub dependencies_visible: bool,
+    pub mode: CanvasMode,
+}
+
+/// Подготовленный и отсечённый кадр; может строиться и тестироваться без GPUI.
+#[derive(Debug)]
+pub struct RenderSnapshot {
+    revision: LayoutRevision,
+    nodes: Box<[RenderNode]>,
+    edges: Box<[RenderEdge]>,
+    content: CanvasRect,
+    index: RTree<IndexedNode>,
+}
+
+impl RenderSnapshot {
+    pub(crate) fn prepare(input: Prepare<'_>) -> Self {
+        let visible_world = input.viewport.bounds().to_world(input.camera);
+        let mut nodes = Vec::new();
+        let mut hit_regions = Vec::new();
+        for entry in input
+            .spatial
+            .locate_in_envelope_intersecting(&envelope(visible_world))
+        {
+            let bounds = entry.bounds.to_screen(input.camera);
+            // Составная рамка объединяет только отрисовку, не цели взаимодействия.
+            hit_regions.push(IndexedNode {
+                id: entry.id.clone(),
+                bounds,
+            });
+            if input.folder_frames.draws_frame(&entry.id) {
+                nodes.push(make_node(entry.id.clone(), bounds, &input));
+            }
+        }
+        nodes.sort_by(|a, b| a.depth.cmp(&b.depth).then_with(|| a.id.cmp(&b.id)));
+        let edges = prepare_edges(&input);
+        let content = input
+            .layout
+            .rects()
+            .values()
+            .copied()
+            .map(CanvasRect::from_world)
+            .reduce(CanvasRect::union)
+            .unwrap_or_default();
+        let index = RTree::bulk_load(hit_regions);
+        Self {
+            revision: input.layout.revision(),
+            nodes: nodes.into_boxed_slice(),
+            edges: edges.into_boxed_slice(),
+            content,
+            index,
+        }
+    }
+
+    /// Ревизия геометрии, не зависящая от camera и selection.
+    pub const fn revision(&self) -> LayoutRevision {
+        self.revision
+    }
+
+    /// Видимые узлы в порядке рисования.
+    pub fn nodes(&self) -> &[RenderNode] {
+        &self.nodes
+    }
+
+    /// Видимые связи после culling и display-only filters.
+    pub fn edges(&self) -> &[RenderEdge] {
+        &self.edges
+    }
+
+    /// Общие границы содержимого для Fit all.
+    pub const fn content(&self) -> CanvasRect {
+        self.content
+    }
+
+    /// Возвращает самый глубокий узел под точкой viewport.
+    pub fn hit_test(&self, point: CanvasPoint) -> Option<&NodeId> {
+        self.index
+            .locate_all_at_point(&[point.x, point.y])
+            .max_by_key(|entry| node_depth(&entry.id))
+            .map(|entry| &entry.id)
+    }
+
+    /// Возвращает узлы, чьи области взаимодействия пересекают box selection.
+    pub fn nodes_in(&self, area: CanvasRect) -> Vec<NodeId> {
+        self.index
+            .locate_in_envelope_intersecting(&envelope(area))
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+}
+
+pub(crate) fn spatial_nodes(
+    projection: &Projection,
+    layout: &LayoutSnapshot,
+) -> RTree<IndexedNode> {
+    RTree::bulk_load(
+        projection
+            .nodes()
+            .keys()
+            .filter_map(|id| {
+                Some(IndexedNode {
+                    id: id.clone(),
+                    bounds: CanvasRect::from_world(layout.rect(id)?),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn make_node(id: NodeId, bounds: CanvasRect, input: &Prepare<'_>) -> RenderNode {
+    let label = input.folder_frames.graph_label(&id).unwrap_or_else(|| {
+        Arc::from(
+            match &id {
+                NodeId::File(file) => file.path().as_str(),
+                NodeId::Folder(folder) => folder.path().as_str(),
+            }
+            .rsplit('/')
+            .next()
+            .unwrap_or_default(),
+        )
+    });
+    let selected = input.selection.is_node_selected(&id);
+    let detail = node_detail(&id, bounds);
+    let graph_zoom = match input.mode {
+        CanvasMode::Graph => Some(input.camera.zoom()),
+        CanvasMode::TreeMap => None,
+    };
+    let source = match &id {
+        NodeId::File(file) if graph_zoom.is_some() || detail == NodeDetail::Code => {
+            input.sources.get(file).cloned()
+        }
+        _ => None,
+    };
+    let collapsed = input.folder_frames.is_collapsed(&id);
+    // У составной рамки внешний ID уже охватывает поддеревья всей цепочки.
+    let dirty_folder =
+        matches!(&id, NodeId::Folder(folder) if input.dirty_folders.contains(folder));
+    RenderNode {
+        depth: node_depth(&id),
+        id,
+        bounds,
+        label,
+        detail,
+        graph_zoom,
+        selected,
+        collapsed,
+        dirty_folder,
+        source,
+    }
+}
+
+fn node_detail(id: &NodeId, bounds: CanvasRect) -> NodeDetail {
+    if bounds.height < 12.0 || bounds.width < 12.0 {
+        NodeDetail::Block
+    } else if matches!(id, NodeId::File(_)) && bounds.height >= 96.0 && bounds.width >= 120.0 {
+        NodeDetail::Code
+    } else {
+        NodeDetail::Label
+    }
+}
+
+fn prepare_edges(input: &Prepare<'_>) -> Vec<RenderEdge> {
+    if !input.dependencies_visible {
+        return Vec::new();
+    }
+    input.edges.visible(input.camera, input.viewport.bounds())
+}
+
+fn node_depth(id: &NodeId) -> usize {
+    match id {
+        NodeId::File(file) => file.path().as_str().matches('/').count(),
+        NodeId::Folder(folder) => folder.path().as_str().matches('/').count(),
+    }
+}
