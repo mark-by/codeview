@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use codeview_model::{DependencyKind, DependencyTarget, FileId, GraphRevision};
+use codeview_model::{DependencyKind, DependencyTarget, FileId, GraphRevision, TextRange};
 
 use crate::identity::ancestors;
 use crate::{ByteSize, DisplayFilter, EdgeId, FileGraph, NodeId, ProjectionOptions, StaticGraph};
@@ -44,7 +44,7 @@ impl Projection {
             let visible: Vec<_> = edge
                 .members
                 .iter()
-                .filter_map(|(id, kind)| filter.shows(id, *kind).then_some(id))
+                .filter_map(|member| filter.shows(&member.id, member.kind).then_some(&member.id))
                 .collect();
             (!visible.is_empty()).then_some((edge, visible))
         })
@@ -56,7 +56,14 @@ impl Projection {
 pub struct ProjectedEdge {
     source: NodeId,
     target: NodeId,
-    members: Vec<(EdgeId, DependencyKind)>,
+    members: Vec<Member>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Member {
+    id: EdgeId,
+    kind: DependencyKind,
+    range: TextRange,
 }
 
 impl ProjectedEdge {
@@ -72,12 +79,17 @@ impl ProjectedEdge {
 
     /// Идентификаторы исходных записей в стабильном порядке.
     pub fn source_edge_ids(&self) -> impl ExactSizeIterator<Item = &EdgeId> {
-        self.members.iter().map(|(id, _)| id)
+        self.members.iter().map(|member| &member.id)
+    }
+
+    /// Диапазоны ссылок в исходных файлах в том же порядке, что и `source_edge_ids`.
+    pub fn source_ranges(&self) -> impl ExactSizeIterator<Item = TextRange> + '_ {
+        self.members.iter().map(|member| member.range)
     }
 
     /// Проверяет тип хотя бы одной записи, включённой в пару проекции.
     pub fn has_kind(&self, kind: DependencyKind) -> bool {
-        self.members.iter().any(|(_, member)| *member == kind)
+        self.members.iter().any(|member| member.kind == kind)
     }
 }
 
@@ -153,10 +165,11 @@ impl StaticGraph {
                         .endpoint(target)
                         .filter(|target| *target != source)
                     {
-                        groups
-                            .entry((source, target))
-                            .or_default()
-                            .push((EdgeId::new(file.clone(), *local), record.kind()));
+                        groups.entry((source, target)).or_default().push(Member {
+                            id: EdgeId::new(file.clone(), *local),
+                            kind: record.kind(),
+                            range: record.range(),
+                        });
                     }
                 }
             }

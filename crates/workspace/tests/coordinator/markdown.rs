@@ -55,12 +55,30 @@ guide/plain.md
         .get(&file)
         .test_expect("Markdown file")?;
     let mut resolved = BTreeMap::new();
+    let mut readme_links = Vec::new();
+    let text = snapshot
+        .source()
+        .get(file.path())
+        .test_expect("текст Markdown")?
+        .content();
     for record in records.edges().values() {
         if let DependencyTarget::Resolved(target) = record.target() {
             assert_eq!(record.kind(), DependencyKind::Reference);
+            if target.path().as_str() == "README.md" {
+                let range = record.range();
+                readme_links
+                    .push(text.get(range.start().get() as usize..range.end().get() as usize));
+            }
             *resolved.entry(target.path().as_str()).or_insert(0) += 1;
         }
     }
+    assert_eq!(
+        readme_links,
+        [
+            Some(b"[Start](../README.md)".as_slice()),
+            Some(b"[Again](../README.md#overview)".as_slice())
+        ]
+    );
     assert_eq!(
         resolved,
         BTreeMap::from([

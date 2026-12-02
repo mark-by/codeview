@@ -22,6 +22,42 @@ fn dependency(source: &FileId, target: &FileId) -> DependencyRecord {
 }
 
 #[test]
+fn projection_keeps_occurrence_locations_independent_of_edge_keys() {
+    let a = file("README.md");
+    let b = file("guide.md");
+    let project = |offset| {
+        let range = TextRange::new(ByteOffset::new(offset), ByteOffset::new(offset + 1)).unwrap();
+        let reference = DependencyRecord::new(a.clone(), "guide.md".into(), range)
+            .with_target(DependencyTarget::Resolved(b.clone()));
+        let mut delta = GraphDelta::default();
+        delta.set_file(
+            a.clone(),
+            FileGraph::new(ByteSize::new(60), [(5, reference)].into()),
+        );
+        delta.set_file(
+            b.clone(),
+            FileGraph::new(ByteSize::new(15), std::collections::BTreeMap::new()),
+        );
+        let mut graph = StaticGraph::default();
+        graph.apply(GraphRevision::INITIAL, delta).unwrap();
+        graph.project(&ProjectionOptions::default())
+    };
+    let id = EdgeId::new(a.clone(), 5);
+    for (offset, end) in [(10, 11), (40, 41)] {
+        let projection = project(offset);
+        let edge = projection.edges().next().unwrap();
+        assert!(edge.source_edge_ids().eq([&id]));
+        assert!(
+            edge.source_ranges().eq([TextRange::new(
+                ByteOffset::new(offset),
+                ByteOffset::new(end)
+            )
+            .unwrap()])
+        );
+    }
+}
+
+#[test]
 fn projection_counts_distinct_facts_per_directed_pair_without_self_loops() {
     let a = file("a.rs");
     let b = file("b.rs");
