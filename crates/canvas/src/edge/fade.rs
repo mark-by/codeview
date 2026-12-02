@@ -13,6 +13,16 @@ pub(super) struct MiddleFade {
 }
 
 impl MiddleFade {
+    pub(super) fn alpha(self, t: f32) -> f32 {
+        let u = ((self.clear_from - t.min(1.0 - t)) / (self.clear_from - self.full_until))
+            .clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    }
+
+    pub(super) fn intersects(self, lo: f32, hi: f32) -> bool {
+        lo < self.clear_from || hi > 1.0 - self.clear_from
+    }
+
     pub(super) fn for_layout_endpoints([start, end]: [CanvasPoint; 2]) -> Option<Self> {
         let dx = end.x() - start.x();
         let dy = end.y() - start.y();
@@ -60,6 +70,25 @@ fn endpoint_variation(start: CanvasPoint, end: CanvasPoint) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{CanvasPoint, MiddleFade};
+
+    #[test]
+    fn fade_matches_the_continuous_profile_from_both_ends() {
+        let fade = MiddleFade {
+            full_until: 0.125,
+            clear_from: 0.375,
+        };
+        for (t, expected) in [
+            (0.125, 1.),
+            (0.1875, 0.84375),
+            (0.25, 0.5),
+            (0.3125, 0.15625),
+            (0.375, 0.),
+            (0.5, 0.),
+        ] {
+            assert!((fade.alpha(t) - expected).abs() <= f32::EPSILON);
+            assert!((fade.alpha(1. - t) - expected).abs() <= f32::EPSILON);
+        }
+    }
 
     #[test]
     fn chord_cutoff_and_directed_hash_place_the_transition_in_layout_parameter_space() {

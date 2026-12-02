@@ -1,10 +1,12 @@
+mod batch;
 mod curve;
 mod fade;
 #[cfg(test)]
 pub(super) mod paint_probe;
+mod raster;
 mod temporal;
 
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui_kit::{component::ActiveTheme, *};
 
@@ -15,6 +17,7 @@ use crate::{
 };
 
 use self::{
+    batch::PaintBatch,
     curve::{Cubic, to_gpui},
     fade::MiddleFade,
     temporal::RouteFades,
@@ -26,9 +29,20 @@ pub(super) struct EdgeView {
     fades: RouteFades,
     immediate: bool,
     frame_pending: bool,
+    images: ImageCache,
 }
 
 impl EdgeView {
+    pub(super) fn new(cx: &Context<'_, Self>) -> Self {
+        cx.on_release(|view, cx| {
+            for image in view.images.borrow_mut().drain(..) {
+                cx.drop_image(image, None);
+            }
+        })
+        .detach();
+        Self::default()
+    }
+
     pub(super) fn set_snapshot(
         &mut self,
         snapshot: &Arc<RenderSnapshot>,
@@ -146,7 +160,10 @@ impl Render for EdgeView {
             }
             self.immediate = immediate;
         }
-        EdgeLayer { routes }
+        EdgeLayer {
+            routes,
+            images: self.images.clone(),
+        }
     }
 }
 
@@ -172,11 +189,33 @@ impl PaintRoute {
 
 struct EdgeLayer {
     routes: Vec<PaintRoute>,
+    images: ImageCache,
+}
+
+impl EdgeLayer {
+    fn color(&self, cx: &App) -> Hsla {
+        if self
+            .routes
+            .first()
+            .is_some_and(|edge| edge.geometry.is_file_focused())
+        {
+            cx.theme().selection
+        } else {
+            dependency_edge().opacity(0.75)
+        }
+    }
+}
+
+type ImageCache = Rc<RefCell<Vec<Arc<RenderImage>>>>;
+
+enum EdgePaint {
+    Raster(raster::Grid, Vec<raster::Tile>),
+    Paths(Vec<PaintBatch>),
 }
 
 impl Element for EdgeLayer {
     type RequestLayoutState = ();
-    type PrepaintState = Vec<(Path, f32)>;
+    type PrepaintState = EdgePaint;
 
     fn id(&self) -> Option<ElementId> {
         Some(ElementId::Name("canvas-edges".into()))
@@ -213,22 +252,17 @@ impl Element for EdgeLayer {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        _: &mut Window,
-        _: &mut App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Self::PrepaintState {
-        let mut paths = Vec::new();
-        #[cfg(test)]
-        paint_probe::begin();
-        for route in &self.routes {
+        if let Some(grid) = raster::Grid::new(bounds, window.scale_factor()) {
+            let tiles = grid.draw(&self.routes, self.color(cx).a);
             #[cfg(test)]
-            let before = paths.len();
-            EdgeInk::new(route, bounds).append(&mut paths);
-            #[cfg(test)]
-            if let Some(new_paths) = paths.get(before..) {
-                paint_probe::record(route, bounds, new_paths);
-            }
+            paint_probe::record_raster(&self.routes, &tiles);
+            EdgePaint::Raster(grid, tiles)
+        } else {
+            EdgePaint::Paths(PaintBatch::prepare(&self.routes, bounds))
         }
-        paths
     }
 
     fn paint(
@@ -237,22 +271,31 @@ impl Element for EdgeLayer {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        paths: &mut Self::PrepaintState,
+        batches: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         // При выборе файла весь слой содержит только его выделенные связи.
-        let color = if self
-            .routes
-            .first()
-            .is_some_and(|edge| edge.geometry.is_file_focused())
-        {
-            cx.theme().selection
-        } else {
-            dependency_edge().opacity(0.75)
-        };
-        for (path, kept) in paths.drain(..) {
-            window.paint_path(path, color.opacity(kept));
+        let color = self.color(cx);
+        let previous = std::mem::take(&mut *self.images.borrow_mut());
+        match batches {
+            EdgePaint::Raster(grid, tiles) => {
+                let images = raster::paint(*grid, std::mem::take(tiles), color, window);
+                *self.images.borrow_mut() = images;
+            }
+            EdgePaint::Paths(batches) => {
+                window.paint_layer(|window| {
+                    for (path, kept) in batches.drain(..).flat_map(PaintBatch::into_paths) {
+                        window.paint_path(path, color.opacity(kept));
+                    }
+                });
+            }
+        }
+        // Не возвращаем предыдущие слоты в атлас до размещения нового кадра.
+        for image in previous {
+            if let Err(error) = window.drop_image(image) {
+                tracing::warn!(%error, "не удалось освободить тайл связей");
+            }
         }
     }
 }
@@ -409,12 +452,9 @@ mod tests {
     use codeview_model::{
         ByteOffset, DependencyRecord, DependencyTarget, FileId, GraphRevision, RootId, TextRange,
     };
-    use gpui_kit::{
-        AppContext as _, Bounds, ContentMask, HeadlessAppContext, NoopTextSystem, PaintedPath,
-        Path, black, point, px, size,
-    };
+    use gpui_kit::{AppContext as _, Bounds, HeadlessAppContext, NoopTextSystem, point, px, size};
 
-    use super::{CanvasPoint, EdgeInk, EdgeView};
+    use super::{CanvasPoint, EdgeView};
     use crate::{CanvasScene, CanvasState, RenderEdge, Viewport, edge_geometry::EdgePathGeometry};
 
     #[test]
@@ -499,7 +539,7 @@ mod tests {
         }
     }
 
-    fn edge(world_endpoints: [CanvasPoint; 2], zoom: f32) -> RenderEdge {
+    pub(super) fn edge(world_endpoints: [CanvasPoint; 2], zoom: f32) -> RenderEdge {
         let endpoints = world_endpoints.map(|p| CanvasPoint::new(p.x() * zoom, p.y() * zoom));
         RenderEdge {
             route: 0,
@@ -519,82 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn long_dependency_keeps_both_ends_but_does_not_paint_the_middle() {
-        let edge = edge(
-            [CanvasPoint::new(0.0, 20.0), CanvasPoint::new(7000.0, 20.0)],
-            0.1,
-        );
-        let mut paints = Vec::new();
-        let mask = ContentMask {
-            bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(720.0), px(40.0))),
-        };
-        let paths = paths(
-            &edge,
-            Bounds::new(point(px(10.0), px(0.0)), mask.bounds.size),
-        );
-        for (path, kept) in paths {
-            PaintedPath::new(path, 1.0, mask, black().opacity(kept).into()).append_to(
-                &mut paints,
-                &mut Vec::new(),
-                &mut Vec::new(),
-            );
-        }
-        let alpha_is = |x, alpha: f32| {
-            paints.iter().any(|paint| {
-                paint.bounds.left().0 <= x
-                    && x <= paint.bounds.right().0
-                    && paint
-                        .color
-                        .as_solid()
-                        .is_some_and(|ink| (ink.a - alpha).abs() < 0.001)
-            })
-        };
-        assert!(alpha_is(15.0, 1.0) && alpha_is(705.0, 1.0));
-        // При t≈0,024 ожидается примерно 56% базового покрытия.
-        assert!(alpha_is(34.6, 0.562_355_34), "{paints:?}");
-        assert!(
-            !paints
-                .iter()
-                .any(|paint| paint.bounds.left().0 <= 360.0 && 360.0 <= paint.bounds.right().0),
-            "длинное ребро не должно закрывать середину"
-        );
-    }
-
-    fn paths(edge: &RenderEdge, bounds: Bounds<gpui_kit::Pixels>) -> Vec<(Path, f32)> {
-        let mut paths = Vec::new();
-        EdgeInk::new(&super::PaintRoute::canonical(edge), bounds).append(&mut paths);
-        paths
-    }
-
-    #[test]
-    fn file_focus_paints_one_continuous_full_coverage_stroke_on_a_long_dependency() {
-        let edge = crate::edge_geometry::tests::focused_long_edge();
-        let bounds = Bounds::new(point(px(10.0), px(0.0)), size(px(720.0), px(40.0)));
-        let mut paints = Vec::new();
-        for (path, kept) in paths(&edge, bounds) {
-            PaintedPath::new(
-                path,
-                1.0,
-                ContentMask { bounds },
-                black().opacity(kept).into(),
-            )
-            .append_to(&mut paints, &mut Vec::new(), &mut Vec::new());
-        }
-        assert!(
-            paints.iter().any(|paint| {
-                paint.bounds.left().0 <= 10.1
-                    && paint.bounds.right().0 >= 709.0
-                    && paint
-                        .color
-                        .as_solid()
-                        .is_some_and(|ink| (ink.a - 1.0).abs() < f32::EPSILON)
-            }),
-            "нет сплошного штриха от начала до конца"
-        );
-    }
-
-    #[test]
-    fn density_hides_curve_sections_and_arrow_without_creating_empty_paths() {
+    fn density_hides_curve_sections_and_arrow() {
         let mut edge = edge(
             [CanvasPoint::new(10.0, 20.0), CanvasPoint::new(130.0, 20.0)],
             1.0,
@@ -602,21 +567,14 @@ mod tests {
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(160.0), px(50.0)));
         let endpoints = edge.geometry.endpoints();
         edge.geometry = EdgePathGeometry::new(endpoints, 1.0, [0.0; 5]);
-        assert!(paths(&edge, bounds).is_empty());
+        let grid = super::raster::Grid::new(bounds, 2.).expect("raster viewport");
+        let draw = |edge: &RenderEdge| grid.draw(&[super::PaintRoute::canonical(edge)], 1.);
+        assert!(draw(&edge).is_empty());
 
         edge.geometry = EdgePathGeometry::new(endpoints, 1.0, [0.0, 0.0, 0.0, 1.0, 1.0]);
-        let mut paints = Vec::new();
-        for (path, kept) in paths(&edge, bounds) {
-            PaintedPath::new(
-                path,
-                1.0,
-                ContentMask { bounds },
-                black().opacity(kept).into(),
-            )
-            .append_to(&mut paints, &mut Vec::new(), &mut Vec::new());
-        }
-        assert!(paints.iter().all(|paint| paint.bounds.left().0 > 65.0));
-        assert!(paints.iter().any(|paint| paint.bounds.right().0 >= 129.0));
+        let tiles = draw(&edge);
+        assert!((0..130).all(|x| super::raster::test_alpha(&tiles, x, 39) == 0));
+        assert!(super::raster::test_alpha(&tiles, 258, 39) > 200);
     }
 
     #[test]
@@ -630,43 +588,13 @@ mod tests {
                 1.0,
             );
             let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(160.0), px(160.0)));
-            let mut curves = Vec::new();
-            for (path, kept) in paths(&edge, bounds) {
-                PaintedPath::new(
-                    path,
-                    1.0,
-                    ContentMask { bounds },
-                    black().opacity(kept).into(),
-                )
-                .append_to(&mut Vec::new(), &mut curves, &mut Vec::new());
-            }
-
-            for wing_y in [16.0, 24.0] {
-                assert!(
-                    curves
-                        .iter()
-                        .flat_map(|curve| [curve.p0, curve.p1])
-                        .any(|p| { (p.x - wing_x).hypot(p.y - wing_y) <= 0.6 }),
-                    "нет конца крыла стрелки у ({wing_x}, {wing_y}) для {start_x} → {end_x}",
-                );
-            }
-            // Выше штриха ребра есть только прямые стороны наконечника.
-            // Луч идёт от заведомо пустой точки за основанием к точке внутри.
-            let mut crossings = Vec::new();
-            let y = 17.5;
-            for curve in curves {
-                if curve.p0.y <= y && y < curve.p1.y {
-                    let t = (y - curve.p0.y) / (curve.p1.y - curve.p0.y);
-                    let x = (curve.p1.x - curve.p0.x).mul_add(t, curve.p0.x);
-                    if (start_x + 6.5..start_x + 10.0).contains(&x) {
-                        crossings.push(x);
-                    }
-                }
-            }
-            crossings.sort_unstable_by(f32::total_cmp);
-            // GPUI может включить одну границу в несколько тайлов.
-            crossings.dedup_by(|a, b| (*a - *b).abs() < 0.001);
-            assert_eq!(crossings.len() % 2, 1, "внутри стрелки нет заливки");
+            let grid = super::raster::Grid::new(bounds, 2.).expect("raster viewport");
+            let tiles = grid.draw(&[super::PaintRoute::canonical(&edge)], 1.);
+            let alpha = |x, y| super::raster::test_alpha(&tiles, x, y);
+            let base = (wing_x * 2.) as usize;
+            assert!(alpha(base - 2, 34) > 200, "нет заливки верхнего крыла");
+            assert!(alpha(base - 2, 45) > 200, "нет заливки нижнего крыла");
+            assert_eq!(alpha(base + 1, 34), 0, "заливка за основанием стрелки");
         }
     }
 }

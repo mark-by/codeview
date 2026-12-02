@@ -10,6 +10,7 @@ use super::PaintRoute;
 
 thread_local! {
     static FRAME: RefCell<Option<Vec<PaintedRoute>>> = const { RefCell::new(None) };
+    static RASTER: RefCell<Vec<(usize, usize, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
 }
 
 #[derive(Debug, PartialEq)]
@@ -36,10 +37,39 @@ pub(crate) fn take() -> Vec<PaintedRoute> {
     FRAME.with(|frame| std::mem::take(frame.borrow_mut().as_mut().expect("paint probe enabled")))
 }
 
+pub(crate) fn take_raster() -> Vec<(usize, usize, Vec<u8>)> {
+    RASTER.with(|raster| std::mem::take(&mut *raster.borrow_mut()))
+}
+
 pub(super) fn begin() {
+    RASTER.with(|raster| raster.borrow_mut().clear());
     FRAME.with(|frame| {
         if let Some(frame) = frame.borrow_mut().as_mut() {
             frame.clear();
+        }
+    });
+}
+
+pub(super) fn record_raster(routes: &[PaintRoute], tiles: &[super::raster::Tile]) {
+    begin();
+    FRAME.with(|frame| {
+        if let Some(frame) = frame.borrow_mut().as_mut() {
+            RASTER.with(|raster| {
+                raster.borrow_mut().extend(
+                    tiles
+                        .iter()
+                        .map(|tile| (tile.x, tile.y, tile.alpha.clone())),
+                );
+            });
+            if tiles.is_empty() {
+                return;
+            }
+            frame.extend(routes.iter().map(|route| PaintedRoute {
+                id: route.id,
+                endpoints: route.geometry.endpoints(),
+                opacity: route.opacity,
+                paths: Vec::new(),
+            }));
         }
     });
 }

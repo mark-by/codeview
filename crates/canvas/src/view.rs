@@ -79,7 +79,7 @@ impl CanvasView {
             pointer: None,
             focus_handle,
             code_targets: None,
-            edge_view: cx.new(|_| EdgeView::default()),
+            edge_view: cx.new(|cx| EdgeView::new(cx)),
             bundle_wait: None,
         }
     }

@@ -8,6 +8,46 @@ use crate::{CanvasPoint, CanvasRect, edge_geometry::EdgePathGeometry};
 pub(super) struct Cubic([CanvasPoint; 4]);
 
 impl Cubic {
+    pub(super) fn ribbon(
+        self,
+        scale: f32,
+        width: f32,
+        mut emit: impl FnMut(f32, CanvasPoint, CanvasPoint),
+    ) {
+        let Self([a, b, c, d]) = self;
+        // Ошибка линеаризации параметра зависит и от кривизны, и от скорости вдоль хорды.
+        let bend = |a: CanvasPoint, b: CanvasPoint, c: CanvasPoint| {
+            (a.x() - 2. * b.x() + c.x()).hypot(a.y() - 2. * b.y() + c.y())
+        };
+        let pieces = ((6. * scale * bend(a, b, c).max(bend(b, c, d)))
+            .sqrt()
+            .ceil() as u16)
+            .clamp(4, 1024);
+        for i in 0..=pieces {
+            let t = f32::from(i) / f32::from(pieces);
+            let (left, right) = self.split(t);
+            let Self([_, _, l, p]) = left;
+            let Self([_, r, _, _]) = right;
+            let (dx, dy) = if i == 0 {
+                (r.x() - p.x(), r.y() - p.y())
+            } else if i == pieces {
+                (p.x() - l.x(), p.y() - l.y())
+            } else {
+                (r.x() - l.x(), r.y() - l.y())
+            };
+            let length = dx.hypot(dy);
+            if length <= f32::EPSILON {
+                continue;
+            }
+            let (nx, ny) = (-dy * width * 0.5 / length, dx * width * 0.5 / length);
+            emit(
+                t,
+                CanvasPoint::new(p.x() + nx, p.y() + ny),
+                CanvasPoint::new(p.x() - nx, p.y() - ny),
+            );
+        }
+    }
+
     pub(super) const fn from_geometry(geometry: &EdgePathGeometry) -> Self {
         let [start, end] = geometry.endpoints();
         let [first, last] = geometry.controls();

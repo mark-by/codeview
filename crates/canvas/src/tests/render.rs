@@ -880,7 +880,7 @@ fn wheel_reversal_preserves_edge_ink_and_settles_to_exact_canonical_paint() {
         .to_platform_input()
     };
     paint_probe::enable();
-    let (camera, canonical, initial, pointer) = app
+    let (camera, canonical, initial, initial_raster, pointer) = app
         .update_window(handle, |_, window, cx| {
             cx.set_reduce_motion(true);
             view.update(cx, |view, cx| {
@@ -903,7 +903,15 @@ fn wheel_reversal_preserves_edge_ink_and_settles_to_exact_canonical_paint() {
             cx.set_reduce_motion(false);
             window.render_frame(cx);
             window.simulate_next_frame(cx);
-            (*view.read(cx).state().camera(), snapshot, initial, pointer)
+            let initial_raster = paint_probe::take_raster();
+            assert!(!initial_raster.is_empty());
+            (
+                *view.read(cx).state().camera(),
+                snapshot,
+                initial,
+                initial_raster,
+                pointer,
+            )
         })
         .expect("initialize canonical paint");
 
@@ -968,6 +976,7 @@ fn wheel_reversal_preserves_edge_ink_and_settles_to_exact_canonical_paint() {
 
     let mut live_frames = 0;
     let mut last_paint = Vec::new();
+    let mut last_raster = Vec::new();
     for _ in 0..24 {
         app.advance_clock(Duration::from_millis(17));
         app.update_window(handle, |_, window, cx| {
@@ -977,6 +986,7 @@ fn wheel_reversal_preserves_edge_ink_and_settles_to_exact_canonical_paint() {
                 live_frames += 1;
                 window.draw(cx).clear(cx);
                 last_paint = paint_probe::take();
+                last_raster = paint_probe::take_raster();
                 assert!((1..=32).contains(&last_paint.len()));
             }
         })
@@ -988,6 +998,7 @@ fn wheel_reversal_preserves_edge_ink_and_settles_to_exact_canonical_paint() {
         let snapshot = view.read(cx).snapshot().expect("settled snapshot");
         assert_eq!(snapshot.edges(), canonical.edges());
         assert_eq!(last_paint, initial);
+        assert_eq!(last_raster, initial_raster);
     })
     .expect("exact final drawing with frame chain idle");
 }

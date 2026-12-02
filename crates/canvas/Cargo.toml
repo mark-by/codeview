@@ -12,6 +12,7 @@ codeview-layout.workspace = true
 codeview-model.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true
+image = { version = "=0.25.9", default-features = false }
 parking_lot.workspace = true
 rayon.workspace = true
 rstar.workspace = true

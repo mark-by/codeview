@@ -1153,6 +1153,7 @@ dependencies = [
  "codeview-model",
  "futures",
  "gpui-kit",
+ "image",
  "parking_lot",
  "rayon",
  "rstar",

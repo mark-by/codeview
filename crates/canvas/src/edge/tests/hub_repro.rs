@@ -4,13 +4,13 @@ use codeview_graph::{ByteSize, FileGraph, FolderId, GraphDelta, NodeId, StaticGr
 use codeview_model::{
     ByteOffset, DependencyRecord, DependencyTarget, FileId, GraphRevision, RootId, TextRange,
 };
-use gpui_kit::{Bounds, ContentMask, PaintedPath, point, px, size};
+use gpui_kit::{Bounds, point, px, size};
 
 use crate::{
     CanvasDelta, CanvasScene, CanvasState, SourceExcerpt, Viewport, palette::dependency_edge,
 };
 
-use super::super::{EdgeInk, PaintRoute};
+use super::super::{PaintRoute, raster::Grid};
 
 #[test]
 fn fitted_overview_paints_both_competing_hubs_within_the_budget()
@@ -93,23 +93,14 @@ fn fitted_overview_paints_both_competing_hubs_within_the_budget()
             let side = usize::from(source.path().as_str().starts_with("z/"));
             let count = counts.get_mut(side).ok_or("hub")?;
             *count += 1;
-            let mut paths = Vec::new();
-            EdgeInk::new(&PaintRoute::canonical(edge), bounds).append(&mut paths);
-            for (path, coverage) in paths {
-                let mut ink = Vec::new();
-                PaintedPath::new(
-                    path,
-                    1.0,
-                    ContentMask { bounds },
-                    dependency_edge().opacity(0.75 * coverage).into(),
-                )
-                .append_to(&mut ink, &mut Vec::new(), &mut Vec::new());
-                for path in ink {
-                    if let Some(color) = path.color.as_solid() {
-                        let alpha = best_alpha.get_mut(side).ok_or("hub")?;
-                        *alpha = alpha.max(color.a);
-                    }
-                }
+            let grid = Grid::new(bounds, 1.).ok_or("raster viewport")?;
+            let tiles = grid.draw(
+                &[PaintRoute::canonical(edge)],
+                dependency_edge().opacity(0.75).a,
+            );
+            if let Some(maximum) = tiles.iter().flat_map(|tile| &tile.alpha).copied().max() {
+                let alpha = best_alpha.get_mut(side).ok_or("hub")?;
+                *alpha = alpha.max(f32::from(maximum) / 255.);
             }
         }
         println!("limit {limit}: routes {counts:?}; paint max alpha {best_alpha:?}");
