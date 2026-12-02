@@ -15,6 +15,24 @@ pub(crate) enum DragState {
     },
 }
 
+pub(crate) enum NodePress {
+    Activate(NodeId),
+    Toggle(NodeId),
+    Select(NodeId),
+}
+
+impl NodePress {
+    pub(crate) fn new(node: NodeId, event: &MouseDownEvent, cx: &App) -> Self {
+        if event.click_count > 1 {
+            Self::Activate(node)
+        } else if event.modifiers.secondary(cx) {
+            Self::Toggle(node)
+        } else {
+            Self::Select(node)
+        }
+    }
+}
+
 impl CanvasView {
     pub(crate) fn pointer_down(
         &mut self,
@@ -58,14 +76,14 @@ impl CanvasView {
             self.refresh(cx);
             return;
         };
-        if event.click_count > 1 {
-            self.activate(node, cx);
-            return;
-        }
-        if event.modifiers.secondary(cx) {
-            self.state.selection_mut().toggle_node(node);
-        } else {
-            self.state.selection_mut().replace_node(node);
+        self.press_node(NodePress::new(node, event, cx), cx);
+    }
+
+    pub(crate) fn press_node(&mut self, press: NodePress, cx: &mut Context<'_, Self>) {
+        match press {
+            NodePress::Activate(node) => return self.activate(node, cx),
+            NodePress::Toggle(node) => self.state.selection_mut().toggle_node(node),
+            NodePress::Select(node) => self.state.selection_mut().replace_node(node),
         }
         self.refresh(cx);
     }

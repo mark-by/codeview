@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use codeview_model::{
     DependencyKind, DependencyRecord, DependencyTarget, DocumentRevision, FileId, SymbolId,
     TextRange,
 };
 
-use crate::{AnalysisInput, ExtractionError, Language};
+use crate::{AnalysisInput, ExtractionError, Language, languages::rust::Surface};
 
 /// Семантический вид объявления в symbol outline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,6 +75,8 @@ pub struct AnalysisDelta {
     dependencies: Box<[DependencyRecord]>,
     errors: Box<[ExtractionError]>,
     python_members: HashMap<TextRange, Vec<String>>,
+    pub(crate) exact_paths: HashSet<TextRange>,
+    pub(crate) rust_surface: Surface,
 }
 
 impl AnalysisDelta {
@@ -87,6 +89,8 @@ impl AnalysisDelta {
             dependencies: extraction.dependencies.into_boxed_slice(),
             errors: extraction.errors.into_boxed_slice(),
             python_members: extraction.python_members,
+            exact_paths: extraction.exact_paths,
+            rust_surface: extraction.rust_surface,
         }
     }
 
@@ -172,8 +176,27 @@ impl<'a> UnresolvedReference<'a> {
 
 #[derive(Default)]
 pub(crate) struct Extraction {
+    pub(crate) exact_paths: HashSet<TextRange>,
     pub(crate) symbols: Vec<SymbolOutline>,
     pub(crate) dependencies: Vec<DependencyRecord>,
     pub(crate) errors: Vec<ExtractionError>,
     pub(crate) python_members: HashMap<TextRange, Vec<String>>,
+    pub(crate) rust_surface: Surface,
+}
+
+impl Extraction {
+    pub(crate) fn push_dependency(
+        &mut self,
+        input: &AnalysisInput,
+        fact: (&str, DependencyKind, Result<TextRange, ExtractionError>),
+    ) {
+        let (specifier, kind, range) = fact;
+        match range {
+            Ok(range) => self.dependencies.push(
+                DependencyRecord::new(input.file().clone(), specifier.to_owned(), range)
+                    .with_kind(kind),
+            ),
+            Err(error) => self.errors.push(error),
+        }
+    }
 }

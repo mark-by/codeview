@@ -6,6 +6,7 @@ use crate::{Rect, geometry::Dimensions};
 
 use super::{
     RankInput,
+    path_order::{self, PathRanks},
     ranks::{Links, ranks},
 };
 
@@ -28,10 +29,11 @@ const MAX_FAN_LANE: usize = 8;
 pub(super) fn place(input: &RankInput, at_root: bool) -> (BTreeMap<NodeId, Rect>, Dimensions) {
     let RankInput {
         children,
-        links,
+        dependencies,
         gap,
         ..
     } = input;
+    let links = &dependencies.local;
     let spacing = sibling_spacing(children, f64::from(*gap));
     let linked: BTreeSet<_> = links.keys().flat_map(|(a, b)| [a, b]).collect();
     let fans = Fans::new(links);
@@ -57,6 +59,7 @@ pub(super) fn place(input: &RankInput, at_root: bool) -> (BTreeMap<NodeId, Rect>
     let mut placed = Placement {
         spacing,
         incoming,
+        natural: path_order::natural(children.keys()),
         ..Placement::default()
     };
     let columns: Vec<_> = columns
@@ -122,6 +125,7 @@ struct Placement<'a> {
     size: Dimensions,
     spacing: Dimensions,
     incoming: Incoming<'a>,
+    natural: PathRanks<'a>,
 }
 
 impl Placement<'_> {
@@ -184,7 +188,13 @@ impl Placement<'_> {
             let packed = if folders {
                 pack_columns(&sizes, self.spacing, score)
             } else {
-                pack(&sizes, self.spacing, score)
+                pack(
+                    slots
+                        .iter()
+                        .map(|(node, size, _)| (*size, self.natural_rank(node))),
+                    self.spacing,
+                    score,
+                )
             };
             if score(packed.size) < score(Dimensions::new(width, height)) {
                 for ((node, size, _), (dx, y)) in slots.into_iter().zip(packed.positions) {
@@ -235,16 +245,24 @@ impl Placement<'_> {
                 base.height.max(size.height),
             ))
         };
-        let pack = if folders { pack_columns } else { pack };
-        let bottom_pack = pack(
-            &sizes,
-            self.spacing,
-            &below_score as &dyn Fn(Dimensions) -> f64,
-        );
+        let pack = |score: &dyn Fn(Dimensions) -> f64| {
+            if folders {
+                pack_columns(&sizes, self.spacing, score)
+            } else {
+                pack(
+                    nodes
+                        .iter()
+                        .map(|(node, size)| (*size, self.natural_rank(node))),
+                    self.spacing,
+                    score,
+                )
+            }
+        };
+        let bottom_pack = pack(&below_score);
         let (chosen, dx, dy) = if self.rects.is_empty() {
             (bottom_pack, 0.0, 0.0)
         } else {
-            let right_pack = pack(&sizes, self.spacing, &right_score);
+            let right_pack = pack(&right_score);
             if right_score(right_pack.size) < below_score(bottom_pack.size) {
                 let dy = (base.height - right_pack.size.height) * 0.5;
                 if dy < 0.0 {
@@ -262,6 +280,10 @@ impl Placement<'_> {
         for ((node, size), (x, y)) in nodes.iter().zip(chosen.positions) {
             self.insert(node, Rect::new(dx + x, dy + y, *size));
         }
+    }
+
+    fn natural_rank(&self, node: &NodeId) -> usize {
+        self.natural.get(node).copied().unwrap_or_default()
     }
 
     fn shift_all(&mut self, dx: f64, dy: f64) {

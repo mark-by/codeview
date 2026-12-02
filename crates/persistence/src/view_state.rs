@@ -10,6 +10,11 @@ pub struct ExpansionState {
 }
 
 impl ExpansionState {
+    /// Сохранённые пути раскрытых папок, независимо от готовности metadata scan.
+    pub fn paths(&self) -> impl Iterator<Item = &RelativePath> {
+        self.expanded.iter()
+    }
+
     /// Отмечает папку раскрытой.
     pub fn expand(&mut self, path: RelativePath) {
         self.expanded.insert(path);

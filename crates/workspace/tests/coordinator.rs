@@ -7,6 +7,15 @@ use codeview_persistence::AppDirectories;
 use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator, WorkspaceStatus};
 use tempfile::TempDir;
 
+#[path = "coordinator/dual.rs"]
+mod dual;
+#[path = "coordinator/markdown.rs"]
+mod markdown;
+#[path = "coordinator/resources.rs"]
+mod resources;
+#[path = "coordinator/tsx.rs"]
+mod tsx;
+
 #[derive(Debug)]
 struct TestError(String);
 

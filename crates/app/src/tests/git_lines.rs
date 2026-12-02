@@ -131,14 +131,12 @@ async fn source_without_a_baseline_is_added_only_inside_a_worktree() {
 }
 
 #[tokio::test]
-async fn prepared_folders_include_git_changes_that_have_no_marked_preview_rows() {
+async fn prepared_folders_include_git_changes_without_matching_current_rows() {
     let repo = tempfile::tempdir().expect("create repository");
     let storage = tempfile::tempdir().expect("create storage");
     let root = repo.path().join("workspace folder");
-    let long_file = "# same\n".repeat(300);
     for (name, contents) in [
-        ("deep/nested/long.py", long_file.as_bytes()),
-        ("deleted/only.py", b"# will be deleted"),
+        ("deleted/only.py", b"# will be deleted".as_slice()),
         ("binary/data.bin", b"\0\xff"),
         ("staged/file.py", b"# initially clean"),
         ("deep-clean/stays.py", b"# clean sibling"),
@@ -152,8 +150,6 @@ async fn prepared_folders_include_git_changes_that_have_no_marked_preview_rows()
     git(repo.path(), &["add", "--all"]);
     git(repo.path(), &["commit", "-qm", "base"]);
 
-    fs::write(root.join("deep/nested/long.py"), long_file + "# new\n")
-        .expect("append past preview");
     fs::remove_file(root.join("deleted/only.py")).expect("delete the only file");
     fs::write(root.join("binary/data.bin"), b"\0\xfe").expect("change binary");
     fs::write(root.join("staged/file.py"), "# staged change").expect("change staged file");
@@ -177,17 +173,42 @@ async fn prepared_folders_include_git_changes_that_have_no_marked_preview_rows()
         .collect();
     assert_eq!(
         actual,
-        [
-            "binary",
-            "deep",
-            "deep/nested",
-            "deleted",
-            "new dir",
-            "new dir/child",
-            "staged"
-        ]
+        ["binary", "deleted", "new dir", "new dir/child", "staged"]
     );
     coordinator.shutdown().await.expect("shutdown coordinator");
+}
+
+#[tokio::test]
+async fn package_lock_keeps_full_text_and_marks_changes_near_eof() {
+    let repo = tempfile::tempdir().expect("create repository");
+    let storage = tempfile::tempdir().expect("create storage");
+    let path = repo.path().join("package-lock.json");
+    let prefix = format!("{{\n{}\n", "\n".repeat(14_672));
+    fs::write(&path, format!("{prefix}  \"name\": \"old\"\n}}\n")).unwrap();
+    git(repo.path(), &["init", "-q"]);
+    git(repo.path(), &["add", "--all"]);
+    git(repo.path(), &["commit", "-qm", "base"]);
+
+    let current = format!("{prefix}  \"name\": \"new\",\n  \"lockfileVersion\": 3\n}}\n");
+    fs::write(&path, &current).unwrap();
+    let coordinator = workspace(repo.path(), storage.path()).await;
+    let snapshot = coordinator.wait_for_idle().await.unwrap();
+    let prepared = prepare_snapshot(&snapshot).unwrap();
+    let source = excerpt(&prepared, "package-lock.json");
+    assert_eq!(source.lines().len(), 14_677);
+    for (line, expected) in source.lines().iter().zip(current.lines()) {
+        assert_eq!(
+            line.spans()
+                .iter()
+                .map(|span| span.text())
+                .collect::<String>(),
+            expected
+        );
+    }
+    assert_eq!(source.line_change(14_674), Some(Modified));
+    assert_eq!(source.line_change(14_675), Some(Added));
+    assert_eq!(source.line_change(14_676), None);
+    coordinator.shutdown().await.unwrap();
 }
 
 #[tokio::test]

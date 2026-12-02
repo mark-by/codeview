@@ -1,4 +1,4 @@
-use codeview_canvas::{Camera, CanvasDelta};
+use codeview_canvas::{Camera, CanvasDelta, CanvasState, Viewport};
 use codeview_model::RootId;
 use codeview_persistence::{
     AppDirectories, WorkspaceMode, WorkspaceRoot, WorkspaceSettings, WorkspaceStore,
@@ -33,11 +33,16 @@ async fn two_file_workspace_retains_geometry_and_edges_on_restart() -> anyhow::R
         assert_eq!(*root_id.get_or_insert(id), id);
         assert_eq!(snapshot.cache_report().loaded(), expected_hits);
         let prepared = prepare_snapshot(&snapshot)?;
-        let scene = codeview_canvas::CanvasScene::new(
-            prepared.graph,
-            prepared.sources,
-            codeview_canvas::Viewport::new(1024.0, 768.0),
-        )?;
+        let viewport = Viewport::new(1024.0, 768.0);
+        let mut scene =
+            codeview_canvas::CanvasScene::new(prepared.graph, prepared.sources, viewport)?;
+        let mut state = CanvasState::default();
+        assert!(
+            state
+                .camera_mut()
+                .fit_to(scene.snapshot().content(), viewport)
+        );
+        scene.refresh(&state, viewport)?;
         assert_eq!(scene.snapshot().nodes().len(), 2);
         assert_eq!(scene.snapshot().edges().len(), 1);
         std::sync::Arc::try_unwrap(opened.coordinator)

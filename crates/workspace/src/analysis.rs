@@ -10,13 +10,22 @@ const LANGUAGES: &[(&str, Language)] = &[
     ("go", Language::Go),
     ("py", Language::Python),
     ("ts", Language::TypeScript),
+    ("tsx", Language::Tsx),
     ("js", Language::JavaScript),
     ("mjs", Language::JavaScript),
     ("cjs", Language::JavaScript),
+    ("md", Language::Markdown),
+    ("sh", Language::Shell),
+    ("bash", Language::Shell),
+    ("html", Language::Html),
 ];
 
 pub(crate) fn language(path: &str) -> Option<Language> {
-    let extension = path.rsplit('.').next()?;
+    let name = path.rsplit('/').next()?;
+    if codeview_analysis::is_ecma_config_name(name) {
+        return Some(Language::EcmaConfig);
+    }
+    let (_, extension) = name.rsplit_once('.')?;
     LANGUAGES
         .iter()
         .find_map(|(candidate, language)| (*candidate == extension).then_some(*language))

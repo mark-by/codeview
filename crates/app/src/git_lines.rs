@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     io::{BufRead, BufReader, Read, Write},
+    ops::Range,
     path::Path,
     process::{ChildStdin, ChildStdout, Command, Output, Stdio},
 };
@@ -11,15 +12,16 @@ use codeview_model::FileId;
 use codeview_workspace::RevisionSnapshot;
 use similar::{Algorithm, DiffOp, capture_diff_slices};
 
-type Changes = BTreeMap<FileId, Vec<(usize, LineChange)>>;
+type ChangedRows = Vec<(Range<usize>, LineChange)>;
+type Changes = BTreeMap<FileId, ChangedRows>;
 
 pub(super) mod folders;
 
-pub(super) fn collect(snapshot: &RevisionSnapshot, max_rows: usize) -> Changes {
+pub(super) fn collect(snapshot: &RevisionSnapshot) -> Changes {
     if snapshot.source().is_empty() {
         return Changes::new();
     }
-    match collect_worktree(snapshot, max_rows) {
+    match collect_worktree(snapshot) {
         Ok(changes) => changes,
         Err(error) => {
             tracing::debug!(%error, "не удалось прочитать изменения Git");
@@ -28,7 +30,7 @@ pub(super) fn collect(snapshot: &RevisionSnapshot, max_rows: usize) -> Changes {
     }
 }
 
-fn collect_worktree(snapshot: &RevisionSnapshot, max_rows: usize) -> anyhow::Result<Changes> {
+fn collect_worktree(snapshot: &RevisionSnapshot) -> anyhow::Result<Changes> {
     let root = snapshot.root().path();
     let worktree = git(root)
         .args(["rev-parse", "--is-inside-work-tree"])
@@ -39,10 +41,10 @@ fn collect_worktree(snapshot: &RevisionSnapshot, max_rows: usize) -> anyhow::Res
     let tree = head_tree(root)?;
     let files = tree_entries(&tree)?;
     if files.is_empty() {
-        return compare_snapshot(snapshot, max_rows, |_, _| Ok(()));
+        return compare_snapshot(snapshot, |_, _| Ok(()));
     }
     with_blob_reader(root, |reader| {
-        compare_snapshot(snapshot, max_rows, |path, blob| {
+        compare_snapshot(snapshot, |path, blob| {
             if let Some(oid) = files.get(path) {
                 reader.read_blob(oid, blob)?;
             }
@@ -161,7 +163,6 @@ impl BlobReader {
 
 fn compare_snapshot(
     snapshot: &RevisionSnapshot,
-    max_rows: usize,
     mut load: impl FnMut(&[u8], &mut Vec<u8>) -> anyhow::Result<()>,
 ) -> anyhow::Result<Changes> {
     let mut changes = Changes::new();
@@ -174,7 +175,7 @@ fn compare_snapshot(
         blob.clear();
         load(file.path().as_str().as_bytes(), &mut blob)?;
         if blob != current.as_bytes() {
-            let rows = changed_rows(&blob, current, max_rows);
+            let rows = changed_rows(&blob, current);
             if !rows.is_empty() {
                 changes.insert(file.clone(), rows);
             }
@@ -183,7 +184,7 @@ fn compare_snapshot(
     Ok(changes)
 }
 
-fn changed_rows(base: &[u8], current: &str, max_rows: usize) -> Vec<(usize, LineChange)> {
+fn changed_rows(base: &[u8], current: &str) -> ChangedRows {
     let base = base
         .split_inclusive(|byte| *byte == b'\n')
         .collect::<Vec<_>>();
@@ -194,20 +195,18 @@ fn changed_rows(base: &[u8], current: &str, max_rows: usize) -> Vec<(usize, Line
     let mut changes = Vec::new();
     for op in capture_diff_slices(Algorithm::Myers, &base, &current) {
         let range = op.new_range();
-        let start = range.start;
         let replaced = match op {
             DiffOp::Replace { old_len, .. } => old_len,
             DiffOp::Insert { .. } => 0,
             DiffOp::Delete { .. } | DiffOp::Equal { .. } => continue,
         };
-        changes.extend((start..range.end.min(max_rows)).map(|row| {
-            let change = if row.saturating_sub(start) < replaced {
-                LineChange::Modified
-            } else {
-                LineChange::Added
-            };
-            (row, change)
-        }));
+        let split = range.start + replaced.min(range.len());
+        if range.start < split {
+            changes.push((range.start..split, LineChange::Modified));
+        }
+        if split < range.end {
+            changes.push((split..range.end, LineChange::Added));
+        }
     }
     changes
 }

@@ -3,6 +3,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     input::Input,
     v_flex,
 };
@@ -174,6 +175,26 @@ impl CodeView {
                     .disabled(!ready)
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.dispatch(AppCommand::TreeMapMode, HumanOrigin::Panel, window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .mt_3()
+                    .text_sm()
+                    .font_semibold()
+                    .child("Skipped as code"),
+            )
+            .child(
+                Checkbox::new("skip-project-gitignore")
+                    .label("What .gitignore files name")
+                    .checked(
+                        self.settings
+                            .as_ref()
+                            .is_none_or(|settings| settings.skip_gitignore()),
+                    )
+                    .disabled(!ready)
+                    .on_change(cx.listener(|view, _, window, cx| {
+                        view.dispatch(AppCommand::ToggleGitignore, HumanOrigin::Panel, window, cx);
                     })),
             )
     }

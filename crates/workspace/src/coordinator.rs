@@ -155,6 +155,23 @@ impl WorkspaceCoordinator {
         self.enqueue(PipelineKind::Scan).await
     }
 
+    /// Пересчитывает состав кода и зависимости с новыми правилами проекта.
+    ///
+    /// # Errors
+    /// Возвращает ошибку, если writer уже закрыт.
+    pub fn set_skip_gitignore(&self, enabled: bool) -> Result<OperationId, WorkspaceError> {
+        let permit = self.commands.try_reserve().map_err(|error| match error {
+            mpsc::error::TrySendError::Full(()) => WorkspaceError::Busy,
+            mpsc::error::TrySendError::Closed(()) => WorkspaceError::Closed,
+        })?;
+        let request = self
+            .factory
+            .request(PipelineKind::SetSkipGitignore(enabled));
+        let id = request.control.id();
+        permit.send(Command::Run(request));
+        Ok(id)
+    }
+
     /// Сверяет указанные относительные пути через тот же pipeline, что watcher.
     ///
     /// # Errors
@@ -231,6 +248,7 @@ async fn run_actor(
             context.engine = tokio::task::spawn_blocking(move || engine.execute(request)).await?;
         }
         tokio::select! {
+            biased;
             command = context.commands.recv() => {
                 match command {
                     Some(Command::Run(request)) => pending = Some(request),
@@ -252,7 +270,8 @@ fn open_engine(root: &Path, directories: &AppDirectories) -> Result<Engine, Work
     })?;
     let settings = restore_settings(&store, &canonical)?;
     let root = settings.root().clone();
-    let tracker = SourceTracker::new(root.id(), root.path())?;
+    let mut tracker = SourceTracker::new(root.id(), root.path())?;
+    tracker.set_skip_gitignore(settings.skip_gitignore());
     store.save(&settings)?;
     let analyzer = AnalyzerRegistry::new()?;
     let cache = DerivedCache::open(directories)?;

@@ -13,6 +13,8 @@ use crate::{
 /// Индекс актуальных source snapshots с точечным применением `SourceChange`.
 #[derive(Debug, Default)]
 pub struct SearchIndex {
+    tree_files: BTreeMap<FileId, String>,
+    tree_folders: BTreeMap<FolderId, String>,
     files: BTreeMap<FileId, IndexedFile>,
     folders: BTreeMap<FolderId, FolderEntry>,
 }
@@ -25,6 +27,30 @@ impl SearchIndex {
             index.upsert(file);
         }
         index
+    }
+
+    /// Дополняет поиск по пути без создания индексируемого текста.
+    pub fn with_inventory(mut self, files: &BTreeMap<FileId, u64>) -> Self {
+        self.tree_files.clear();
+        self.tree_folders.clear();
+        for id in files.keys() {
+            self.tree_files
+                .insert(id.clone(), normalize_query(id.path().as_str()));
+            for folder in parent_folders(id) {
+                self.tree_folders
+                    .entry(folder.clone())
+                    .or_insert_with(|| normalize_query(folder.path().as_str()));
+            }
+        }
+        self
+    }
+
+    /// У пути нет представления в графе кода.
+    pub fn tree_only(&self, id: &PathId) -> bool {
+        match id {
+            PathId::File(id) => !self.files.contains_key(id),
+            PathId::Folder(id) => !self.folders.contains_key(id),
+        }
     }
 
     /// Применяет только последнее изменение каждого файла из финального snapshot.
@@ -58,20 +84,38 @@ impl SearchIndex {
             return SearchOutcome::EmptyQuery;
         }
         let query = normalize_query(query);
-        let files = self.files.iter().filter_map(|(id, file)| {
-            rank_path(&file.normalized_path, &query).map(|rank| RankedPath {
-                id: PathId::File(id.clone()),
-                normalized_path: &file.normalized_path,
-                rank,
-            })
-        });
-        let folders = self.folders.iter().filter_map(|(id, folder)| {
-            rank_path(&folder.normalized_path, &query).map(|rank| RankedPath {
-                id: PathId::Folder(id.clone()),
-                normalized_path: &folder.normalized_path,
-                rank,
-            })
-        });
+        let files = self
+            .files
+            .iter()
+            .map(|(id, file)| (id, &file.normalized_path))
+            .chain(
+                self.tree_files
+                    .iter()
+                    .filter(|(id, _)| !self.files.contains_key(*id)),
+            )
+            .filter_map(|(id, path)| {
+                rank_path(path, &query).map(|rank| RankedPath {
+                    id: PathId::File(id.clone()),
+                    normalized_path: path,
+                    rank,
+                })
+            });
+        let folders = self
+            .folders
+            .iter()
+            .map(|(id, folder)| (id, &folder.normalized_path))
+            .chain(
+                self.tree_folders
+                    .iter()
+                    .filter(|(id, _)| !self.folders.contains_key(*id)),
+            )
+            .filter_map(|(id, path)| {
+                rank_path(path, &query).map(|rank| RankedPath {
+                    id: PathId::Folder(id.clone()),
+                    normalized_path: path,
+                    rank,
+                })
+            });
         let mut matches: Vec<_> = files.chain(folders).collect();
         matches.sort_by(|left, right| {
             left.rank

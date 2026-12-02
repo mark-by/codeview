@@ -37,6 +37,9 @@ pub enum WorkspaceError {
     /// Единственный writer уже завершил работу.
     #[error("workspace coordinator is closed")]
     Closed,
+    /// Очередь команд временно заполнена.
+    #[error("workspace command queue is full")]
+    Busy,
     /// Фоновый blocking worker завершился без результата.
     #[error("workspace blocking worker failed: {0}")]
     Worker(#[from] tokio::task::JoinError),

@@ -9,8 +9,8 @@ use codeview_model::{
 };
 
 use crate::{
-    CanvasContent, CanvasMode, CanvasPoint, CanvasScene, CanvasState, RenderNode, RenderSnapshot,
-    Viewport,
+    CanvasContent, CanvasMode, CanvasPoint, CanvasRect, CanvasScene, CanvasState, RenderNode,
+    RenderSnapshot, Viewport,
 };
 
 fn root() -> RootId {
@@ -26,6 +26,17 @@ fn expanded_crate_frames_enclose_ranked_files_and_paint_before_them() {
     let (scene, _) = fixture();
     let snapshot = scene.snapshot();
     let crates = frame(snapshot, "crates");
+    // Упаковочный резерв не закрашен и не должен перехватывать щелчок.
+    let margin = CanvasPoint::new(
+        crates.bounds().origin().x() - 1.0,
+        crates.bounds().center().y(),
+    );
+    assert_eq!(snapshot.hit_test(margin), None);
+    assert!(
+        !snapshot
+            .nodes_in(CanvasRect::new(margin, 0.1, 0.1))
+            .contains(crates.id())
+    );
     let app = frame(snapshot, "crates/app");
     let canvas = frame(snapshot, "crates/canvas");
     let graph = frame(snapshot, "crates/graph");
@@ -92,19 +103,19 @@ fn compound_frame_uses_outer_id_without_losing_inner_collapse_endpoint() {
             .any(|node| node.id() == &NodeId::Folder(inner.clone()))
     );
     let origin = compound.bounds().origin();
-    let title = CanvasPoint::new(origin.x() + 8.0, origin.y() + 8.0);
-    assert_eq!(
-        snapshot.hit_test(title),
-        Some(&NodeId::Folder(outer.clone()))
-    );
+    let inset = 8.0 * state.camera().zoom();
+    let title = CanvasPoint::new(origin.x() + inset, origin.y() + inset);
+    assert_eq!(scene.label_target(&outer, 1), NodeId::Folder(outer.clone()));
+    assert_eq!(scene.label_target(&outer, 0), NodeId::Folder(inner.clone()));
     let inner_id = NodeId::Folder(inner.clone());
-    let inner_bounds = scene.node(&inner_id).unwrap();
-    let inner_title =
-        CanvasPoint::new(inner_bounds.x() as f32 + 8.0, inner_bounds.y() as f32 + 8.0);
+    let inner_bounds = CanvasRect::from_layout(scene.node(&inner_id).unwrap(), state.camera());
+    let inner_origin = inner_bounds.origin();
+    let inner_title = CanvasPoint::new(inner_origin.x() + inset, inner_origin.y() + inset);
+    assert_eq!(title, inner_title);
     assert_eq!(snapshot.hit_test(inner_title), Some(&inner_id));
 
     assert!(state.expansion_mut().collapse(&inner));
-    scene.refresh(&state, viewport()).unwrap();
+    refresh_fitted(&mut scene, &mut state);
     assert_eq!(
         frame(scene.snapshot(), outer.path().as_str()).label(),
         "canvas"
@@ -120,7 +131,7 @@ fn compound_frame_uses_outer_id_without_losing_inner_collapse_endpoint() {
 
     assert!(state.expansion_mut().expand(inner));
     assert!(state.expansion_mut().collapse(&outer));
-    scene.refresh(&state, viewport()).unwrap();
+    refresh_fitted(&mut scene, &mut state);
     assert!(frame(scene.snapshot(), outer.path().as_str()).is_collapsed());
     assert!(
         scene
@@ -148,7 +159,7 @@ fn dirty_subtree_stays_marked_in_compound_collapsed_and_tree_map_frames() {
     state.selection_mut().replace_node(NodeId::Folder(inner));
     for mode in [CanvasMode::Graph, CanvasMode::TreeMap] {
         scene.set_mode(mode);
-        scene.refresh(&state, viewport()).unwrap();
+        refresh_fitted(&mut scene, &mut state);
         let collapsed = frame(scene.snapshot(), "crates/canvas/src");
         assert!(collapsed.is_collapsed());
         assert!(collapsed.is_dirty_folder());
@@ -200,8 +211,19 @@ fn fixture_with_dirty_folders(dirty_folders: BTreeSet<FolderId>) -> (CanvasScene
     graph.apply(GraphRevision::INITIAL, delta).unwrap();
     let content = CanvasContent::new(Arc::new(graph), BTreeMap::new(), dirty_folders);
     let mut scene = CanvasScene::from_content(content, viewport()).unwrap();
-    scene.refresh(&state, viewport()).unwrap();
+    refresh_fitted(&mut scene, &mut state);
     (scene, state)
+}
+
+fn refresh_fitted(scene: &mut CanvasScene, state: &mut CanvasState) {
+    let viewport = viewport();
+    scene.refresh(state, viewport).unwrap();
+    assert!(
+        state
+            .camera_mut()
+            .fit_to(scene.snapshot().content(), viewport)
+    );
+    scene.refresh(state, viewport).unwrap();
 }
 
 fn file(path: &str) -> FileId {

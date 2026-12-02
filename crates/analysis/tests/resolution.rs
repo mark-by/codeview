@@ -8,6 +8,9 @@ use codeview_model::{DependencyTarget, FileId, RelativePath, RootId};
 use codeview_source::{SourceSnapshot, SourceTracker};
 use tempfile::TempDir;
 
+#[path = "resolution/rust_facts.rs"]
+mod rust_facts;
+
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 struct Project {

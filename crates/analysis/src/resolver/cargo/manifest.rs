@@ -7,6 +7,7 @@ pub(in crate::resolver) struct Manifest {
     pub(super) name: Option<String>,
     pub(super) workspace_path: Option<String>,
     pub(super) lib_path: Option<String>,
+    pub(super) lib_name: Option<String>,
     pub(super) workspace: bool,
     pub(super) dependencies: BTreeMap<String, Dependency>,
     pub(super) workspace_dependencies: BTreeMap<String, Dependency>,
@@ -49,6 +50,7 @@ impl Manifest {
             ["package", "name"] => self.name = value.string(),
             ["package", "workspace"] => self.workspace_path = value.string(),
             ["lib", "path"] => self.lib_path = value.string(),
+            ["lib", "name"] => self.lib_name = value.string(),
             ["dependencies", key, tail @ ..] => {
                 apply_dependency(&mut self.dependencies, key, (tail, value))
             }

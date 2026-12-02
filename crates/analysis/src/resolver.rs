@@ -6,6 +6,7 @@ mod go;
 mod index;
 mod path;
 mod python;
+mod resources;
 mod rust;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -116,8 +117,15 @@ impl<'a> Lookup<'a> {
             Language::Go => go::resolve(self, reference),
             Language::Rust => rust::resolve(self, delta, reference),
             Language::Python => python::resolve(self, delta, reference),
-            Language::TypeScript | Language::JavaScript => {
-                ecma::resolve(self, delta.language(), reference)
+            Language::Markdown | Language::Shell => resources::relative(self, reference),
+            Language::Html => resources::html(self, reference),
+            Language::EcmaConfig => resources::config(self, reference),
+            Language::TypeScript | Language::Tsx | Language::JavaScript => {
+                if delta.exact_paths.contains(&reference.dependency().range()) {
+                    resources::relative(self, reference)
+                } else {
+                    ecma::resolve(self, delta.language(), reference)
+                }
             }
         }
     }
@@ -151,6 +159,12 @@ impl<'a> Lookup<'a> {
         let path = file.path().as_str();
         self.observed.insert(Key::RustOutline(path.to_owned()));
         self.root.rust_item(path, name)
+    }
+
+    fn rust_surface(&mut self, file: &FileId) -> Option<&'a crate::languages::rust::Surface> {
+        let path = file.path().as_str();
+        self.observed.insert(Key::RustOutline(path.to_owned()));
+        self.root.rust_surface(path)
     }
 }
 

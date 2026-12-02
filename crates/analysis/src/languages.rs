@@ -1,6 +1,8 @@
 mod csharp;
+mod html;
 mod python;
-mod rust;
+pub(crate) mod rust;
+mod url;
 
 use codeview_model::DependencyKind;
 use tree_sitter::Node;
@@ -36,7 +38,22 @@ pub(crate) fn dependencies(
         Language::Rust => rust::dependencies(node, source),
         Language::Python => python::dependencies(node, source),
         Language::Go => quoted_dependencies(GO_IMPORT, node, source),
-        Language::TypeScript | Language::JavaScript => {
+        Language::Markdown | Language::Shell | Language::EcmaConfig => Ok(None),
+        Language::Html => html::dependencies(node, source),
+        Language::TypeScript | Language::Tsx | Language::JavaScript => {
+            if node.kind() == "new_expression" {
+                return url::dependency(node, source).map(|value| value.map(|fact| vec![fact]));
+            }
+            if node.kind() == "export_statement" && node.child_by_field_name("source").is_some() {
+                return quoted_dependencies(
+                    QuotedImport {
+                        node_kind: "export_statement",
+                        field: "source",
+                    },
+                    node,
+                    source,
+                );
+            }
             quoted_dependencies(ECMASCRIPT_IMPORT, node, source)
         }
     }
@@ -209,6 +226,11 @@ const SYMBOL_RULES: &[SymbolRule] = &[
 ];
 
 pub(crate) fn symbol_kind(language: Language, node_kind: &str) -> Option<SymbolKind> {
+    let language = if language == Language::Tsx {
+        Language::TypeScript
+    } else {
+        language
+    };
     SYMBOL_RULES
         .iter()
         .find(|rule| rule.language == language && rule.node_kind == node_kind)

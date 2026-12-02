@@ -12,6 +12,7 @@ pub(crate) struct FolderFrames {
     parents: BTreeSet<FolderId>,
     graph_labels: BTreeMap<FolderId, Arc<str>>,
     folded_frames: BTreeSet<FolderId>,
+    compound_ends: BTreeMap<FolderId, FolderId>,
 }
 
 impl FolderFrames {
@@ -51,6 +52,9 @@ impl FolderFrames {
                     end = child;
                 }
                 let minimum = chain_label(outer, end).map_or(1, |label| label.split('/').count());
+                if end != outer {
+                    frames.compound_ends.insert(outer.clone(), end.clone());
+                }
                 paths.push((outer, end.path().as_str(), minimum));
             }
             frames.graph_labels = shortest_suffixes(&paths);
@@ -71,6 +75,19 @@ impl FolderFrames {
             NodeId::Folder(folder) => self.graph_labels.get(folder).map(Arc::clone),
             NodeId::File(_) => None,
         }
+    }
+
+    pub(crate) fn label_target(&self, outer: &FolderId, from_end: usize) -> FolderId {
+        let mut target = self.compound_ends.get(outer).unwrap_or(outer).clone();
+        for _ in 0..from_end {
+            if target == *outer {
+                break;
+            }
+            if let Some(parent) = target.parent() {
+                target = parent;
+            }
+        }
+        target
     }
 }
 

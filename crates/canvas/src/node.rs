@@ -1,7 +1,7 @@
-use gpui_kit::component::{ActiveTheme, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable as _, h_flex};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
-use crate::{CanvasRect, NodeDetail, RenderNode, card_source::CodeTargets, source::code_paper};
+use crate::{CanvasRect, NodeDetail, RenderNode, card_source::CodeTargets};
 use codeview_graph::NodeId;
 
 pub(super) const HEADER_REMS: f32 = 1.5;
@@ -92,30 +92,34 @@ pub(crate) fn render_node(
                     FileLod::Strips => true,
                     FileLod::Text => false,
                 };
-                card.flex()
-                    .flex_col()
-                    .child(div().h(rems(HEADER_REMS * zoom)).flex_none())
-                    .when_some(
-                        node.source.as_ref().map(std::sync::Arc::clone),
-                        |card, source| {
-                            let targets = targets
-                                .filter(|_| !strips)
-                                .map(|targets| (file.clone(), targets.clone()));
-                            card.child(crate::card_source::render(
-                                source, zoom, strips, targets, cx,
-                            ))
-                        },
-                    )
+                card.flex().flex_col().when_some(
+                    node.source.as_ref().map(std::sync::Arc::clone),
+                    |card, source| {
+                        let targets = targets
+                            .filter(|_| !strips)
+                            .map(|targets| (file.clone(), targets.clone()));
+                        card.child(crate::card_source::render(
+                            source, zoom, strips, true, targets, cx,
+                        ))
+                    },
+                )
             }
             NodeId::Folder(_) => card,
         }
     } else {
-        card.when(node.detail() != NodeDetail::Block, |card| {
-            card.child(render_label(node, node.label().to_owned().into(), cx))
-        })
-        .when_some(node.source(), |card, source| {
-            card.child(render_map_source(source, cx))
-        })
+        card.flex()
+            .flex_col()
+            .when(node.detail() != NodeDetail::Block, |card| {
+                card.child(render_label(node, node.label().to_owned(), cx))
+            })
+            .when_some(
+                node.source.as_ref().map(std::sync::Arc::clone),
+                |card, source| {
+                    card.child(crate::card_source::render(
+                        source, 1.0, false, false, None, cx,
+                    ))
+                },
+            )
     }
 }
 
@@ -134,7 +138,7 @@ pub(super) fn label_width(node: &RenderNode, title: Pixels, rem: Pixels) -> Pixe
 
 pub(super) fn render_label(
     node: &RenderNode,
-    title: SharedString,
+    title: impl IntoElement + 'static,
     cx: &App,
 ) -> impl IntoElement + 'static {
     h_flex()
@@ -172,31 +176,6 @@ pub(super) fn render_label(
                 .whitespace_nowrap()
                 .child(title),
         )
-}
-
-fn render_map_source(source: &crate::SourceExcerpt, cx: &App) -> impl IntoElement + 'static {
-    v_flex()
-        .flex_1()
-        .min_h_0()
-        .overflow_hidden()
-        .p_2()
-        .gap_0p5()
-        .bg(code_paper())
-        .font_family(cx.theme().mono_font_family.clone())
-        .text_size(cx.theme().mono_font_size)
-        .children(source.lines().iter().take(8).map(|line| {
-            h_flex()
-                .h_4()
-                .flex_none()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .children(line.spans().iter().map(|span| {
-                    div()
-                        .flex_none()
-                        .text_color(span.class().ink())
-                        .child(span.text().to_owned())
-                }))
-        }))
 }
 
 fn node_element_id(id: &NodeId) -> ElementId {

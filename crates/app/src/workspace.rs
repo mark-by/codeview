@@ -134,7 +134,12 @@ impl CodeView {
                     let prepared = cx
                         .background_spawn(async move { prepare_snapshot(&pending) })
                         .await;
-                    if snapshots.borrow().root_revision() != snapshot.root_revision() {
+                    if {
+                        let latest = snapshots.borrow();
+                        latest.root_revision() != snapshot.root_revision()
+                            || !Arc::ptr_eq(latest.inventory(), snapshot.inventory())
+                                && !snapshot.inventory().is_empty()
+                    } {
                         continue;
                     }
                     match view.update(cx, |view, cx| view.apply_prepared(prepared, cx)) {

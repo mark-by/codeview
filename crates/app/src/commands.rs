@@ -22,6 +22,7 @@ pub(crate) enum AppCommand {
     ShowFindInFile,
     GraphMode,
     TreeMapMode,
+    ToggleGitignore,
 }
 
 impl AppCommand {
@@ -39,6 +40,7 @@ impl AppCommand {
             Self::ShowFindInFile => "search.file",
             Self::GraphMode => "canvas.graph",
             Self::TreeMapMode => "canvas.tree_map",
+            Self::ToggleGitignore => "workspace.toggle_gitignore",
         }
     }
 
@@ -56,10 +58,14 @@ impl AppCommand {
             Self::ShowFindInFile => ("Find in file", Capability::ReadWorkspace),
             Self::GraphMode => ("Show code graph", Capability::MutateView),
             Self::TreeMapMode => ("Show tree map", Capability::MutateView),
+            Self::ToggleGitignore => (
+                "Toggle skipping .gitignore paths as code",
+                Capability::MutateWorkspace,
+            ),
         };
         let descriptor = CommandDescriptor::new(CommandId::new(self.id())?, title, capability);
         Ok(match self {
-            Self::Rescan | Self::Cancel => {
+            Self::Rescan | Self::Cancel | Self::ToggleGitignore => {
                 descriptor.with_enabled_policy(EnabledPolicy::dynamic(|context| {
                     context.workspace().is_some()
                 }))
@@ -98,6 +104,7 @@ pub(crate) fn registry() -> anyhow::Result<(CommandRegistry, Receiver<AppCommand
         AppCommand::ShowFindInFile,
         AppCommand::GraphMode,
         AppCommand::TreeMapMode,
+        AppCommand::ToggleGitignore,
     ] {
         register(&mut registry, &sender, command)?;
     }
@@ -226,7 +233,26 @@ impl CodeView {
             }
             AppCommand::GraphMode => self.set_mode(codeview_canvas::CanvasMode::Graph, cx),
             AppCommand::TreeMapMode => self.set_mode(codeview_canvas::CanvasMode::TreeMap, cx),
+            AppCommand::ToggleGitignore => self.toggle_gitignore(cx),
         }
+    }
+
+    fn toggle_gitignore(&mut self, cx: &mut Context<'_, Self>) {
+        let (Some(settings), Some(coordinator)) = (&mut self.settings, &self.coordinator) else {
+            return;
+        };
+        let enabled = !settings.skip_gitignore();
+        match coordinator.set_skip_gitignore(enabled) {
+            Ok(_) => {
+                settings.set_skip_gitignore(enabled);
+                match self.runtime.persist(settings.clone()) {
+                    Ok(()) => self.last_persisted = Some(settings.clone()),
+                    Err(error) => self.error = Some(error.into()),
+                }
+            }
+            Err(error) => self.error = Some(error.to_string().into()),
+        }
+        cx.notify();
     }
 
     fn focus_input(&mut self, input: &Entity<InputState>, window: &mut Window, cx: &mut App) {

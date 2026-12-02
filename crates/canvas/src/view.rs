@@ -150,6 +150,18 @@ impl CanvasView {
         self.scene.as_ref().map(CanvasScene::snapshot)
     }
 
+    /// Показывает выбранный узел по мировой геометрии, даже за пределами viewport.
+    pub fn reveal(&mut self, node: &NodeId, cx: &mut Context<'_, Self>) {
+        self.state.selection_mut().replace_node(node.clone());
+        self.refresh(cx);
+        if let Some(bounds) = self.scene.as_ref().and_then(|scene| scene.node(node)) {
+            self.state
+                .camera_mut()
+                .fit_to(crate::CanvasRect::from_world(bounds), self.viewport);
+            self.refresh(cx);
+        }
+    }
+
     /// Совпадает ли текущий кадр с общим планом подготовленной сцены.
     pub fn is_fitted(&self) -> bool {
         let Some(snapshot) = self.snapshot() else {

@@ -6,19 +6,22 @@ use codeview_model::{FileId, GraphRevision, RootId};
 use crate::{CanvasDelta, CanvasPoint, CanvasScene, CanvasState, SourceExcerpt, Viewport};
 
 #[test]
-fn graph_card_height_follows_preview_rows_without_unbounded_width() {
+fn graph_card_fits_all_rows_and_columns_without_camera_dependent_layout() {
     let path = "workspace/WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
     let (mut scene, mut state, [short, long, wide]) = graph_scene([
         (&format!("{path}/filter.rs"), "\tlet x = 1;\n".repeat(101)),
         (&format!("{path}/store.rs"), "\tlet x = 1;\n".repeat(220)),
-        (&format!("{path}/wide.rs"), "x".repeat(10_000)),
+        (
+            &format!("{path}/wide.rs"),
+            format!("{}\tlast", "x\n".repeat(240) + &"x".repeat(10_003)),
+        ),
     ]);
 
     let [a, b, c] = [&short, &long, &wide].map(|id| scene.node(id).unwrap());
     assert!(b.height() > a.height() * 2.0);
     assert!((a.width() - b.width()).abs() < f64::EPSILON);
-    assert!(c.width() > a.width() && c.width() <= 1_000.0);
-    assert!(c.height() < a.height());
+    assert_eq!(c.width(), b.width());
+    assert!((c.height() - 5_013.54).abs() < 1e-9);
 
     let revision = scene.snapshot().revision();
     assert!(state.camera_mut().pan_by(CanvasDelta::new(31.0, -27.0)));
@@ -36,21 +39,41 @@ fn graph_card_height_follows_preview_rows_without_unbounded_width() {
 }
 
 #[test]
-fn graph_card_reserves_an_extra_gutter_digit_without_stealing_code_width() {
-    let line = format!("{}\n", "x".repeat(77));
+fn ordinary_file_extents_match_the_one_column_probes() {
+    let (scene, _, ids) = graph_scene([
+        ("engineering.rs", "x\n".repeat(229)),
+        ("request.rs", "x\n".repeat(230)),
+        (
+            "optimization.rs",
+            format!("{}\t猫{}\n", "x\n".repeat(414), "x".repeat(300)),
+        ),
+        ("package-lock.json", "x\n".repeat(14_677)),
+    ]);
+    for (id, raw_height) in ids.iter().zip([529.46, 531.76, 957.26, 33_759.86]) {
+        let rect = scene.node(id).unwrap();
+        assert_eq!(rect.width(), 999.0);
+        assert!((rect.height() - raw_height * 9.0).abs() <= 1e-10);
+    }
+}
+
+#[test]
+fn graph_card_width_is_independent_of_line_number_digits() {
+    let line = format!("{}\n", "x".repeat(100));
     let (scene, _, [short, long]) =
         graph_scene([("short.rs", line.repeat(99)), ("long.rs", line.repeat(100))]);
 
     let short = scene.node(&short).unwrap();
     let long = scene.node(&long).unwrap();
-    assert!(long.width() > short.width(), "{long:?} vs {short:?}");
+    assert_eq!(long.width(), short.width());
 }
 
 #[test]
-fn expanded_nested_folder_reserves_its_label_band_and_name_width() {
+fn expanded_nested_folder_wraps_visible_children_without_a_label_band() {
     let name = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
-    let (scene, _, [file]) =
-        graph_scene([(&format!("workspace/{name}/lib.rs"), "fn main() {}\n".into())]);
+    let (scene, _, [file, other]) = graph_scene([
+        (&format!("workspace/{name}/lib.rs"), "fn main() {}\n".into()),
+        ("workspace/main.rs", "fn main() {}\n".into()),
+    ]);
     let root = RootId::from_uuid(Default::default());
     let outer = scene
         .node(&NodeId::Folder(FolderId::new(
@@ -66,13 +89,25 @@ fn expanded_nested_folder_reserves_its_label_band_and_name_width() {
         .unwrap();
     let file = scene.node(&file).unwrap();
 
-    assert!(inner.width() > 500.0, "{inner:?}");
-    for (parent, child) in [(outer, inner), (inner, file)] {
-        assert!(child.x() > parent.x());
-        assert!(child.y() >= parent.y() + 40.0);
-        assert!(child.x() + child.width() < parent.x() + parent.width());
-        assert!(child.y() + child.height() < parent.y() + parent.height());
-    }
+    let other = scene.node(&other).unwrap();
+    assert_eq!(inner, file);
+    let pad = 999.0 * 80.0 / 650.0;
+    assert!((inner.x().min(other.x()) - outer.x() - pad).abs() < 1e-8);
+    assert!((inner.y().min(other.y()) - outer.y() - pad).abs() < 1e-8);
+    assert!(
+        (outer.x() + outer.width()
+            - (inner.x() + inner.width()).max(other.x() + other.width())
+            - pad)
+            .abs()
+            < 1e-8
+    );
+    assert!(
+        (outer.y() + outer.height()
+            - (inner.y() + inner.height()).max(other.y() + other.height())
+            - pad)
+            .abs()
+            < 1e-8
+    );
 }
 
 fn graph_scene<const N: usize>(

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use codeview_model::{DependencyKind, DependencyRecord, FileId, SymbolId, TextRange};
 use tree_sitter::Node;
 
@@ -11,6 +13,9 @@ pub(crate) struct RawDependency {
     pub(crate) kind: DependencyKind,
     pub(crate) range: TextRange,
     pub(crate) python_members: Vec<String>,
+    pub(crate) rust_import: Option<String>,
+    pub(crate) rust_export: Option<String>,
+    pub(crate) exact_path: bool,
 }
 
 impl RawDependency {
@@ -20,6 +25,9 @@ impl RawDependency {
             kind,
             range,
             python_members: Vec::new(),
+            rust_import: None,
+            rust_export: None,
+            exact_path: false,
         }
     }
 }
@@ -34,6 +42,8 @@ struct ExtractContext<'a> {
 struct ExtractionState {
     parents: Vec<String>,
     result: Extraction,
+    jsx: tsx::Bindings,
+    rust_types: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -43,19 +53,38 @@ struct SymbolDeclaration<'a> {
 }
 
 pub(crate) fn extract(input: &AnalysisInput, root: Node<'_>) -> Extraction {
+    if input.language() == Language::Shell {
+        return shell::extract(input, root);
+    }
     let context = ExtractContext {
         language: input.language(),
         source: input.source(),
         file: input.file(),
     };
     let mut state = ExtractionState::default();
+    if context.language == Language::Tsx {
+        state.jsx = tsx::Bindings::collect(root, context.source, &mut state.result.errors);
+    }
     visit(&context, root, &mut state);
     state.result
 }
 
 fn visit(context: &ExtractContext<'_>, node: Node<'_>, state: &mut ExtractionState) {
     collect_syntax_error(node, &mut state.result.errors);
-    context.collect_dependencies(node, &mut state.result);
+    context.collect_dependencies(node, state);
+    match state.jsx.render(node, context.source) {
+        Ok(Some(fact)) => {
+            state.result.dependencies.push(
+                DependencyRecord::new(context.file.clone(), fact.specifier, fact.range)
+                    .with_kind(fact.kind),
+            );
+        }
+        Ok(None) => {}
+        Err(error) => state.result.errors.push(error),
+    }
+    if context.language == Language::Rust {
+        languages::rust::collect_items(node, context.source, &mut state.result.rust_surface);
+    }
 
     if let Some(kind) = languages::symbol_kind(context.language, node.kind()) {
         let declaration = SymbolDeclaration { node, kind };
@@ -87,16 +116,40 @@ fn collect_syntax_error(node: Node<'_>, errors: &mut Vec<ExtractionError>) {
 }
 
 impl ExtractContext<'_> {
-    fn collect_dependencies(&self, node: Node<'_>, extraction: &mut Extraction) {
+    fn collect_dependencies(&self, node: Node<'_>, state: &mut ExtractionState) {
         match languages::dependencies(self.language, node, self.source) {
             Ok(Some(dependencies)) => {
                 for dependency in dependencies {
+                    if self.language == Language::Rust
+                        && node.kind() == "type_identifier"
+                        && !state.rust_types.insert(dependency.specifier.clone())
+                    {
+                        continue;
+                    }
+                    if let Some(name) = dependency.rust_import {
+                        state
+                            .result
+                            .rust_surface
+                            .imports
+                            .push((name, dependency.specifier.clone()));
+                    }
+                    if let Some(name) = dependency.rust_export {
+                        state
+                            .result
+                            .rust_surface
+                            .exports
+                            .push((name, dependency.specifier.clone()));
+                    }
                     if !dependency.python_members.is_empty() {
-                        extraction
+                        state
+                            .result
                             .python_members
                             .insert(dependency.range, dependency.python_members);
                     }
-                    extraction.dependencies.push(
+                    if dependency.exact_path {
+                        state.result.exact_paths.insert(dependency.range);
+                    }
+                    state.result.dependencies.push(
                         DependencyRecord::new(
                             self.file.clone(),
                             dependency.specifier,
@@ -107,7 +160,7 @@ impl ExtractContext<'_> {
                 }
             }
             Ok(None) => {}
-            Err(error) => extraction.errors.push(error),
+            Err(error) => state.result.errors.push(error),
         }
     }
 
@@ -141,3 +194,5 @@ fn visit_children(context: &ExtractContext<'_>, node: Node<'_>, state: &mut Extr
         visit(context, child, state);
     }
 }
+mod shell;
+mod tsx;

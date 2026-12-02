@@ -62,7 +62,9 @@ impl Element for CanvasSurface {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        self.content.prepaint(window, cx);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            self.content.prepaint(window, cx);
+        });
         if self
             .view
             .update(cx, |canvas, cx| {
@@ -97,7 +99,9 @@ impl Element for CanvasSurface {
             hitbox.clone(),
             window,
         );
-        self.content.paint(window, cx);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            self.content.paint(window, cx);
+        });
     }
 }
 
@@ -112,13 +116,13 @@ fn register_events(
         let view = view.clone();
         let hitbox = hitbox.clone();
         move |event: &MouseDownEvent, phase, window, cx| {
-            if !phase.bubble()
-                || !hitbox.is_hovered(window)
-                || (event.button == MouseButton::Left && window.default_prevented())
-            {
+            if !phase.bubble() || !hitbox.is_hovered(window) {
                 return;
             }
             focus.focus(window, cx);
+            if event.button == MouseButton::Left && window.default_prevented() {
+                return;
+            }
             let point = local(event.position, bounds);
             if view
                 .update(cx, |canvas, cx| {

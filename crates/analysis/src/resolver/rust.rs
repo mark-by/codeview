@@ -4,6 +4,11 @@ use crate::{AnalysisDelta, SymbolKind, UnresolvedReference};
 
 use super::{Lookup, cargo, path, target};
 
+mod imports;
+mod qualified;
+
+use imports::{ImportContext, resolve_import};
+
 pub(super) fn resolve(
     lookup: &mut Lookup<'_>,
     delta: &AnalysisDelta,
@@ -11,120 +16,36 @@ pub(super) fn resolve(
 ) -> Vec<DependencyTarget> {
     let source = reference.source().path().as_str();
     let package = cargo::package(lookup, path::parent(source));
-    let crate_dir = crate_directory(source, package.as_ref().map(|package| package.directory));
-    let file_dir = module_directory(source, crate_dir);
+    if reference.kind() == DependencyKind::Include {
+        let (base, relative) = match reference.specifier().strip_prefix('/') {
+            Some(relative) => {
+                let Some(package) = package else {
+                    return Vec::new();
+                };
+                (package.directory, relative)
+            }
+            None => (path::parent(source), reference.specifier()),
+        };
+        return target(path::join(base, relative).and_then(|file| lookup.file(&file)));
+    }
+    if reference.kind() == DependencyKind::Reference {
+        return target(qualified::resolve(
+            lookup,
+            delta,
+            (package.as_ref(), reference),
+        ));
+    }
     let inline = inline_path(delta, reference);
-    let Some(local_dir) = path::join(&file_dir, &inline) else {
-        return Vec::new();
-    };
-    let specifier: String = reference
-        .specifier()
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect();
-    if reference.kind() == DependencyKind::Module {
-        return target(module_file(lookup, &local_dir, &specifier));
-    }
-    let mut parts = specifier.trim_start_matches("::").split("::");
-    let first = parts.next().unwrap_or("");
-    if matches!(first, "std" | "core" | "alloc") {
-        return vec![DependencyTarget::External];
-    }
-    let destination = match first {
-        "crate" => {
-            let root = crate_file(lookup, source, crate_dir);
-            let first_item = parts.clone().next();
-            let owner = root.filter(|file| crate_owner(lookup, delta, (file, first_item)));
-            use_path(lookup, (crate_dir, owner), parts)
-        }
-        "self" => {
-            let owner =
-                declares_item(delta, parts.clone().next()).then(|| reference.source().clone());
-            use_path(lookup, (&local_dir, owner), parts)
-        }
-        "super" => {
-            let scope = Scope {
-                source: reference.source(),
-                crate_dir,
-                file_dir: &file_dir,
-                local_dir: &local_dir,
-            };
-            within_parent(lookup, scope, &specifier)
-        }
-        _ => {
-            let Some(first_file) = module_file(lookup, crate_dir, first) else {
-                return vec![dependency_target(lookup, delta, (package.as_ref(), first))];
-            };
-            let Some(directory) = path::join(crate_dir, first) else {
-                return Vec::new();
-            };
-            use_path(lookup, (&directory, Some(first_file)), parts)
-        }
-    };
-    target(destination)
-}
-
-fn dependency_target(
-    lookup: &mut Lookup<'_>,
-    delta: &AnalysisDelta,
-    (package, name): (Option<&cargo::Package<'_>>, &str),
-) -> DependencyTarget {
-    if delta
-        .symbols()
-        .iter()
-        .any(|item| item.kind() == SymbolKind::Module && item.id().path() == [name])
-    {
-        return DependencyTarget::Unresolved;
-    }
-    package
-        .and_then(|package| package.dependency(lookup, name.trim_start_matches("r#")))
-        .unwrap_or(DependencyTarget::External)
-}
-
-fn crate_owner(
-    lookup: &mut Lookup<'_>,
-    delta: &AnalysisDelta,
-    (file, item): (&FileId, Option<&str>),
-) -> bool {
-    if file == delta.file() {
-        declares_item(delta, item)
-    } else {
-        item.is_none_or(|name| name == "*" || lookup.rust_item(file, name))
-    }
-}
-
-struct Scope<'a> {
-    source: &'a FileId,
-    crate_dir: &'a str,
-    file_dir: &'a str,
-    local_dir: &'a str,
-}
-
-fn within_parent(lookup: &mut Lookup<'_>, scope: Scope<'_>, specifier: &str) -> Option<FileId> {
-    let segments = specifier.split("::");
-    let levels = segments.clone().take_while(|part| *part == "super").count();
-    let parent = path::ancestors(scope.local_dir).nth(levels)?;
-    if !inside(parent, scope.crate_dir) {
-        return None;
-    }
-    let owner = if parent == scope.crate_dir {
-        crate_file(lookup, scope.source.path().as_str(), scope.crate_dir)
-    } else if inside(parent, scope.file_dir) {
-        Some(scope.source.clone())
-    } else {
-        module_file(lookup, "", parent)
-    };
-    use_path(lookup, (parent, owner), segments.skip(levels))
-}
-
-fn declares_item(delta: &AnalysisDelta, name: Option<&str>) -> bool {
-    name.is_none_or(|name| {
-        name == "*"
-            || delta.symbols().iter().any(|symbol| {
-                symbol.kind() != SymbolKind::Module
-                    && symbol.id().path().last().is_some_and(|item| item == name)
-            })
-    })
+    resolve_import(
+        lookup,
+        Some(delta),
+        ImportContext {
+            source: reference.source(),
+            kind: reference.kind(),
+            specifier: reference.specifier(),
+            inline: &inline,
+        },
+    )
 }
 
 fn inside(path: &str, base: &str) -> bool {

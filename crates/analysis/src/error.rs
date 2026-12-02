@@ -24,6 +24,9 @@ pub enum AnalysisError {
         /// Файл, для которого отсутствует дерево.
         file: FileId,
     },
+    /// Парсер Markdown не смог построить дерево.
+    #[error("could not parse Markdown: {0}")]
+    MarkdownParse(markdown::message::Message),
     /// Вход нельзя передать анализатору другого языка.
     #[error("analyzer for {expected:?} received {actual:?} input")]
     LanguageMismatch {

@@ -98,17 +98,33 @@ pub(super) fn graph_symbol_targets(
     let Some(document) = owner_entity.read(cx).documents.get(file) else {
         return Vec::new();
     };
-    let Some((line_offset, line_text)) = document_line(document, row.index()) else {
+    let Some(line_offset) = row.line_offset() else {
         return Vec::new();
     };
-    line_tokens(file, row.source(), line_text, line_offset)
+    let Some(line) = document.get(line_offset..) else {
+        return Vec::new();
+    };
+    let fragment = row.fragment_offset();
+    let byte_len = row
+        .source()
+        .spans()
+        .iter()
+        .map(|span| span.text().len())
+        .sum();
+    let Some(text) = line.get(fragment..fragment + byte_len) else {
+        return Vec::new();
+    };
+    line_tokens(file, row.source(), text, line_offset + fragment)
         .into_iter()
         .filter_map(|token| {
             let target = token.target?;
             let start = usize::try_from(target.offset().get())
                 .ok()?
-                .checked_sub(line_offset)?;
+                .checked_sub(line_offset + fragment)?;
             let range = start..start + token.text.len();
+            if cut_identifier(line, fragment, byte_len, &range) {
+                return None;
+            }
             let element = symbol_target(target, owner, cx)
                 .size_full()
                 .into_any_element();
@@ -117,13 +133,18 @@ pub(super) fn graph_symbol_targets(
         .collect()
 }
 
-fn document_line(source: &str, index: usize) -> Option<(usize, &str)> {
-    let start = if let Some(previous) = index.checked_sub(1) {
-        source.match_indices('\n').nth(previous)?.0 + 1
-    } else {
-        0
-    };
-    Some((start, source.get(start..)?.lines().next()?))
+fn cut_identifier(line: &str, fragment: usize, len: usize, range: &Range<usize>) -> bool {
+    let identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+    (range.start == 0
+        && line
+            .get(..fragment)
+            .and_then(|s| s.chars().next_back())
+            .is_some_and(identifier))
+        || (range.end == len
+            && line
+                .get(fragment + len..)
+                .and_then(|s| s.chars().next())
+                .is_some_and(identifier))
 }
 
 fn render_node_targets(

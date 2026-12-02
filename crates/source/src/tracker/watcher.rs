@@ -5,7 +5,7 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use super::scan::relative_path;
+use super::scan::{is_git_metadata, relative_path};
 use crate::SourceError;
 
 #[derive(Debug, Default)]
@@ -75,7 +75,7 @@ impl DirtyQueue {
             return;
         }
         match relative_path(self.root.as_ref(), path) {
-            Ok(relative) => {
+            Ok(relative) if !is_git_metadata(&relative) => {
                 let mut state = self.state.lock();
                 if is_ignore_file(&relative) {
                     state.rescan_required = true;
@@ -83,6 +83,7 @@ impl DirtyQueue {
                     state.paths.insert(relative);
                 }
             }
+            Ok(_) => {}
             Err(error) => self.state.lock().errors.push(error),
         }
     }
@@ -120,12 +121,13 @@ impl fmt::Debug for RootWatcher {
 }
 
 pub(super) fn is_ignore_file(path: &RelativePath) -> bool {
-    matches!(
-        Path::new(path.as_str())
-            .file_name()
-            .and_then(|name| name.to_str()),
-        Some(".gitignore" | ".ignore")
-    ) || path.as_str() == ".git/info/exclude"
+    !is_git_metadata(path)
+        && matches!(
+            Path::new(path.as_str())
+                .file_name()
+                .and_then(|name| name.to_str()),
+            Some(".gitignore" | ".ignore")
+        )
 }
 
 #[cfg(test)]
@@ -156,11 +158,15 @@ mod tests {
         queue.record_path(&file);
         queue.record_path(&temp.path().join(".gitignore"));
         let batch = queue.drain().expect("valid paths не содержат ошибку");
+        queue.record_path(&temp.path().join(".git/info/exclude"));
+        queue.record_path(&temp.path().join("nested/.git/.gitignore"));
+        let git_batch = queue.drain().expect("Git metadata не создаёт ошибку");
         queue.record_path(&outside);
 
         // Then: файл коалесцируется, ignore требует rescan, outside даёт typed error.
         assert!(batch.rescan_required);
         assert_eq!(batch.paths.len(), 1);
+        assert!(git_batch.paths.is_empty() && !git_batch.rescan_required);
         assert!(
             batch
                 .paths

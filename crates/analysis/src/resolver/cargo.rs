@@ -27,6 +27,22 @@ where
 }
 
 impl Package<'_> {
+    pub(super) fn own_library(
+        &self,
+        lookup: &mut Lookup<'_>,
+        name: &str,
+    ) -> Option<codeview_model::FileId> {
+        let library_name = self
+            .manifest
+            .lib_name
+            .as_ref()
+            .or(self.manifest.name.as_ref())?;
+        if library_name.replace('-', "_") != name {
+            return None;
+        }
+        self.manifest.library_file(lookup, self.directory)
+    }
+
     pub(super) fn dependency(
         &self,
         lookup: &mut Lookup<'_>,
@@ -85,10 +101,22 @@ fn library(
         return DependencyTarget::Unresolved;
     };
     // Граф хранит связь с библиотекой, но не определяет, где она объявляет или реэкспортирует имя.
-    let entry = manifest.lib_path.as_deref().unwrap_or("src/lib.rs");
-    path::join(&directory, entry)
-        .and_then(|path| lookup.file(&path))
+    manifest
+        .library_file(lookup, &directory)
         .map_or(DependencyTarget::Unresolved, DependencyTarget::Resolved)
+}
+
+impl Manifest {
+    fn library_file(
+        &self,
+        lookup: &mut Lookup<'_>,
+        directory: &str,
+    ) -> Option<codeview_model::FileId> {
+        lookup.file(&path::join(
+            directory,
+            self.lib_path.as_deref().unwrap_or("src/lib.rs"),
+        )?)
+    }
 }
 
 fn read<'a>(lookup: &mut Lookup<'a>, directory: &str) -> Option<&'a Manifest> {

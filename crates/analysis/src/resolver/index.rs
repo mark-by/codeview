@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use codeview_model::{DocumentRevision, FileId, RootId};
 use codeview_source::{SourceChange, SourceFile, SourceSnapshot};
 
+use crate::languages::rust::Surface;
 use crate::{AnalysisDelta, Language, SymbolKind};
 
 use super::{Key, ResolutionChanges, config::Config, csharp, go, path};
@@ -43,6 +44,7 @@ struct Entry {
     config: Option<Config>,
     declarations: BTreeSet<String>,
     rust_items: BTreeSet<String>,
+    rust_surface: Surface,
 }
 
 #[derive(Debug, Default)]
@@ -127,6 +129,7 @@ impl ProjectIndex {
                     config,
                     declarations: BTreeSet::new(),
                     rust_items: BTreeSet::new(),
+                    rust_surface: Surface::default(),
                 },
             );
         }
@@ -148,8 +151,9 @@ impl ProjectIndex {
         }
         if delta.language() == Language::Rust {
             let names = rust_declarations(delta);
-            if names != entry.rust_items {
+            if names != entry.rust_items || entry.rust_surface != delta.rust_surface {
                 entry.rust_items = names;
+                entry.rust_surface = delta.rust_surface.clone();
                 changes
                     .0
                     .entry(file.root())
@@ -180,6 +184,10 @@ impl ProjectIndex {
 }
 
 impl RootIndex {
+    pub(super) fn rust_surface(&self, path: &str) -> Option<&Surface> {
+        Some(&self.files.get(path)?.rust_surface)
+    }
+
     pub(super) fn revision(&self, path: &str) -> Option<DocumentRevision> {
         self.files.get(path).map(|entry| entry.revision)
     }

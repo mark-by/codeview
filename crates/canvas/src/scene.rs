@@ -44,22 +44,30 @@ impl Error for CanvasSceneError {}
 #[derive(Debug)]
 pub struct CanvasContent {
     graph: Arc<StaticGraph>,
+    inventory: Arc<BTreeMap<FileId, u64>>,
     sources: BTreeMap<FileId, Arc<SourceExcerpt>>,
     dirty_folders: BTreeSet<FolderId>,
 }
 
 impl CanvasContent {
-    /// Объединяет граф, превью исходников и статус папок.
-    pub const fn new(
+    /// Объединяет граф, содержимое исходников и статус папок.
+    pub fn new(
         graph: Arc<StaticGraph>,
         sources: BTreeMap<FileId, Arc<SourceExcerpt>>,
         dirty_folders: BTreeSet<FolderId>,
     ) -> Self {
         Self {
             graph,
+            inventory: Arc::default(),
             sources,
             dirty_folders,
         }
+    }
+
+    /// Метаданные дополняют только tree map, не список карточек.
+    pub fn with_inventory(mut self, paths: Arc<BTreeMap<FileId, u64>>) -> Self {
+        self.inventory = paths;
+        self
     }
 }
 
@@ -67,6 +75,7 @@ impl CanvasContent {
 #[derive(Debug)]
 pub struct CanvasScene {
     graph: Arc<StaticGraph>,
+    inventory: Arc<BTreeMap<FileId, u64>>,
     projection: Projection,
     projection_options: ProjectionOptions,
     layout_key: Option<(CanvasMode, ExpansionState, LayoutFilters)>,
@@ -102,15 +111,17 @@ impl CanvasScene {
     ) -> Result<Self, CanvasSceneError> {
         let CanvasContent {
             graph,
+            inventory,
             sources,
             dirty_folders,
         } = content;
         let state = CanvasState::default();
-        let projection_options = projection_options(&graph, &state);
+        let projection_options = projection_options(graph.files().keys(), &state);
         let projection = graph.project(&projection_options);
         let code_measurements = measure_code(&graph, &sources);
         let mut scene = Self {
             graph,
+            inventory,
             projection,
             projection_options,
             layout_key: None,
@@ -188,9 +199,23 @@ impl CanvasScene {
         if !changed {
             return Ok(false);
         }
-        let options = projection_options(&self.graph, state);
-        if options != self.projection_options {
-            self.projection = self.graph.project(&options);
+        let options = match self.mode {
+            CanvasMode::Graph => projection_options(self.graph.files().keys(), state),
+            CanvasMode::TreeMap => projection_options(
+                self.graph.files().keys().chain(self.inventory.keys()),
+                state,
+            ),
+        };
+        if options != self.projection_options
+            || self
+                .layout_key
+                .as_ref()
+                .is_none_or(|(mode, _, _)| *mode != self.mode)
+        {
+            self.projection = match self.mode {
+                CanvasMode::Graph => self.graph.project(&options),
+                CanvasMode::TreeMap => self.graph.project_with_inventory(&options, &self.inventory),
+            };
             self.projection_options = options;
         }
         match self.mode {
@@ -216,16 +241,17 @@ impl CanvasScene {
             CanvasMode::TreeMap => self.tree.snapshot().rect(id),
         }
     }
+
+    pub(crate) fn label_target(&self, outer: &FolderId, from_end: usize) -> NodeId {
+        NodeId::Folder(self.folder_frames.label_target(outer, from_end))
+    }
 }
 
-use crate::card_source::{BODY_INSETS, ROW, column_advance, estimated_gutter};
+use crate::card_source::{BODY_INSETS, EDIT_WIDTH, edit_size};
 
 // Метрики CodeView при масштабе 1: rem = 16, заголовок 1.5 rem.
 const HEADER: u32 = 24;
 const CARD_BORDERS: u32 = 2;
-pub(super) const FOLDER_HEADER: u32 = HEADER + CARD_BORDERS;
-const MONO_COLUMN: u32 = 9;
-const MAX_COLUMNS: u32 = 100;
 const MIN_WIDTH: u32 = 160;
 
 fn measure_code(
@@ -233,26 +259,15 @@ fn measure_code(
     sources: &BTreeMap<FileId, Arc<SourceExcerpt>>,
 ) -> CodeMeasurements {
     let header_height = HEADER + CARD_BORDERS;
-    let mut measurements = CodeMeasurements::new(Extent::new(MIN_WIDTH, header_height), 32)
-        .with_folder_header(FOLDER_HEADER);
+    let fallback = Extent::new(MIN_WIDTH, header_height);
+    let mut measurements = CodeMeasurements::reference(fallback, EDIT_WIDTH);
     for file in graph.files().keys() {
-        let gutter = sources
-            .get(file)
-            .map_or(0, |source| estimated_gutter(source.lines().len()));
-        let width_limit = BODY_INSETS + gutter + MAX_COLUMNS * MONO_COLUMN + CARD_BORDERS;
         let name_width = label_width(file.path().as_str(), BODY_INSETS);
-        let (width, height) = sources.get(file).map_or((0, header_height), |source| {
-            let rows = u32::try_from(source.lines().len()).unwrap_or(u32::MAX);
-            let columns = source.lines().iter().map(line_columns).max().unwrap_or(0);
-            (
-                BODY_INSETS + gutter + columns * MONO_COLUMN + CARD_BORDERS,
-                (header_height + BODY_INSETS).saturating_add(rows.saturating_mul(ROW)),
-            )
-        });
-        measurements.set_size(
-            NodeId::File(file.clone()),
-            Extent::new(width.max(name_width).clamp(MIN_WIDTH, width_limit), height),
+        let size = sources.get(file).map_or_else(
+            || Extent::new(name_width.max(MIN_WIDTH), header_height),
+            |source| edit_size(source.lines().len()),
         );
+        measurements.set_size(NodeId::File(file.clone()), size);
     }
     for folder in graph
         .files()
@@ -267,17 +282,6 @@ fn measure_code(
         );
     }
     measurements
-}
-
-fn line_columns(line: &crate::SourceLine) -> u32 {
-    let mut column = 0;
-    for ch in line.spans().iter().flat_map(|span| span.text().chars()) {
-        column += column_advance(ch, column);
-        if column >= MAX_COLUMNS as usize {
-            return MAX_COLUMNS;
-        }
-    }
-    column as u32
 }
 
 fn label_width(path: &str, insets: u32) -> u32 {
@@ -295,9 +299,12 @@ impl From<LayoutError> for CanvasSceneError {
     }
 }
 
-fn projection_options(graph: &StaticGraph, state: &CanvasState) -> ProjectionOptions {
+fn projection_options<'a>(
+    files: impl Iterator<Item = &'a FileId>,
+    state: &CanvasState,
+) -> ProjectionOptions {
     let mut options = ProjectionOptions::default();
-    for file in graph.files().keys() {
+    for file in files {
         if state.filters().layout().code_files_only() && !is_code(file) {
             options.set_file_in_layout(file.clone(), false);
         }

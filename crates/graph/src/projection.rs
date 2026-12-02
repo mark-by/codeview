@@ -84,23 +84,38 @@ impl ProjectedEdge {
 impl StaticGraph {
     /// Строит проекцию; внутренние связи свёрнутой папки не рисуются.
     pub fn project(&self, options: &ProjectionOptions) -> Projection {
+        self.project_with_inventory(options, &BTreeMap::new())
+    }
+
+    /// Расширяет только проекцию дерева дисковыми путями без исходников или связей.
+    pub fn project_with_inventory(
+        &self,
+        options: &ProjectionOptions,
+        inventory: &BTreeMap<FileId, u64>,
+    ) -> Projection {
         let mut projection = Projection {
             revision: self.revision(),
             nodes: BTreeMap::new(),
             endpoints: BTreeMap::new(),
             edges: Vec::new(),
         };
-        for (file, content) in self
+        let files = self
             .files()
             .iter()
-            .filter(|(file, _)| options.includes_file(file))
-        {
+            .map(|(id, content)| (id, content.size()))
+            .chain(
+                inventory
+                    .iter()
+                    .filter(|(id, _)| !self.files().contains_key(*id))
+                    .map(|(id, size)| (id, ByteSize::new(*size))),
+            );
+        for (file, bytes) in files.filter(|(file, _)| options.includes_file(file)) {
             let mut endpoint = None;
             for folder in ancestors(file.root(), file.path()) {
                 let collapsed = options.is_collapsed(&folder);
                 let folder = NodeId::Folder(folder);
                 let size = projection.nodes.entry(folder.clone()).or_default();
-                *size = size.saturating_add(content.size());
+                *size = size.saturating_add(bytes);
                 if collapsed {
                     endpoint = Some(folder);
                     break;
@@ -108,7 +123,7 @@ impl StaticGraph {
             }
             let endpoint = endpoint.unwrap_or_else(|| {
                 let node = NodeId::File(file.clone());
-                projection.nodes.insert(node.clone(), content.size());
+                projection.nodes.insert(node.clone(), bytes);
                 node
             });
             projection.endpoints.insert(file.clone(), endpoint);
@@ -136,7 +151,7 @@ impl StaticGraph {
                 if let DependencyTarget::Resolved(target) = record.target() {
                     if let Some(target) = projection
                         .endpoint(target)
-                        .filter(|target| *target != source || matches!(source, NodeId::File(_)))
+                        .filter(|target| *target != source)
                     {
                         groups
                             .entry((source, target))

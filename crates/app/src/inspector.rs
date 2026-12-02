@@ -71,9 +71,14 @@ impl CodeView {
                                     return;
                                 };
                                 view.canvas.update(cx, |canvas, cx| {
+                                    let tree = (canvas.mode()
+                                        == codeview_canvas::CanvasMode::TreeMap)
+                                        .then_some(snapshot.inventory());
                                     super::view_state::apply_snapshot_expansion(
                                         canvas.state_mut().expansion_mut(),
-                                        snapshot.graph().files().keys(),
+                                        snapshot.graph().files().keys().chain(
+                                            tree.into_iter().flat_map(|inventory| inventory.keys()),
+                                        ),
                                         super::view_state::SnapshotExpansion::Fresh,
                                     );
                                     canvas.fit_all(cx);

@@ -9,6 +9,11 @@ pub struct ExpansionState {
 }
 
 impl ExpansionState {
+    /// Раскрытые папки, включая папки без участников графа кода.
+    pub fn folders(&self) -> impl Iterator<Item = &FolderId> {
+        self.expanded.iter()
+    }
+
     /// Раскрывает папку и возвращает, изменилось ли состояние.
     pub fn expand(&mut self, folder: FolderId) -> bool {
         self.expanded.insert(folder)

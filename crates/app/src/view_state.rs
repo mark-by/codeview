@@ -109,7 +109,7 @@ impl CodeView {
             }
         };
         settings.set_camera(camera);
-        save_expansion(&mut settings, canvas, self.snapshot.as_deref());
+        save_expansion(&mut settings, canvas);
         save_filters(settings.filters_mut(), canvas);
         save_panels(
             settings.panels_mut(),
@@ -151,17 +151,21 @@ pub(super) fn apply_snapshot_expansion<'a>(
     files: impl Iterator<Item = &'a FileId>,
     policy: SnapshotExpansion<'_>,
 ) {
-    let saved = match policy {
+    match policy {
         SnapshotExpansion::Retain => return,
-        SnapshotExpansion::Fresh => None,
-        SnapshotExpansion::Restore(settings) => Some(settings.expansion()),
-    };
+        SnapshotExpansion::Fresh => {}
+        SnapshotExpansion::Restore(settings) => {
+            expansion.clear();
+            for path in settings.expansion().paths() {
+                expansion.expand(FolderId::new(settings.root().id(), path.clone()));
+            }
+            return;
+        }
+    }
     expansion.clear();
     for file in files {
         for path in parent_paths(file.path()) {
-            if saved.is_none_or(|saved| saved.is_expanded(&path)) {
-                expansion.expand(FolderId::new(file.root(), path));
-            }
+            expansion.expand(FolderId::new(file.root(), path));
         }
     }
 }
@@ -186,23 +190,11 @@ fn parent_paths(path: &RelativePath) -> Vec<RelativePath> {
         .collect()
 }
 
-fn save_expansion(
-    settings: &mut WorkspaceSettings,
-    canvas: &CanvasView,
-    snapshot: Option<&codeview_workspace::RevisionSnapshot>,
-) {
-    let Some(snapshot) = snapshot else {
-        return;
-    };
-    for file in snapshot.graph().files().keys() {
-        for path in parent_paths(file.path()) {
-            let folder = FolderId::new(file.root(), path);
-            if canvas.state().expansion().is_expanded(&folder) {
-                settings.expansion_mut().expand(folder.path().clone());
-            } else {
-                settings.expansion_mut().collapse(folder.path());
-            }
-        }
+fn save_expansion(settings: &mut WorkspaceSettings, canvas: &CanvasView) {
+    let saved = settings.expansion_mut();
+    *saved = Default::default();
+    for folder in canvas.state().expansion().folders() {
+        saved.expand(folder.path().clone());
     }
 }
 

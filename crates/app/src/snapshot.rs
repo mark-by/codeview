@@ -61,7 +61,9 @@ impl CodeView {
                 None => true,
                 Some((source, graph)) => {
                     source != revision
-                        || (snapshot.status().is_terminal() && graph != snapshot.graph().revision())
+                        || ((snapshot.status().is_terminal()
+                            || matches!(snapshot.status(), WorkspaceStatus::Loading(progress) if progress.stage() == codeview_workspace::OperationStage::Inventory))
+                            && graph != snapshot.graph().revision())
                 }
             };
         if self.search_index.is_none() && matches!(snapshot.status(), WorkspaceStatus::Loading(_)) {
@@ -131,7 +133,8 @@ impl CodeView {
                 prepared.graph.files().keys(),
                 expansion,
             );
-            let content = CanvasContent::new(prepared.graph, sources, prepared.dirty_folders);
+            let content = CanvasContent::new(prepared.graph, sources, prepared.dirty_folders)
+                .with_inventory(prepared.inventory);
             canvas.set_content(content, cx);
             if restore {
                 if let Some(settings) = &settings {

@@ -1,9 +1,11 @@
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 mod palette;
 mod syntax;
+mod visual_rows;
 
 pub(crate) use crate::palette::code_paper;
+pub(crate) use visual_rows::TEXT_CELLS;
 
 /// Нативный класс лексера; номера совпадают с индексами палитры Code Canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,11 +133,13 @@ pub enum LineChange {
     Modified,
 }
 
-/// Лениво переданный вызывающей стороной фрагмент исходника для code card.
+/// Подготовленные строки карточки исходника. Для открытого файла это весь текст.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceExcerpt {
     lines: Box<[SourceLine]>,
-    changes: Box<[Option<LineChange>]>,
+    visual_rows: Box<[visual_rows::Row]>,
+    line_offsets: Box<[usize]>,
+    changes: Box<[(Range<usize>, LineChange)]>,
 }
 
 impl SourceExcerpt {
@@ -150,13 +154,24 @@ impl SourceExcerpt {
     }
 
     fn highlighted(source: &str, path: Option<&str>) -> Self {
-        Self::from_lines(syntax::highlight(source, path))
+        let mut excerpt = Self::from_lines(syntax::highlight(source, path));
+        excerpt.line_offsets = std::iter::once(0)
+            .chain(source.match_indices('\n').map(|(index, _)| index + 1))
+            .take(excerpt.lines.len())
+            .collect();
+        excerpt
     }
 
     /// Принимает уже классифицированные строки из анализатора.
     pub fn from_lines(lines: Vec<SourceLine>) -> Self {
+        let mut visual_rows = Vec::with_capacity(lines.len());
+        for (line, source) in lines.iter().enumerate() {
+            visual_rows::append(&mut visual_rows, line, source);
+        }
         Self {
             lines: lines.into(),
+            visual_rows: visual_rows.into(),
+            line_offsets: Box::default(),
             changes: Box::default(),
         }
     }
@@ -166,35 +181,104 @@ impl SourceExcerpt {
         &self.lines
     }
 
-    /// Заменяет метки строк. Индексы вне фрагмента игнорируются.
+    pub(crate) fn pages(&self, logical: usize) -> Range<usize> {
+        let start = self.visual_rows.partition_point(|row| row.line < logical);
+        let end = self.visual_rows.partition_point(|row| row.line <= logical);
+        start..end
+    }
+
+    pub(crate) fn visual_row(&self, index: usize) -> Option<(usize, usize, &SourceLine)> {
+        let entry = self.visual_rows.get(index)?;
+        let (offset, line) = entry.continuation.as_ref().map_or_else(
+            || self.lines.get(entry.line).map(|line| (0, line)),
+            |(offset, line)| Some((*offset, line)),
+        )?;
+        Some((entry.line, offset, line))
+    }
+
+    pub(crate) fn line_offset(&self, index: usize) -> Option<usize> {
+        self.line_offsets.get(index).copied()
+    }
+
+    /// Заменяет метки строк. Диапазоны должны идти по порядку, без пересечений.
     #[must_use]
-    pub fn with_line_changes(
-        mut self,
-        changes: impl IntoIterator<Item = (usize, LineChange)>,
-    ) -> Self {
-        self.changes = Box::default();
-        for (index, change) in changes {
-            if index < self.lines.len() {
-                if self.changes.is_empty() {
-                    self.changes = vec![None; self.lines.len()].into_boxed_slice();
-                }
-                if let Some(row) = self.changes.get_mut(index) {
-                    *row = Some(change);
-                }
+    pub fn with_line_change_runs(mut self, changes: Vec<(Range<usize>, LineChange)>) -> Self {
+        let mut runs: Vec<(Range<usize>, LineChange)> = Vec::new();
+        for (range, change) in changes {
+            let end = range.end.min(self.lines.len());
+            let start = runs
+                .last()
+                .map_or(range.start, |(previous, _)| range.start.max(previous.end));
+            if start >= end {
+                continue;
+            }
+            if let Some((previous, kind)) = runs.last_mut()
+                && previous.end == start
+                && *kind == change
+            {
+                previous.end = end;
+            } else {
+                runs.push((start..end, change));
             }
         }
+        self.changes = runs.into_boxed_slice();
         self
     }
 
     /// Возвращает изменение строки по индексу от нуля, если она отмечена.
     pub fn line_change(&self, index: usize) -> Option<LineChange> {
-        self.changes.get(index).copied().flatten()
+        self.line_change_runs(index..index.saturating_add(1))
+            .next()
+            .map(|(_, change)| change)
+    }
+
+    pub(crate) fn line_change_runs(
+        &self,
+        rows: Range<usize>,
+    ) -> impl Iterator<Item = (Range<usize>, LineChange)> + '_ {
+        let start = self
+            .changes
+            .partition_point(|(range, _)| range.end <= rows.start);
+        self.changes
+            .iter()
+            .skip(start)
+            .map_while(move |(range, change)| {
+                let start = range.start.max(rows.start);
+                let end = range.end.min(rows.end);
+                (start < end).then_some((start..end, *change))
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SourceSpan, SyntaxClass, SyntaxRole};
+    use super::{LineChange, SourceExcerpt, SourceSpan, SyntaxClass, SyntaxRole};
+
+    #[test]
+    fn wrapped_rows_keep_utf8_offsets_tab_stops_and_change_ranges() {
+        let line = format!("{}\t猫 value {}", " ".repeat(97), "z".repeat(98));
+        let text = format!("head\r\n{line}\r\nend");
+        let source =
+            SourceExcerpt::new(&text).with_line_change_runs(vec![(1..2, LineChange::Modified)]);
+        let rows: Vec<_> = (0..source.lines().len())
+            .flat_map(|line| source.pages(line))
+            .map(|index| {
+                let (logical, offset, row) = source.visual_row(index).expect("prepared row");
+                let text: String = row.spans().iter().map(SourceSpan::text).collect();
+                (logical, offset, text)
+            })
+            .collect();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[1], (1, 0, format!("{}\t", " ".repeat(97))));
+        assert_eq!(rows[2], (1, 98, format!("猫 value {}", "z".repeat(92))));
+        assert_eq!(rows[3], (1, 200, "z".repeat(6)));
+        assert_eq!(rows[4], (2, 0, "end".to_owned()));
+        assert_eq!(source.line_offset(2), Some(6 + line.len() + 2));
+        assert_eq!(
+            source.line_change_runs(0..3).collect::<Vec<_>>(),
+            [(1..2, LineChange::Modified)]
+        );
+    }
 
     #[test]
     fn supplied_roles_and_native_classes_keep_compatible_semantic_roles() {

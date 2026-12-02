@@ -80,6 +80,12 @@ pub struct WorkspaceSettings {
     expansion: ExpansionState,
     panels: PanelStates,
     filters: WorkspaceFilters,
+    #[serde(default = "skip_by_default")]
+    skip_gitignore: bool,
+}
+
+const fn skip_by_default() -> bool {
+    true
 }
 
 impl WorkspaceSettings {
@@ -92,12 +98,23 @@ impl WorkspaceSettings {
             expansion: ExpansionState::default(),
             panels: PanelStates::default(),
             filters: WorkspaceFilters::default(),
+            skip_gitignore: skip_by_default(),
         }
     }
 
     /// Возвращает сохраняемый корень.
     pub const fn root(&self) -> &WorkspaceRoot {
         &self.root
+    }
+
+    /// Исключать ли из кода пути по проектным .gitignore.
+    pub const fn skip_gitignore(&self) -> bool {
+        self.skip_gitignore
+    }
+
+    /// Меняет только политику членства исходников.
+    pub const fn set_skip_gitignore(&mut self, enabled: bool) {
+        self.skip_gitignore = enabled;
     }
 
     /// Возвращает режим canvas.

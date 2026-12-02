@@ -11,6 +11,7 @@ use crate::{CodeLayout, CodeMeasurements, Extent, TreeMap};
 
 mod contracts;
 mod fan;
+mod reference;
 mod spacing;
 mod tree_map;
 

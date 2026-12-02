@@ -20,6 +20,8 @@ pub enum OperationStage {
     Resolving,
     /// Запись derived cache.
     Persisting,
+    /// Перечисление путей карты без чтения содержимого.
+    Inventory,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -223,6 +225,7 @@ impl SnapshotPublisher {
 #[derive(Debug)]
 pub(crate) enum PipelineKind {
     Scan,
+    SetSkipGitignore(bool),
     Reconcile(Vec<RelativePath>),
     Watch,
 }

@@ -7,18 +7,77 @@ use crate::{
     syntax::{node_range, node_text},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Item {
+    Module,
+    Associated,
+    Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Surface {
+    pub(crate) items: BTreeMap<String, (Item, bool)>,
+    pub(crate) imports: Vec<(String, String)>,
+    pub(crate) exports: Vec<(String, String)>,
+}
+
+pub(crate) fn collect_items(node: Node<'_>, source: &str, surface: &mut Surface) {
+    if !file_item(node) {
+        return;
+    }
+    let kind = match node.kind() {
+        "mod_item" if node.child_by_field_name("body").is_none() => Item::Module,
+        "struct_item" | "enum_item" | "union_item" | "type_item" | "trait_item" => Item::Associated,
+        "function_item" | "const_item" | "static_item" | "macro_definition" => Item::Value,
+        _ => return,
+    };
+    if let Some(name) = node.child_by_field_name("name")
+        && let Ok(name) = node_text(name, source)
+    {
+        surface.items.insert(
+            name.trim_start_matches("r#").into(),
+            (kind, is_public(node, source)),
+        );
+    }
+}
+
+fn file_item(node: Node<'_>) -> bool {
+    node.parent()
+        .is_some_and(|parent| parent.kind() == "source_file")
+}
+
+fn is_public(node: Node<'_>, source: &str) -> bool {
+    node.named_child(0)
+        .filter(|child| child.kind() == "visibility_modifier")
+        .is_some_and(|visibility| node_text(visibility, source).is_ok_and(|text| text == "pub"))
+}
+
 pub(super) fn dependencies(
     node: Node<'_>,
     source: &str,
 ) -> Result<Option<Vec<RawDependency>>, ExtractionError> {
     match node.kind() {
-        "use_declaration" => {
-            let mut tree = UseTree {
-                source,
-                imports: Vec::new(),
-            };
-            tree.visit(required(node, "argument")?, "")?;
-            Ok(Some(tree.imports))
+        "use_declaration" => Ok(Some(use_tree::dependencies(
+            node,
+            source,
+            file_item(node) && is_public(node, source),
+        )?)),
+        "macro_invocation" => include::dependency(node, source),
+        "type_identifier" if is_unqualified_type(node) => Ok(Some(vec![RawDependency::new(
+            node_text(node, source)?.trim_start_matches("r#").to_owned(),
+            DependencyKind::Reference,
+            node_range(node)?,
+        )])),
+        "scoped_identifier" | "scoped_type_identifier" if is_reference(node) => {
+            let mut parts = Vec::new();
+            if !path_segments(node, source, &mut parts)? {
+                return Ok(None);
+            }
+            Ok(Some(vec![RawDependency::new(
+                parts.join("::"),
+                DependencyKind::Reference,
+                node_range(node)?,
+            )]))
         }
         "mod_item" if node.child_by_field_name("body").is_none() => {
             let name = required(node, "name")?;
@@ -32,6 +91,89 @@ pub(super) fn dependencies(
     }
 }
 
+fn is_unqualified_type(node: Node<'_>) -> bool {
+    if node.parent().is_some_and(|parent| {
+        parent.kind() == "scoped_type_identifier"
+            || (parent.child_by_field_name("name") == Some(node)
+                && matches!(
+                    parent.kind(),
+                    "struct_item"
+                        | "enum_item"
+                        | "union_item"
+                        | "trait_item"
+                        | "type_item"
+                        | "type_parameter"
+                ))
+    }) {
+        return false;
+    }
+    !in_excluded_syntax(node)
+}
+
+fn in_excluded_syntax(mut node: Node<'_>) -> bool {
+    while let Some(parent) = node.parent() {
+        if matches!(
+            parent.kind(),
+            "use_declaration" | "attribute_item" | "inner_attribute_item"
+        ) {
+            return true;
+        }
+        node = parent;
+    }
+    false
+}
+
+fn is_reference(mut node: Node<'_>) -> bool {
+    if node.parent().is_some_and(|parent| {
+        parent.child_by_field_name("path") == Some(node)
+            || (parent.kind() == "generic_type"
+                && parent
+                    .parent()
+                    .is_some_and(|outer| outer.child_by_field_name("path") == Some(parent)))
+    }) {
+        return false;
+    }
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "use_declaration" | "attribute_item" | "inner_attribute_item" => return false,
+            "scoped_identifier"
+            | "scoped_type_identifier"
+            | "generic_type"
+            | "use_list"
+            | "use_as_clause"
+            | "use_wildcard"
+            | "scoped_use_list" => node = parent,
+            _ => break,
+        }
+    }
+    true
+}
+
+fn path_segments<'a>(
+    node: Node<'_>,
+    source: &'a str,
+    parts: &mut Vec<&'a str>,
+) -> Result<bool, ExtractionError> {
+    match node.kind() {
+        "scoped_identifier" | "scoped_type_identifier" => {
+            if let Some(prefix) = node.child_by_field_name("path") {
+                if !path_segments(prefix, source, parts)? {
+                    return Ok(false);
+                }
+            } else {
+                parts.push("");
+            }
+            path_segments(required(node, "name")?, source, parts)
+        }
+        "generic_type" => path_segments(required(node, "type")?, source, parts),
+        "identifier" | "type_identifier" | "crate" | "self" | "super" => {
+            parts.push(node_text(node, source)?.trim_start_matches("r#"));
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 fn required<'a>(node: Node<'a>, field: &str) -> Result<Node<'a>, ExtractionError> {
     if let Some(child) = node.child_by_field_name(field) {
         return Ok(child);
@@ -41,63 +183,7 @@ fn required<'a>(node: Node<'a>, field: &str) -> Result<Node<'a>, ExtractionError
     })
 }
 
-struct UseTree<'a> {
-    source: &'a str,
-    imports: Vec<RawDependency>,
-}
+mod include;
+mod use_tree;
 
-impl UseTree<'_> {
-    fn visit(&mut self, node: Node<'_>, prefix: &str) -> Result<(), ExtractionError> {
-        match node.kind() {
-            "use_list" => self.visit_list(node, prefix),
-            "scoped_use_list" => self.visit_scope(node, prefix),
-            "use_as_clause" => self.visit(required(node, "path")?, prefix),
-            _ => self.visit_leaf(node, prefix),
-        }
-    }
-
-    fn visit_list(&mut self, node: Node<'_>, prefix: &str) -> Result<(), ExtractionError> {
-        let mut cursor = node.walk();
-        for child in node
-            .named_children(&mut cursor)
-            .filter(|child| !child.is_extra())
-        {
-            self.visit(child, prefix)?;
-        }
-        Ok(())
-    }
-
-    fn visit_scope(&mut self, node: Node<'_>, prefix: &str) -> Result<(), ExtractionError> {
-        let scope = node
-            .child_by_field_name("path")
-            .map(|path| node_text(path, self.source))
-            .transpose()?
-            .unwrap_or("");
-        self.visit(required(node, "list")?, &combine(prefix, scope))
-    }
-
-    fn visit_leaf(&mut self, node: Node<'_>, prefix: &str) -> Result<(), ExtractionError> {
-        let spelling = node_text(node, self.source)?;
-        let leaf = if spelling == "self" && !prefix.is_empty() {
-            ""
-        } else {
-            spelling
-        };
-        self.imports.push(RawDependency::new(
-            combine(prefix, leaf),
-            DependencyKind::Import,
-            node_range(node)?,
-        ));
-        Ok(())
-    }
-}
-
-fn combine(prefix: &str, leaf: &str) -> String {
-    if prefix.is_empty() {
-        leaf.to_owned()
-    } else if leaf.is_empty() {
-        prefix.to_owned()
-    } else {
-        format!("{prefix}::{leaf}")
-    }
-}
+use std::collections::BTreeMap;

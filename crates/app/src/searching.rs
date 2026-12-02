@@ -1,11 +1,10 @@
 use std::collections::BTreeSet;
 
-use codeview_canvas::CanvasDelta;
 use codeview_graph::NodeId;
 use codeview_model::FileId;
 use codeview_search::{CodeMatch, PathId, SearchOutcome};
 use gpui_kit::component::{
-    ActiveTheme, Sizable as _,
+    ActiveTheme, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     scroll::{Scrollable, ScrollableElement as _},
     v_flex,
@@ -33,7 +32,8 @@ impl CodeView {
         let path_query = self.search.read(cx).value().to_string();
         let code_query = self.code_query.read(cx).value().to_string();
         let file_query = self.file_query.read(cx).value().to_string();
-        let (paths, _) = results(index.find_paths(&path_query));
+        let (mut paths, _) = results(index.find_paths(&path_query));
+        paths.sort_by_key(|path| index.tree_only(path));
         let displayed = self.displayed_files(cx);
         let (code, _) = results(index.find_in_code(&code_query, &displayed));
         self.path_results = paths;
@@ -75,11 +75,18 @@ impl CodeView {
             .state()
             .selection()
             .selected_files()
-            .next()
+            .find(|id| self.documents.contains_key(*id))
             .cloned()
     }
 
     pub(super) fn navigate_path(&mut self, path: &PathId, cx: &mut Context<'_, Self>) {
+        if self
+            .search_index
+            .as_ref()
+            .is_some_and(|index| index.tree_only(path))
+        {
+            self.set_mode(codeview_canvas::CanvasMode::TreeMap, cx);
+        }
         let node = match path {
             PathId::File(file) => NodeId::File(file.clone()),
             PathId::Folder(folder) => NodeId::Folder(codeview_graph::FolderId::new(
@@ -101,31 +108,7 @@ impl CodeView {
     pub(super) fn navigate_node(&mut self, node: NodeId, cx: &mut Context<'_, Self>) {
         self.canvas.update(cx, |canvas, cx| {
             expand_ancestors(canvas, &node);
-            canvas
-                .state_mut()
-                .selection_mut()
-                .replace_node(node.clone());
-            let dependencies = canvas.state().filters().display().dependencies_visible();
-            canvas.set_dependencies_visible(dependencies, cx);
-            canvas.state_mut().camera_mut().fit();
-            canvas.set_dependencies_visible(dependencies, cx);
-            let bounds = canvas.snapshot().and_then(|snapshot| {
-                snapshot
-                    .nodes()
-                    .iter()
-                    .find(|candidate| candidate.id() == &node)
-                    .map(|node| node.bounds())
-            });
-            if let Some(bounds) =
-                bounds.filter(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0)
-            {
-                let origin = bounds.origin();
-                canvas
-                    .state_mut()
-                    .camera_mut()
-                    .pan_by(CanvasDelta::new(-origin.x(), -origin.y()));
-                canvas.set_dependencies_visible(dependencies, cx);
-            }
+            canvas.reveal(&node, cx);
         });
         self.refresh_search(cx);
         self.view_state_changed(cx);
@@ -137,18 +120,35 @@ impl CodeView {
         if self.path_results.is_empty() && !self.search.read(cx).value().is_empty() {
             return list.child(empty_message("No matching files or folders", cx));
         }
-        for path in &self.path_results {
-            let path = path.clone();
-            list = list.child(
-                Button::new(SharedString::from(format!(
-                    "search-path:{}",
-                    path.path().as_str()
-                )))
-                .ghost()
-                .xsmall()
-                .label(path.path().as_str().to_owned())
-                .on_click(cx.listener(move |view, _, _, cx| view.navigate_path(&path, cx))),
-            );
+        let Some(index) = &self.search_index else {
+            return list;
+        };
+        for group in self
+            .path_results
+            .chunk_by(|a, b| index.tree_only(a) == index.tree_only(b))
+        {
+            let [first, ..] = group else {
+                continue;
+            };
+            let label = if index.tree_only(first) {
+                "On the tree map"
+            } else {
+                "Shown as code"
+            };
+            list = list.child(div().text_xs().font_semibold().child(label));
+            for path in group {
+                let path = path.clone();
+                list = list.child(
+                    Button::new(SharedString::from(format!(
+                        "search-path:{}",
+                        path.path().as_str()
+                    )))
+                    .ghost()
+                    .xsmall()
+                    .label(path.path().as_str().to_owned())
+                    .on_click(cx.listener(move |view, _, _, cx| view.navigate_path(&path, cx))),
+                );
+            }
         }
         list
     }

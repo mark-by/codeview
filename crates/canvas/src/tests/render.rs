@@ -7,7 +7,7 @@ use codeview_model::{
 };
 
 use crate::{
-    Camera, CanvasDelta, CanvasMode, CanvasPoint, CanvasScene, CanvasState, NodeDetail,
+    Camera, CanvasDelta, CanvasMode, CanvasPoint, CanvasRect, CanvasScene, CanvasState, NodeDetail,
     SourceExcerpt, Viewport,
 };
 
@@ -62,7 +62,9 @@ fn fixture(mode: CanvasMode, expanded: bool) -> Fixture {
         .expect("тестовый graph должен приниматься");
     let sources = [(
         a.clone(),
-        Arc::new(SourceExcerpt::new("pub fn run() {\n    let count = 42;\n}")),
+        Arc::new(SourceExcerpt::new(
+            "pub fn run() {\n    let count = 42;\n    use_count(count);\n}",
+        )),
     )]
     .into();
     let viewport = Viewport::new(1024.0, 768.0);
@@ -108,10 +110,7 @@ fn graph_culling_hit_testing_and_code_lod_use_distinct_coordinate_spaces() {
         .state
         .camera_mut()
         .pan_by(CanvasDelta::new(50.0, 30.0));
-    fixture
-        .scene
-        .refresh(&fixture.state, Viewport::new(1024.0, 768.0))
-        .expect("camera refresh");
+    fixture.refresh_full_graph_at_current_camera();
     let snapshot = fixture.scene.snapshot();
 
     assert_eq!(snapshot.nodes().len(), 5);
@@ -125,14 +124,20 @@ fn graph_culling_hit_testing_and_code_lod_use_distinct_coordinate_spaces() {
     assert_eq!(snapshot.hit_test(a.bounds().center()), Some(a.id()));
     assert!(snapshot.nodes_in(a.bounds()).contains(a.id()));
 
+    let c = fixture
+        .scene
+        .node(&NodeId::File(fixture.c.clone()))
+        .unwrap();
+    let center = CanvasRect::from_world(c).center();
+    let viewport = Viewport::new(200.0, 150.0);
     *fixture.state.camera_mut() = Camera::default();
-    fixture
-        .state
-        .camera_mut()
-        .pan_by(CanvasDelta::new(-400.0, -50.0));
+    assert!(fixture.state.camera_mut().pan_by(CanvasDelta::new(
+        viewport.width() * 0.5 - center.x(),
+        viewport.height() * 0.5 - center.y(),
+    )));
     fixture
         .scene
-        .refresh(&fixture.state, Viewport::new(200.0, 150.0))
+        .refresh(&fixture.state, viewport)
         .expect("culling refresh");
     let visible = fixture.scene.snapshot();
     assert_eq!(visible.nodes().len(), 2);
@@ -153,7 +158,7 @@ fn graph_culling_hit_testing_and_code_lod_use_distinct_coordinate_spaces() {
 #[test]
 fn graph_curve_spacing_stays_in_world_space_when_camera_moves() {
     let mut fixture = fixture(CanvasMode::Graph, true);
-    let viewport = Viewport::new(1024.0, 768.0);
+    fixture.refresh_full_graph_at_current_camera();
     let original = Arc::clone(fixture.scene.snapshot());
     let bend = |edge: &crate::RenderEdge| {
         let [first, last] = edge.geometry.controls();
@@ -172,10 +177,7 @@ fn graph_curve_spacing_stays_in_world_space_when_camera_moves() {
             .pan_by(CanvasDelta::new(1.0, 3.0))
     );
     assert!(fixture.state.camera_mut().zoom_by(1.25));
-    fixture
-        .scene
-        .refresh(&fixture.state, viewport)
-        .expect("camera refresh");
+    fixture.refresh_full_graph_at_current_camera();
 
     let updated = fixture.scene.snapshot();
     assert_eq!(updated.revision(), original.revision());
@@ -294,6 +296,7 @@ fn panned_viewport_keeps_crossing_edge_with_both_nodes_off_screen() {
 #[test]
 fn selection_and_box_projection_mark_only_selected_domain_nodes() {
     let mut fixture = fixture(CanvasMode::Graph, true);
+    fixture.refresh_full_graph_at_current_camera();
     let area = fixture
         .scene
         .snapshot()
@@ -305,10 +308,7 @@ fn selection_and_box_projection_mark_only_selected_domain_nodes() {
     let nodes = fixture.scene.snapshot().nodes_in(area);
     fixture.state.selection_mut().replace_nodes(nodes);
 
-    fixture
-        .scene
-        .refresh(&fixture.state, Viewport::new(1024.0, 768.0))
-        .expect("selection refresh");
+    fixture.refresh_full_graph_at_current_camera();
 
     let snapshot = fixture.scene.snapshot();
     assert!(
@@ -328,6 +328,9 @@ fn selection_and_box_projection_mark_only_selected_domain_nodes() {
 #[test]
 fn hiding_dependencies_preserves_layout_and_visible_nodes() {
     let mut fixture = fixture(CanvasMode::Graph, true);
+    fixture.refresh_full_graph_at_current_camera();
+    let before = Arc::clone(fixture.scene.snapshot());
+    assert!(!before.edges().is_empty());
     let revision = fixture.scene.snapshot().revision();
     let content = fixture.scene.snapshot().content();
     fixture
@@ -336,13 +339,32 @@ fn hiding_dependencies_preserves_layout_and_visible_nodes() {
         .display_mut()
         .set_dependencies_visible(false);
 
-    fixture
-        .scene
-        .refresh(&fixture.state, Viewport::new(1024.0, 768.0))
-        .expect("display-only refresh");
+    fixture.refresh_full_graph_at_current_camera();
 
     assert!(fixture.scene.snapshot().edges().is_empty());
     assert_eq!(fixture.scene.snapshot().nodes().len(), 5);
+    let geometry = |snapshot: &crate::RenderSnapshot| {
+        snapshot
+            .nodes()
+            .iter()
+            .map(|node| (node.id().clone(), node.bounds()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(geometry(fixture.scene.snapshot()), geometry(&before));
     assert_eq!(fixture.scene.snapshot().revision(), revision);
     assert_eq!(fixture.scene.snapshot().content(), content);
+}
+
+impl Fixture {
+    fn refresh_full_graph_at_current_camera(&mut self) {
+        let content = self
+            .scene
+            .snapshot()
+            .content()
+            .to_screen(self.state.camera());
+        let viewport = Viewport::new(content.right() + 1.0, content.bottom() + 1.0);
+        self.scene
+            .refresh(&self.state, viewport)
+            .expect("full graph");
+    }
 }

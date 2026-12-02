@@ -32,7 +32,8 @@ impl FileMetadata {
     }
 }
 
-/// Прочитанный файл, его metadata и content-based ревизия.
+/// Файл графа, его metadata и content-based ревизия.
+/// Содержимое двоичного ресурса может не быть текстом UTF-8.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceFile {
     metadata: FileMetadata,
@@ -115,7 +116,7 @@ impl SourceChange {
     }
 }
 
-/// Согласованный снимок всех известных файлов одного корня.
+/// Согласованный снимок файлов графа кода (не полный инвентарь tree map).
 #[derive(Debug, Clone, Default)]
 pub struct SourceSnapshot {
     files: BTreeMap<RelativePath, SourceFile>,

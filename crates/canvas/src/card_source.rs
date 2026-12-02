@@ -10,9 +10,10 @@ use crate::{
 };
 
 mod geometry;
+mod tail;
 
-use geometry::SourceGeometry;
-pub(crate) use geometry::{BODY_INSETS, ROW, column_advance, estimated_gutter};
+pub(crate) use geometry::{BODY_INSETS, EDIT_WIDTH, column_advance, edit_size};
+use geometry::{SourceGeometry, SourceRows};
 
 pub(crate) type CodeTargets =
     Rc<dyn Fn(&FileId, CodeRow<'_>, &App) -> Vec<(Range<usize>, AnyElement)>>;
@@ -22,6 +23,8 @@ pub(crate) type CodeTargets =
 pub struct CodeRow<'a> {
     index: usize,
     source: &'a SourceLine,
+    line_offset: Option<usize>,
+    fragment_offset: usize,
 }
 
 impl<'a> CodeRow<'a> {
@@ -33,6 +36,16 @@ impl<'a> CodeRow<'a> {
     /// Исходные фрагменты без преобразований для экрана.
     pub const fn source(&self) -> &'a SourceLine {
         self.source
+    }
+
+    /// Смещение исходной строки от начала документа, включая CRLF.
+    pub const fn line_offset(&self) -> Option<usize> {
+        self.line_offset
+    }
+
+    /// Смещение фрагмента от начала исходной строки в байтах UTF-8.
+    pub const fn fragment_offset(&self) -> usize {
+        self.fragment_offset
     }
 }
 
@@ -51,6 +64,25 @@ struct Frame {
 }
 
 impl Frame {
+    fn element(
+        &mut self,
+        (bounds, mut element): (Bounds<Pixels>, AnyElement),
+        (window, cx): (&mut Window, &mut App),
+    ) {
+        let clip = self.clip.intersect(&bounds);
+        if clip.size.width > px(0.) && clip.size.height > px(0.) {
+            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                element.prepaint_as_root(
+                    bounds.origin,
+                    bounds.size.map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+            });
+            self.targets.push(element);
+        }
+    }
+
     fn paint(self, window: &mut Window, cx: &mut App) {
         for (bounds, color) in self.marks {
             window.paint_quad(fill(bounds, color));
@@ -84,6 +116,7 @@ struct CardSource {
     source: Arc<SourceExcerpt>,
     zoom: f32,
     strips: bool,
+    graph: bool,
     font: Font,
     font_size: Pixels,
     targets: Option<(FileId, CodeTargets)>,
@@ -107,12 +140,24 @@ impl CardSource {
             window.content_mask().bounds
         };
         let lines = self.source.lines();
+        let rows = if self.graph {
+            SourceRows::Edit {
+                count: lines.len(),
+                zoom: self.zoom,
+            }
+        } else {
+            SourceRows::Dynamic(lines.len())
+        };
         let geometry = SourceGeometry::new(
             bounds,
             clip,
-            window.rem_size() * self.zoom,
+            if self.graph {
+                px(16.)
+            } else {
+                window.rem_size()
+            } * self.zoom,
             digit,
-            lines.len(),
+            rows,
         );
         let mut frame = Frame {
             row: geometry.row_height(),
@@ -124,51 +169,98 @@ impl CardSource {
         };
         let theme = cx.theme();
         let (added, modified, number_ink) = (theme.success, theme.info, theme.muted_foreground);
-        let rows = geometry.visible_rows(lines.len());
-        let mut next = rows.start;
-        while next < rows.end {
-            let start = next;
-            next += 1;
-            if let Some(change) = self.source.line_change(start) {
-                while next < rows.end && self.source.line_change(next) == Some(change) {
-                    next += 1;
-                }
+        let rows = geometry.visible_rows();
+        if geometry.marker(rows.clone()).size.width > px(0.0) {
+            for (range, change) in self.source.line_change_runs(rows.clone()) {
                 let color = match change {
                     LineChange::Added => added,
                     LineChange::Modified => modified,
                 };
-                frame.marks.push((geometry.marker(start..next), color));
+                frame.marks.push((geometry.marker(range), color));
             }
         }
-        for (index, line) in lines.iter().enumerate().skip(rows.start).take(rows.len()) {
-            let code = geometry.code_row(index);
+        let visible = if self.strips {
+            geometry.strip_rows(rows, window.scale_factor())
+        } else {
+            rows.step_by(1)
+        };
+        for index in visible {
+            let mut code = geometry.code_row(index);
+            let (offset, line) = if self.graph {
+                let pages = self.source.pages(index);
+                let mut page = 0;
+                if pages.len() > 1 && !self.strips {
+                    let parts = tail::LineParts::new(self.source.clone(), index, pages.len());
+                    let state =
+                        window.use_keyed_state(parts.key(), cx, |_, cx| tail::Tail::new(cx));
+                    page = state.read(cx).page(pages.len());
+                    let width = px(72.0 * self.zoom).min(code.size.width);
+                    code.size.width -= width;
+                    let control = Bounds::new(code.top_right(), size(width, code.size.height));
+                    let reader = state.read(cx).reader(code.size.height);
+                    frame.element((control, parts.control(state, self.zoom, cx)), (window, cx));
+                    if let Some(reader) = reader {
+                        frame.element((code, reader), (window, cx));
+                        continue;
+                    }
+                }
+                let Some((_, offset, line)) = self.source.visual_row(pages.start + page) else {
+                    continue;
+                };
+                (offset, line)
+            } else {
+                let Some(line) = lines.get(index) else {
+                    continue;
+                };
+                (0, line)
+            };
             if self.strips {
+                if !code.intersects(&frame.clip) {
+                    continue;
+                }
+                code.size.width = code.size.width.min(frame.clip.right() - code.left());
                 frame.marks.extend(
-                    run_rects(line, code, column)
-                        .filter(|(rect, _)| clip.intersects(rect))
-                        .map(|(rect, class)| (rect, class.ink())),
+                    run_rects(
+                        line,
+                        code,
+                        column.min(
+                            geometry.code_row(index).size.width / crate::source::TEXT_CELLS as f32,
+                        ),
+                    )
+                    .filter(|(rect, _)| clip.intersects(rect))
+                    .map(|(rect, class)| (rect, class.ink())),
                 );
                 continue;
             }
-            let number = (index + 1).to_string();
-            let run = text_run(&self.font, number_ink, number.len());
-            let number =
-                window
-                    .text_system()
-                    .shape_line(number.into(), self.font_size, &[run], None);
-            frame.numbers.push(TextRow {
-                origin: geometry.number_origin(index, number.width),
-                shaped: number,
-            });
+            if geometry.numbers_visible() {
+                let number = (index + 1).to_string();
+                let run = text_run(&self.font, number_ink, number.len());
+                let number =
+                    window
+                        .text_system()
+                        .shape_line(number.into(), self.font_size, &[run], None);
+                frame.numbers.push(TextRow {
+                    origin: geometry.number_origin(index, number.width),
+                    shaped: number,
+                });
+            }
             if !code.intersects(&frame.clip) || line.spans().is_empty() {
                 continue;
             }
             let (text, runs, tabs) = styled_line(line, &self.font);
-            let shaped = window
-                .text_system()
-                .shape_line(text.into(), self.font_size, &runs, None);
+            let mut shaped =
+                window
+                    .text_system()
+                    .shape_line(text.into(), self.font_size, &runs, None);
+            if self.graph && shaped.width > code.size.width && code.size.width > px(0.0) {
+                let font_size = self.font_size * (code.size.width / shaped.width);
+                shaped =
+                    window
+                        .text_system()
+                        .shape_line(shaped.text.clone(), font_size, &runs, None);
+            }
             if let Some((file, targets)) = &self.targets {
-                let clip = frame.clip;
+                let clip = frame.clip.intersect(&code);
                 let mask = Some(ContentMask { bounds: clip });
                 window.with_content_mask(mask, |window| {
                     for (range, mut element) in targets(
@@ -176,6 +268,8 @@ impl CardSource {
                         CodeRow {
                             index,
                             source: line,
+                            line_offset: self.source.line_offset(index),
+                            fragment_offset: offset,
                         },
                         cx,
                     ) {
@@ -248,6 +342,7 @@ pub(crate) fn render(
     source: Arc<SourceExcerpt>,
     zoom: f32,
     strips: bool,
+    graph: bool,
     targets: Option<(FileId, CodeTargets)>,
     cx: &App,
 ) -> impl IntoElement {
@@ -255,6 +350,7 @@ pub(crate) fn render(
         source,
         zoom,
         strips,
+        graph,
         font: font(cx.theme().mono_font_family.clone()),
         font_size: cx.theme().mono_font_size * zoom,
         targets,
@@ -370,7 +466,8 @@ fn line_runs(line: &SourceLine) -> impl Iterator<Item = (usize, usize, SyntaxCla
 #[cfg(test)]
 mod tests {
     use super::{
-        SourceExcerpt, SourceGeometry, SyntaxClass, line_runs, styled_line, target_bounds,
+        SourceExcerpt, SourceGeometry, SourceRows, SyntaxClass, line_runs, styled_line,
+        target_bounds,
     };
     use gpui_kit::{
         Bounds, FontId, GlyphId, LineLayout, Rgba, ShapedGlyph, ShapedRun, font, point, px, rgb,
@@ -442,8 +539,9 @@ mod tests {
         };
         let viewport = Bounds::new(point(px(170.), px(0.)), size(px(28.), px(20.)));
         let body = Bounds::new(point(px(100.), px(-164.)), size(px(130.), px(400.)));
-        let geometry = SourceGeometry::new(body, viewport, px(16.), px(8.), 20);
-        assert_eq!(geometry.visible_rows(20), 8..10);
+        let geometry =
+            SourceGeometry::new(body, viewport, px(16.), px(8.), SourceRows::Dynamic(20));
+        assert_eq!(geometry.visible_rows(), 8..10);
         let row = geometry.code_row(9);
         let target = target_bounds(&shaped, row, geometry.code_clip(), &tabs, 5..10)
             .expect("visible identifier on row ten");

@@ -102,8 +102,8 @@ impl<'a> CacheContext<'a> {
         CacheKey::new(
             id.root(),
             AnalysisFingerprints::new(1, 1)
-                .with_extraction(1)
-                .with_resolver(1),
+                .with_extraction(6)
+                .with_resolver(4),
             source.revision().content_hash(),
         )
         .with_project_configuration(self.configuration)

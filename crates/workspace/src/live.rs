@@ -17,6 +17,7 @@ pub struct LiveWorkspace {
     pub(crate) tracker: SourceTracker,
     pub(crate) analyzer: AnalyzerRegistry,
     pub(crate) source: Arc<SourceSnapshot>,
+    pub(crate) inventory: Arc<BTreeMap<FileId, u64>>,
     pub(crate) root_revision: RootRevision,
     pub(crate) pending: BTreeMap<FileId, SourceChange>,
     pub(crate) deltas: BTreeMap<FileId, AnalysisDelta>,
@@ -48,6 +49,7 @@ impl LiveWorkspace {
             tracker,
             analyzer,
             source: Arc::new(SourceSnapshot::default()),
+            inventory: Arc::default(),
             root_revision: RootRevision::INITIAL,
             pending: BTreeMap::new(),
             deltas: BTreeMap::new(),
@@ -113,13 +115,26 @@ impl LiveWorkspace {
         }
         let projection = self.graph.project(&self.projection);
         self.code.update(&projection, &self.measurements)?;
-        self.tree.update(&projection, self.tree_extent)?;
         self.graph_snapshot = Arc::new(GraphSnapshot::new(
             self.graph.revision(),
             self.snapshot_files.clone(),
         ));
         self.code_snapshot = Arc::new(self.code.snapshot().clone());
-        self.tree_snapshot = Arc::new(self.tree.snapshot().clone());
+        Ok(())
+    }
+
+    pub(crate) fn apply_inventory(
+        &mut self,
+        inventory: Arc<BTreeMap<FileId, u64>>,
+    ) -> Result<(), WorkspaceError> {
+        if !Arc::ptr_eq(&self.inventory, &inventory) {
+            let projection = self
+                .graph
+                .project_with_inventory(&self.projection, &inventory);
+            self.tree.update(&projection, self.tree_extent)?;
+            self.tree_snapshot = Arc::new(self.tree.snapshot().clone());
+            self.inventory = inventory;
+        }
         Ok(())
     }
 
@@ -129,6 +144,7 @@ impl LiveWorkspace {
                 root: self.root.clone(),
                 root_revision: self.root_revision,
                 source: Arc::clone(&self.source),
+                inventory: Arc::clone(&self.inventory),
                 graph: Arc::clone(&self.graph_snapshot),
                 code_layout: Arc::clone(&self.code_snapshot),
                 tree_map: Arc::clone(&self.tree_snapshot),

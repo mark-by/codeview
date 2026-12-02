@@ -17,6 +17,7 @@ use crate::{
 pub(crate) struct Engine {
     pub(crate) live: LiveWorkspace,
     cache: DerivedCache,
+    pending_policy: Option<bool>,
 }
 
 struct PipelineContext {
@@ -39,7 +40,11 @@ struct AnalysisBatch {
 
 impl Engine {
     pub(crate) const fn new(live: LiveWorkspace, cache: DerivedCache) -> Self {
-        Self { live, cache }
+        Self {
+            live,
+            cache,
+            pending_policy: None,
+        }
     }
 
     pub(crate) fn execute(mut self, request: PipelineRequest) -> Self {
@@ -55,7 +60,9 @@ impl Engine {
         let status = match self.run(&mut context) {
             Ok(()) if context.failures.is_empty() => WorkspaceStatus::Ready { operation },
             Ok(()) => WorkspaceStatus::Partial { operation },
-            Err(WorkspaceError::Cancelled(_)) => WorkspaceStatus::Cancelled { operation },
+            Err(_) if context.request.control.is_cancelled() => {
+                WorkspaceStatus::Cancelled { operation }
+            }
             Err(error) => {
                 context.failures.push(WorkspaceFailure::new(
                     None,
@@ -92,17 +99,46 @@ impl Engine {
         self.persist(context);
         check(&context.request.control)?;
         self.live.complete_operation();
+        let progress = |count| {
+            self.publish(
+                context,
+                context.progress(OperationStage::Inventory, ProgressCount::new(count, 0)),
+            )
+        };
+        progress(0);
+        let inventory = self
+            .live
+            .tracker
+            .refresh_inventory(&self.live.inventory, progress)?;
+        check(&context.request.control)?;
+        self.live.apply_inventory(inventory)?;
         Ok(())
     }
 
-    fn scan(&self, context: &PipelineContext) -> Result<Vec<SourceChange>, WorkspaceError> {
+    fn scan(&mut self, context: &PipelineContext) -> Result<Vec<SourceChange>, WorkspaceError> {
+        // Намерение пользователя сохраняется, даже когда следующий Rescan
+        // уже отменил операцию до начала её выполнения в очереди writer.
+        if let PipelineKind::SetSkipGitignore(enabled) = context.request.kind {
+            self.pending_policy = Some(enabled);
+        }
         check(&context.request.control)?;
         let generation = self.live.tracker.start_scan()?;
         context.request.control.set_scan(generation.clone());
-        let result = match &context.request.kind {
-            PipelineKind::Scan => self.live.tracker.scan(&generation),
-            PipelineKind::Reconcile(paths) => self.live.tracker.reconcile_paths(paths),
-            PipelineKind::Watch => self.live.tracker.reconcile_dirty(),
+        let result = if let Some(enabled) = self.pending_policy {
+            self.live.tracker.set_skip_gitignore(enabled);
+            let result = self.live.tracker.scan(&generation);
+            if result.is_ok() {
+                self.pending_policy = None;
+            }
+            result
+        } else {
+            match &context.request.kind {
+                PipelineKind::Scan | PipelineKind::SetSkipGitignore(_) => {
+                    self.live.tracker.scan(&generation)
+                }
+                PipelineKind::Reconcile(paths) => self.live.tracker.reconcile_paths(paths),
+                PipelineKind::Watch => self.live.tracker.reconcile_dirty(),
+            }
         };
         result.map_err(|error| {
             if context.request.control.is_cancelled() {

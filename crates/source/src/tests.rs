@@ -83,7 +83,12 @@ fn scan_discovers_nested_files_and_applies_ignore_rules() {
     // Then: найдены все вложенные неигнорируемые файлы и только они.
     assert_eq!(
         paths(&tracker.snapshot()),
-        ["Cargo.toml", "src/domain/nested/helper.rs", "src/main.rs"]
+        [
+            ".gitignore",
+            "Cargo.toml",
+            "src/domain/nested/helper.rs",
+            "src/main.rs"
+        ]
     );
 }
 
@@ -118,7 +123,10 @@ fn dirty_reconciliation_applies_added_updated_and_removed_files() {
 
     // Then: snapshot и delta отражают добавление, обновление и удаление.
     let snapshot = tracker.snapshot();
-    assert_eq!(paths(&snapshot), ["keep.rs", "nested/added.rs"]);
+    assert_eq!(
+        paths(&snapshot),
+        [".gitignore", "keep.rs", "nested/added.rs"]
+    );
     let kept = snapshot.get(&path("keep.rs")).expect("файл сохранён");
     assert_eq!(kept.content().as_ref(), b"new");
     assert_ne!(kept.revision(), old_revision);
@@ -167,10 +175,108 @@ fn rescan_reports_updated_and_removed_files() {
 }
 
 #[test]
+fn scan_includes_hidden_text_and_applies_project_not_local_git_rules() {
+    let temp = TempDir::new().expect("временный каталог должен создаваться");
+    let root = temp.path();
+    write(root, ".git/info/exclude", b"local.md\n");
+    write(root, ".git/objects/internal.txt", b"metadata");
+    write(root, "sub/.git", b"gitdir: elsewhere\n");
+    write(root, ".gitignore", b"!.git\n/.cache/\n");
+    write(root, ".cache/deep/generated.rs", b"generated");
+    write(root, "sub/.config/.gitignore", b"/private.md\n");
+    write(root, "sub/.config/private.md", b"ignored");
+    write(root, "sub/.config/.settings", b"setting=1");
+    write(root, "local.md", b"local code");
+    let tracker = open(root);
+
+    scan(&tracker);
+
+    assert_eq!(
+        paths(&tracker.snapshot()),
+        [
+            ".gitignore",
+            "local.md",
+            "sub/.config/.gitignore",
+            "sub/.config/.settings"
+        ]
+    );
+}
+
+#[test]
+fn dirty_membership_keeps_hidden_text_and_drops_files_that_become_opaque() {
+    let temp = TempDir::new().expect("временный каталог должен создаваться");
+    let root = temp.path();
+    write(root, ".git/info/exclude", b"private.notes\n");
+    write(root, ".gitignore", b"ignored/\n");
+    let rewritten = ".options";
+    write(root, rewritten, b"old text");
+    let tracker = open(root);
+    scan(&tracker);
+    let initial = tracker.snapshot();
+    write(root, rewritten, b"opaque\0data");
+    write(root, ".nested/private.notes", b"new text");
+    write(root, ".nested/deep/.profile", b"new profile");
+    write(root, ".nested/deep/state", b"\xff");
+    write(root, ".nested/ignored/deep/generated.txt", b"ignored");
+    write(root, ".git/objects/metadata.txt", b"metadata");
+
+    let changes = tracker
+        .reconcile_paths(&[
+            path(rewritten),
+            path(".nested/private.notes"),
+            path(".nested/deep"),
+            path(".nested/ignored/deep/generated.txt"),
+            path(".git/objects"),
+        ])
+        .expect("dirty paths должны сверяться");
+
+    assert!(initial.get(&path(rewritten)).is_some());
+    assert_eq!(
+        paths(&tracker.snapshot()),
+        [
+            ".gitignore",
+            ".nested/deep/.profile",
+            ".nested/private.notes"
+        ]
+    );
+    assert!(changes.iter().any(|change| {
+        change.file().path().as_str() == rewritten && change.kind() == SourceChangeKind::Removed
+    }));
+}
+
+#[test]
+fn scan_keeps_visible_binary_asset_bytes_but_not_opaque_hidden_files() {
+    let temp = TempDir::new().expect("временный каталог должен создаваться");
+    let root = temp.path();
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    write(root, "images/figure.png", png);
+    write(root, ".local/opaque", b"some\0data");
+    write(root, ".local/other", b"\xff");
+    write(root, "opaque.txt", b"some\0data");
+    let tracker = open(root);
+
+    scan(&tracker);
+
+    let snapshot = tracker.snapshot();
+    assert_eq!(paths(&snapshot), ["images/figure.png"]);
+    assert_eq!(
+        snapshot
+            .get(&path("images/figure.png"))
+            .map(|file| file.content().as_ref()),
+        Some(png.as_slice())
+    );
+}
+
+#[test]
 fn file_replacement_removes_stale_directory_descendants() {
     // Given: snapshot содержит файл внутри каталога `node`.
     let temp = TempDir::new().expect("временный каталог должен создаваться");
     write(temp.path(), "node/child.rs", b"child");
+    write(
+        temp.path(),
+        "node.config",
+        b"sibling sorted before node/child.rs",
+    );
     let tracker = open(temp.path());
     scan(&tracker);
     fs::remove_dir_all(temp.path().join("node")).expect("каталог должен удаляться");
@@ -182,7 +288,7 @@ fn file_replacement_removes_stale_directory_descendants() {
         .expect("замена каталога должна сверяться");
 
     // Then: старый descendant исчезает, остаётся только новый файл.
-    assert_eq!(paths(&tracker.snapshot()), ["node"]);
+    assert_eq!(paths(&tracker.snapshot()), ["node", "node.config"]);
 }
 
 #[cfg(unix)]
@@ -222,4 +328,31 @@ fn cancelled_scan_returns_typed_error_without_committing() {
         Err(SourceError::Cancelled { generation: 1 })
     ));
     assert!(tracker.snapshot().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn metadata_walk_does_not_open_ignored_leaves_and_can_cancel_between_batches() {
+    use std::{os::unix::fs::PermissionsExt, sync::Arc};
+    let temp = TempDir::new().unwrap();
+    write(temp.path(), ".gitignore", b"archive/\n");
+    for n in 0..520 {
+        let name = format!("archive/deep/{n}.txt");
+        write(temp.path(), &name, b"secret");
+        fs::set_permissions(temp.path().join(name), fs::Permissions::from_mode(0)).unwrap();
+    }
+    let tracker = open(temp.path());
+    let gen1 = tracker.start_scan().unwrap();
+    tracker.scan(&gen1).unwrap();
+    assert_eq!(tracker.snapshot().len(), 1);
+    let empty = Arc::default();
+    let cancelled = tracker.refresh_inventory(&empty, |count| {
+        assert_eq!(count, 512);
+        gen1.cancel();
+    });
+    assert!(matches!(cancelled, Err(SourceError::Cancelled { .. })));
+    assert!(empty.is_empty());
+    tracker.start_scan().unwrap();
+    let result = tracker.refresh_inventory(&empty, |_| {}).unwrap();
+    assert_eq!(result.len(), 521);
 }

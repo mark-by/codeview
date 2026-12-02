@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, btree_map::Entry};
 
 use codeview_graph::NodeId;
 
+use super::path_order;
+
 pub(super) type Links = BTreeMap<(NodeId, NodeId), Link>;
 type Adjacency<'a> = BTreeMap<&'a NodeId, Vec<&'a NodeId>>;
 
@@ -48,7 +50,6 @@ pub(super) fn ranks<'a>(
 ) -> BTreeMap<&'a NodeId, Rank> {
     let representative = |node: &'a NodeId| representatives.get(node).copied().unwrap_or(node);
     let nodes: Vec<_> = nodes.collect();
-    // Стабильный порядок NodeId заменяет пока не идентифицированный ключ WASM.
     let mut edges = Adjacency::new();
     for (source, target) in links.keys() {
         let pair = (representative(source), representative(target));
@@ -56,6 +57,7 @@ pub(super) fn ranks<'a>(
             edges.entry(pair.0).or_default().push(pair.1);
         }
     }
+    sort_neighbors(&mut edges, &nodes);
     let mut visits = BTreeMap::new();
     let mut stack = Vec::new();
     for node in nodes.iter().copied().map(representative) {
@@ -72,6 +74,15 @@ pub(super) fn ranks<'a>(
             Some(Visit::Active) | None => None,
         })
         .collect()
+}
+
+fn sort_neighbors(edges: &mut Adjacency<'_>, nodes: &[&NodeId]) {
+    if edges.values().any(|neighbors| neighbors.len() > 1) {
+        let byte_ranks = path_order::bytes(nodes.iter().copied());
+        for neighbors in edges.values_mut() {
+            neighbors.sort_by_key(|node| byte_ranks.get(node).copied());
+        }
+    }
 }
 
 fn finish<'a, 'g>(

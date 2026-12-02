@@ -9,6 +9,7 @@ use ignore::IncrementalIgnore;
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
+mod inventory;
 mod scan;
 mod state;
 mod watcher;
@@ -30,6 +31,8 @@ pub struct SourceTracker {
     root: PathBuf,
     state: Mutex<TrackerState>,
     operation: Mutex<()>,
+    skip_gitignore: bool,
+    inventory_dirty: Mutex<DirtyBatch>,
     dirty: DirtyQueue,
     _watcher: RootWatcher,
 }
@@ -60,6 +63,8 @@ impl SourceTracker {
             root: canonical,
             state: Mutex::new(TrackerState::new(generation)),
             operation: Mutex::new(()),
+            skip_gitignore: true,
+            inventory_dirty: Mutex::new(DirtyBatch::default()),
             dirty,
             _watcher: watcher,
         })
@@ -68,6 +73,11 @@ impl SourceTracker {
     /// Возвращает identity корня во всех создаваемых `FileId`.
     pub const fn root_id(&self) -> RootId {
         self.root_id
+    }
+
+    /// Меняет правила следующей сверки исходников, но не состав инвентаря.
+    pub const fn set_skip_gitignore(&mut self, enabled: bool) {
+        self.skip_gitignore = enabled;
     }
 
     /// Возвращает канонизированный абсолютный путь корня.
@@ -171,7 +181,8 @@ impl SourceTracker {
         generation: &ScanGeneration,
     ) -> Result<Vec<SourceChange>, SourceError> {
         self.ensure_current(generation)?;
-        let context = scan::ScanContext::new(self.root_id, &self.root, generation);
+        self.inventory_dirty.lock().rescan_required = true;
+        let context = scan::ScanContext::new(self, generation, self.skip_gitignore);
         let files = scan::scan(&context, &self.root)?;
         let mut state = self.state.lock();
         Self::ensure_state(&state, generation)?;
@@ -216,9 +227,13 @@ impl SourceTracker {
             return self.full_scan_locked(generation);
         }
         let unique: BTreeSet<_> = paths.iter().cloned().collect();
+        self.inventory_dirty
+            .lock()
+            .paths
+            .extend(unique.iter().cloned());
         let mut context = ReconcileContext {
-            scan: scan::ScanContext::new(self.root_id, &self.root, generation),
-            matcher: scan::ignore_matcher(&self.root),
+            scan: scan::ScanContext::new(self, generation, self.skip_gitignore),
+            matcher: scan::ignore_matcher(&self.root, self.skip_gitignore),
         };
         let mut changes = Vec::new();
         for relative in unique {
@@ -233,8 +248,11 @@ impl SourceTracker {
         relative: &RelativePath,
     ) -> Result<Vec<SourceChange>, SourceError> {
         self.ensure_current(context.scan.generation())?;
+        if scan::is_git_metadata(relative) {
+            return Ok(Vec::new());
+        }
         let absolute = relative.resolve(&self.root);
-        let Some(metadata) = optional_metadata(&absolute)? else {
+        let Some(metadata) = local_metadata(&absolute)? else {
             return Ok(remove_scope(&mut self.state.lock(), relative));
         };
         let (ignore_match, error) = context
@@ -265,6 +283,17 @@ impl SourceTracker {
             None => remove_scope(&mut state, relative),
         })
     }
+}
+
+// Не читаем даже ignore-файлы за предком-симлинком точечного события.
+fn local_metadata(path: &Path) -> Result<Option<fs::Metadata>, SourceError> {
+    let Some(metadata) = optional_metadata(path)? else {
+        return Ok(None);
+    };
+    if metadata.is_symlink() || fs::canonicalize(path).ok().as_deref() != Some(path) {
+        return Ok(None);
+    }
+    Ok(Some(metadata))
 }
 
 fn optional_metadata(path: &Path) -> Result<Option<fs::Metadata>, SourceError> {

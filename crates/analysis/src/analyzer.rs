@@ -2,25 +2,30 @@ use std::fmt;
 
 use tree_sitter::Parser;
 
-use crate::{AnalysisDelta, AnalysisError, AnalysisInput, Language, extract};
+use crate::{AnalysisDelta, AnalysisError, AnalysisInput, Language, extract, jsonc, markdown};
 
-/// Анализатор одного языка, владеющий переиспользуемым Tree-sitter parser.
+/// Анализатор одного языка, переиспользующий Tree-sitter parser, если он нужен.
 pub struct Analyzer {
     language: Language,
-    parser: Parser,
+    parser: Option<Parser>,
 }
 
 impl Analyzer {
-    /// Создаёт parser и один раз связывает его с грамматикой языка.
+    /// Создаёт анализатор и загружает грамматику Tree-sitter, если она нужна.
     ///
     /// # Errors
     ///
     /// Возвращает [`AnalysisError::Grammar`], если Tree-sitter отклонил грамматику.
     pub fn new(language: Language) -> Result<Self, AnalysisError> {
-        let mut parser = Parser::new();
-        parser
-            .set_language(&language.grammar())
-            .map_err(|source| AnalysisError::Grammar { language, source })?;
+        let parser = if let Some(grammar) = language.grammar() {
+            let mut parser = Parser::new();
+            parser
+                .set_language(&grammar)
+                .map_err(|source| AnalysisError::Grammar { language, source })?;
+            Some(parser)
+        } else {
+            None
+        };
         Ok(Self { language, parser })
     }
 
@@ -41,12 +46,22 @@ impl Analyzer {
                 actual: input.language(),
             });
         }
-        let tree = self.parser.parse(input.source(), None).ok_or_else(|| {
-            AnalysisError::ParseUnavailable {
-                file: input.file().clone(),
+        let extraction = if let Some(parser) = &mut self.parser {
+            if self.language == Language::EcmaConfig {
+                return Ok(AnalysisDelta::from_extraction(
+                    input,
+                    jsonc::extract(parser, input),
+                ));
             }
-        })?;
-        let extraction = extract::extract(input, tree.root_node());
+            let tree = parser.parse(input.source(), None).ok_or_else(|| {
+                AnalysisError::ParseUnavailable {
+                    file: input.file().clone(),
+                }
+            })?;
+            extract::extract(input, tree.root_node())
+        } else {
+            markdown::extract(input)?
+        };
         Ok(AnalysisDelta::from_extraction(input, extraction))
     }
 }
@@ -67,7 +82,7 @@ pub struct AnalyzerRegistry {
 }
 
 impl AnalyzerRegistry {
-    /// Загружает шесть грамматик и создаёт независимый parser для каждой.
+    /// Загружает грамматики и создаёт независимый parser для каждой.
     ///
     /// # Errors
     ///

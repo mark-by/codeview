@@ -113,6 +113,7 @@ pub struct RevisionSnapshot {
     root: WorkspaceRoot,
     root_revision: RootRevision,
     source: Arc<SourceSnapshot>,
+    inventory: Arc<BTreeMap<codeview_model::FileId, u64>>,
     graph: Arc<GraphSnapshot>,
     code_layout: Arc<LayoutSnapshot>,
     tree_map: Arc<LayoutSnapshot>,
@@ -125,6 +126,7 @@ pub(crate) struct SnapshotParts {
     pub(crate) root: WorkspaceRoot,
     pub(crate) root_revision: RootRevision,
     pub(crate) source: Arc<SourceSnapshot>,
+    pub(crate) inventory: Arc<BTreeMap<codeview_model::FileId, u64>>,
     pub(crate) graph: Arc<GraphSnapshot>,
     pub(crate) code_layout: Arc<LayoutSnapshot>,
     pub(crate) tree_map: Arc<LayoutSnapshot>,
@@ -142,6 +144,7 @@ impl RevisionSnapshot {
             root: parts.root,
             root_revision: parts.root_revision,
             source: parts.source,
+            inventory: parts.inventory,
             graph: parts.graph,
             code_layout: parts.code_layout,
             tree_map: parts.tree_map,
@@ -170,6 +173,11 @@ impl RevisionSnapshot {
     /// Возвращает согласованный filesystem snapshot.
     pub fn source(&self) -> &SourceSnapshot {
         &self.source
+    }
+
+    /// Последний полностью сверенный инвентарь файлов карты и их дисковых размеров.
+    pub const fn inventory(&self) -> &Arc<BTreeMap<codeview_model::FileId, u64>> {
+        &self.inventory
     }
 
     /// Возвращает неизменяемый dependency graph.

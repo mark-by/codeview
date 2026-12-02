@@ -11,10 +11,19 @@ pub(super) struct Packing {
 
 /// Пробы ширины из f1329; при равной оценке остаётся первая.
 pub(super) fn pack(
-    sizes: &(impl Iterator<Item = Dimensions> + Clone),
+    cards: impl Iterator<Item = (Dimensions, usize)>,
     gap: Dimensions,
     score: impl Fn(Dimensions) -> f64,
 ) -> Packing {
+    let mut order: Vec<_> = cards.enumerate().collect();
+    // f6681 сравнивает ранг пути +32 только при равных размерах.
+    order.sort_by(|(_, (a, a_rank)), (_, (b, b_rank))| {
+        b.height
+            .total_cmp(&a.height)
+            .then_with(|| b.width.total_cmp(&a.width))
+            .then_with(|| a_rank.cmp(b_rank))
+    });
+    let sizes = order.iter().map(|(_, (size, _))| *size);
     let (area, widest) = sizes.clone().fold((0.0, 0.0_f64), |(area, widest), size| {
         let padded = padded(size, gap);
         let footprint = padded.width * padded.height;
@@ -58,6 +67,14 @@ pub(super) fn pack(
             std::mem::swap(&mut best.positions, &mut trial);
         }
     }
+    trial.clear();
+    trial.resize(best.positions.len(), (0.0, 0.0));
+    for ((index, _), position) in order.into_iter().zip(best.positions.drain(..)) {
+        if let Some(slot) = trial.get_mut(index) {
+            *slot = position;
+        }
+    }
+    best.positions = trial;
     best
 }
 

@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, ffi::OsStr, fs, path::Path};
 
 use bytes::Bytes;
 use codeview_model::{FileId, RelativePath, RootId};
@@ -10,18 +10,20 @@ pub(super) struct ScanContext<'a> {
     root_id: RootId,
     root: &'a Path,
     generation: &'a ScanGeneration,
+    skip_gitignore: bool,
 }
 
 impl<'a> ScanContext<'a> {
-    pub(super) const fn new(
-        root_id: RootId,
-        root: &'a Path,
+    pub(super) fn new(
+        tracker: &'a super::SourceTracker,
         generation: &'a ScanGeneration,
+        skip_gitignore: bool,
     ) -> Self {
         Self {
-            root_id,
-            root,
+            root_id: tracker.root_id,
+            root: &tracker.root,
             generation,
+            skip_gitignore,
         }
     }
 
@@ -35,7 +37,21 @@ pub(super) fn scan(
     start: &Path,
 ) -> Result<BTreeMap<RelativePath, SourceFile>, SourceError> {
     let mut files = BTreeMap::new();
-    for entry in walker(start).build() {
+    visit(context, start, |id, absolute, metadata| {
+        if let Some(file) = read_with_metadata(id, absolute, metadata)? {
+            files.insert(file.metadata().id().path().clone(), file);
+        }
+        Ok(())
+    })?;
+    Ok(files)
+}
+
+pub(super) fn visit(
+    context: &ScanContext<'_>,
+    start: &Path,
+    mut file: impl FnMut(FileId, &Path, &fs::Metadata) -> Result<(), SourceError>,
+) -> Result<(), SourceError> {
+    for entry in walker(context.root, start, context.skip_gitignore).build() {
         check_cancelled(context.generation)?;
         let entry = entry?;
         if entry.depth() == 0 {
@@ -47,10 +63,9 @@ pub(super) fn scan(
         let relative = relative_path(context.root, entry.path())?;
         let metadata = entry.metadata()?;
         let id = FileId::new(context.root_id, relative);
-        let file = read_with_metadata(id, entry.path(), &metadata)?;
-        files.insert(file.metadata().id().path().clone(), file);
+        file(id, entry.path(), &metadata)?;
     }
-    Ok(files)
+    Ok(())
 }
 
 pub(super) fn read_file(
@@ -79,11 +94,19 @@ pub(super) fn read_file(
         source,
     })?;
     let id = FileId::new(context.root_id, relative.clone());
-    read_with_metadata(id, &absolute, &metadata).map(Some)
+    read_with_metadata(id, &absolute, &metadata)
 }
 
-pub(super) fn ignore_matcher(root: &Path) -> IncrementalIgnore {
-    let mut matchers = walker(root).build_matchers();
+pub(super) fn is_git_metadata(path: &RelativePath) -> bool {
+    Path::new(path.as_str()).iter().any(is_git_metadata_name)
+}
+
+fn is_git_metadata_name(name: &OsStr) -> bool {
+    name == ".git"
+}
+
+pub(super) fn ignore_matcher(root: &Path, skip_gitignore: bool) -> IncrementalIgnore {
+    let mut matchers = walker(root, root, skip_gitignore).build_matchers();
     #[expect(
         clippy::expect_used,
         reason = "WalkBuilder создаёт ровно один matcher для единственного корня"
@@ -112,9 +135,20 @@ pub(super) fn check_cancelled(generation: &ScanGeneration) -> Result<(), SourceE
     Ok(())
 }
 
-fn walker(path: &Path) -> WalkBuilder {
-    let mut builder = WalkBuilder::new(path);
-    builder.follow_links(false).require_git(false);
+fn walker(root: &Path, scope: &Path, skip_gitignore: bool) -> WalkBuilder {
+    let scope = scope.to_owned();
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .follow_links(false)
+        .require_git(false)
+        .hidden(false)
+        .parents(false)
+        .git_ignore(skip_gitignore)
+        .git_exclude(false)
+        .filter_entry(move |entry| {
+            !is_git_metadata_name(entry.file_name())
+                && (entry.path().starts_with(&scope) || scope.starts_with(entry.path()))
+        });
     builder
 }
 
@@ -122,11 +156,14 @@ fn read_with_metadata(
     id: FileId,
     absolute: &Path,
     metadata: &fs::Metadata,
-) -> Result<SourceFile, SourceError> {
+) -> Result<Option<SourceFile>, SourceError> {
     let content = fs::read(absolute).map_err(|source| SourceError::Read {
         path: absolute.to_path_buf(),
         source,
     })?;
+    if !is_code_member(id.path(), &content) {
+        return Ok(None);
+    }
     let modified = match metadata.modified() {
         Ok(value) => Some(value),
         Err(error) => {
@@ -135,5 +172,14 @@ fn read_with_metadata(
         }
     };
     let metadata = FileMetadata::new(id, metadata.len(), modified);
-    Ok(SourceFile::new(metadata, Bytes::from(content)))
+    Ok(Some(SourceFile::new(metadata, Bytes::from(content))))
+}
+
+fn is_code_member(path: &RelativePath, content: &[u8]) -> bool {
+    match std::str::from_utf8(content) {
+        Ok(_) => !content.contains(&0),
+        // Сохраняем существующие узлы ресурсов и диагностику повреждённых
+        // исходников; открытие dot-путей добавляет только текст.
+        Err(_) => !path.as_str().split('/').any(|name| name.starts_with('.')),
+    }
 }

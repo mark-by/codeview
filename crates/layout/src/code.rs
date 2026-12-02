@@ -1,24 +1,27 @@
 use std::collections::BTreeMap;
 
 use codeview_graph::{NodeId, Projection};
-use codeview_model::DependencyKind;
 
 use crate::geometry::Dimensions;
-use crate::groups::{GroupId, Groups, group_nodes, sibling_pair};
+use crate::groups::{GroupId, Groups, group_nodes};
 use crate::{DirtyLayout, Extent, LayoutError, LayoutSnapshot, Rect};
 
+mod dependency_groups;
+mod path_order;
 mod placement;
 mod ranks;
+mod reference;
 
-use self::{placement::place, ranks::Links};
+use self::{dependency_groups::GroupLinks, placement::place};
 
 /// Измерения карточек и расстояния между элементами в координатах холста.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CodeMeasurements {
     fallback: Extent,
     sizes: BTreeMap<NodeId, Extent>,
     gap: u32,
     folder_header: u32,
+    reference: Option<reference::Spacing>,
 }
 
 impl Default for CodeMeasurements {
@@ -35,18 +38,44 @@ impl CodeMeasurements {
             sizes: BTreeMap::new(),
             gap,
             folder_header: 0,
+            reference: None,
         }
     }
 
-    /// Резервирует верхнюю полосу подписи над содержимым раскрытой папки.
+    /// Использует раскладку редактирования Code Canvas; ширина номинальной карточки
+    /// задаёт масштаб переноса интервалов в координаты CodeView.
+    pub const fn reference(fallback: Extent, nominal_card_width: u32) -> Self {
+        Self {
+            fallback,
+            sizes: BTreeMap::new(),
+            gap: 0,
+            folder_header: 0,
+            reference: Some(reference::Spacing::new(nominal_card_width)),
+        }
+    }
+
+    /// Резервирует полосу подписи в обычной раскладке. Эталонная её не использует.
     pub const fn with_folder_header(mut self, height: u32) -> Self {
         self.folder_header = height;
         self
     }
 
-    /// Задаёт минимальный размер узла, измеренный вызывающей стороной.
+    /// Задаёт размер карточки. В эталонной раскладке раскрытую папку измеряют по детям.
     pub fn set_size(&mut self, node: NodeId, size: Extent) {
         self.sizes.insert(node, size);
+    }
+
+    fn expanded_size(&self, measured: Dimensions, footprint: Dimensions) -> Dimensions {
+        if self.reference.is_some() {
+            return footprint;
+        }
+        let pad = 2.0 * f64::from(self.gap);
+        Dimensions::new(
+            measured.width.max(footprint.width + pad),
+            measured
+                .height
+                .max(footprint.height + pad + f64::from(self.folder_header)),
+        )
     }
 }
 
@@ -60,16 +89,19 @@ pub struct CodeLayout {
 #[derive(Debug, PartialEq)]
 struct RankInput {
     children: BTreeMap<NodeId, Dimensions>,
-    links: Links,
+    dependencies: GroupLinks,
     gap: u32,
     header: u32,
+    reference: Option<reference::Spacing>,
+    snug: bool,
+    in_folder: bool,
 }
 
 #[derive(Debug)]
 struct PlacedGroup {
     input: RankInput,
     rects: BTreeMap<NodeId, Rect>,
-    size: Dimensions,
+    footprint: Dimensions,
 }
 
 impl CodeLayout {
@@ -118,16 +150,8 @@ impl CodeLayout {
                 .unwrap_or(measurements.fallback)
                 .dimensions()
         });
-        let mut links = Groups::<Links>::new();
-        for edge in projection.edges() {
-            if let Some((parent, pair)) = sibling_pair(edge.source(), edge.target()) {
-                let direct_modules = matches!(pair, (NodeId::File(_), NodeId::File(_)))
-                    && edge.has_kind(DependencyKind::Module);
-                let link = links.entry(parent).or_default().entry(pair).or_default();
-                link.weight += edge.source_edge_ids().len();
-                link.module |= direct_modules;
-            }
-        }
+        let mut dependencies =
+            dependency_groups::collect(projection, measurements.reference.is_some());
         dirty.0.extend(
             self.groups
                 .keys()
@@ -137,6 +161,8 @@ impl CodeLayout {
         let mut rebuilt: Groups<PlacedGroup> = Groups::new();
         // При обратном обходе потомки следуют раньше префиксов их путей.
         for (id, mut children) in groups.into_iter().rev() {
+            let mut singleton_folder = false;
+            let count = children.len();
             for (node, size) in &mut children {
                 if let NodeId::Folder(folder) = node {
                     let child = Some(folder.clone());
@@ -146,23 +172,24 @@ impl CodeLayout {
                             .flatten()
                     });
                     if let Some(placed) = placed {
-                        let pad = f64::from(measurements.gap) * 2.0;
-                        size.width = size.width.max(placed.size.width + pad);
-                        size.height = size
-                            .height
-                            .max(placed.size.height + pad + f64::from(measurements.folder_header));
+                        singleton_folder = count == 1;
+                        *size = measurements.expanded_size(*size, placed.footprint);
                     }
                 }
             }
+            let snug = singleton_folder && id.is_some();
             let input = RankInput {
                 children,
-                links: links.remove(&id).unwrap_or_default(),
+                dependencies: dependencies.remove(&id).unwrap_or_default(),
                 gap: measurements.gap,
-                header: if id.is_some() {
+                header: if id.is_some() && measurements.reference.is_none() {
                     measurements.folder_header
                 } else {
                     0
                 },
+                reference: measurements.reference,
+                snug,
+                in_folder: id.is_some(),
             };
             if self
                 .groups
@@ -180,8 +207,15 @@ impl CodeLayout {
 }
 
 fn place_group(input: RankInput, at_root: bool) -> PlacedGroup {
-    let (rects, size) = place(&input, at_root);
-    PlacedGroup { input, rects, size }
+    let (rects, footprint) = match input.reference {
+        Some(spacing) => reference::place(&input, spacing),
+        None => place(&input, at_root),
+    };
+    PlacedGroup {
+        input,
+        rects,
+        footprint,
+    }
 }
 
 fn flatten(groups: &Groups<PlacedGroup>) -> BTreeMap<NodeId, Rect> {
@@ -192,6 +226,22 @@ fn flatten(groups: &Groups<PlacedGroup>) -> BTreeMap<NodeId, Rect> {
             rects.insert(node.clone(), rect.translated(origin));
         }
     }
+    // Сначала суммируем упаковочные origins. Только затем заменяем размеры
+    // папок: родительская рамка охватывает уже видимые рамки детей.
+    for (id, placed) in groups.iter().rev() {
+        if let (Some(folder), Some(spacing)) = (id, placed.input.reference)
+            && let Some(bounds) = placed
+                .rects
+                .keys()
+                .filter_map(|id| rects.get(id).copied())
+                .reduce(Rect::union)
+        {
+            rects.insert(
+                NodeId::Folder(folder.clone()),
+                spacing.frame(bounds, placed.rects.len()),
+            );
+        }
+    }
     rects
 }
 
@@ -199,6 +249,9 @@ fn group_origin(id: &GroupId, rects: &BTreeMap<NodeId, Rect>, input: &RankInput)
     id.as_ref()
         .and_then(|folder| rects.get(&NodeId::Folder(folder.clone())))
         .map_or_else(Rect::default, |parent| {
+            if input.reference.is_some() {
+                return *parent;
+            }
             Rect::new(
                 parent.x() + f64::from(input.gap),
                 parent.y() + f64::from(input.gap) + f64::from(input.header),

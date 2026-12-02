@@ -24,7 +24,6 @@ const LANGUAGES: [Language; 6] = [
     Language::TypeScript,
     Language::JavaScript,
 ];
-const EXCERPT_LINES: usize = 240;
 
 pub(crate) struct OpenedWorkspace {
     pub(crate) coordinator: Arc<WorkspaceCoordinator>,
@@ -35,6 +34,7 @@ pub(crate) struct OpenedWorkspace {
 }
 
 pub(crate) struct PreparedSnapshot {
+    pub(crate) inventory: Arc<BTreeMap<FileId, u64>>,
     pub(crate) revision: RootRevision,
     pub(crate) graph_revision: GraphRevision,
     pub(crate) graph: Arc<StaticGraph>,
@@ -220,7 +220,7 @@ pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<Pr
     }
     let mut graph = StaticGraph::default();
     graph.apply(graph.revision(), delta)?;
-    let mut changes = git_lines::collect(snapshot, EXCERPT_LINES);
+    let mut changes = git_lines::collect(snapshot);
     let dirty_folders = git_lines::folders::collect(snapshot.root().path(), snapshot.root().id());
     let mut documents = BTreeMap::new();
     let sources = snapshot
@@ -228,27 +228,23 @@ pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<Pr
         .files()
         .filter_map(|source| {
             let text = std::str::from_utf8(source.content()).ok()?;
-            let excerpt = text
-                .match_indices('\n')
-                .nth(EXCERPT_LINES - 1)
-                .and_then(|(end, _)| text.get(..=end))
-                .unwrap_or(text);
             let file = source.metadata().id().clone();
             documents.insert(file.clone(), Arc::from(text));
-            let mut source = SourceExcerpt::for_path(excerpt, file.path().as_str());
+            let mut source = SourceExcerpt::for_path(text, file.path().as_str());
             if let Some(rows) = changes.remove(&file) {
-                source = source.with_line_changes(rows);
+                source = source.with_line_change_runs(rows);
             }
             Some((file, Arc::new(source)))
         })
         .collect();
     Ok(PreparedSnapshot {
+        inventory: snapshot.inventory().clone(),
         revision: snapshot.root_revision(),
         graph_revision: snapshot.graph().revision(),
         graph: Arc::new(graph),
         sources,
         dirty_folders,
         documents,
-        search: SearchIndex::from_snapshot(snapshot.source()),
+        search: SearchIndex::from_snapshot(snapshot.source()).with_inventory(snapshot.inventory()),
     })
 }

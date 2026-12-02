@@ -92,7 +92,8 @@ fn scoped_paths(state: &TrackerState, scope: &RelativePath) -> Vec<RelativePath>
     state
         .files
         .range(scope.clone()..)
-        .take_while(|(path, _)| is_within(path, scope))
+        .take_while(|(path, _)| path.as_str().starts_with(scope.as_str()))
+        .filter(|(path, _)| is_within(path, scope))
         .map(|(path, _)| path.clone())
         .collect()
 }

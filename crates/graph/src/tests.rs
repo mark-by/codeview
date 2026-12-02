@@ -22,6 +22,40 @@ fn dependency(source: &FileId, target: &FileId) -> DependencyRecord {
 }
 
 #[test]
+fn projection_counts_distinct_facts_per_directed_pair_without_self_loops() {
+    let a = file("a.rs");
+    let b = file("b.rs");
+    let mut graph = StaticGraph::default();
+    let mut delta = GraphDelta::default();
+    delta.set_file(
+        a.clone(),
+        FileGraph::new(
+            ByteSize::new(1),
+            [
+                (0, dependency(&a, &a)),
+                (1, dependency(&a, &b)),
+                (2, dependency(&a, &b).with_kind(DependencyKind::Reference)),
+            ]
+            .into(),
+        ),
+    );
+    delta.set_file(
+        b.clone(),
+        FileGraph::new(ByteSize::new(1), [(0, dependency(&b, &a))].into()),
+    );
+    graph.apply(GraphRevision::INITIAL, delta).unwrap();
+    let projection = graph.project(&ProjectionOptions::default());
+    let pairs: Vec<_> = projection
+        .edges()
+        .map(|pair| (pair.source(), pair.target(), pair.source_edge_ids().len()))
+        .collect();
+    let a_node = NodeId::File(a.clone());
+    let b_node = NodeId::File(b);
+    assert_eq!(pairs, [(&a_node, &b_node, 2), (&b_node, &a_node, 1)]);
+    assert!(graph.edge(&EdgeId::new(a, 0)).is_some());
+}
+
+#[test]
 fn collapsed_ancestors_aggregate_external_edges_without_losing_provenance() {
     let a = file("pkg/nested/a.rs");
     let b = file("pkg/b.rs");

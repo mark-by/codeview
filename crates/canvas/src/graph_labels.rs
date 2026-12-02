@@ -1,11 +1,11 @@
 use std::cmp::Reverse;
 
-use codeview_graph::NodeId;
+use codeview_graph::{FolderId, NodeId};
 use gpui_kit::{component::ActiveTheme, *};
 use rstar::{RTree, primitives::Rectangle};
 
 use crate::{
-    CanvasPoint, CanvasRect, RenderNode, Viewport,
+    CanvasPoint, CanvasRect, CanvasTool, CanvasView, RenderNode, Viewport,
     index::envelope,
     node::{HEADER_REMS, label_size, label_width, render_label},
 };
@@ -21,7 +21,7 @@ pub(super) fn render(
     nodes: &[RenderNode],
     viewport: Viewport,
     window: &Window,
-    cx: &App,
+    cx: &Context<'_, CanvasView>,
 ) -> Vec<Div> {
     let rem = window.rem_size();
     let style = window.text_style();
@@ -48,9 +48,20 @@ pub(super) fn render(
                 .top(px(bounds.origin().y()))
                 .w(px(bounds.width()));
             match node.id() {
-                NodeId::Folder(_) => label
-                    .bg(theme.secondary)
-                    .child(render_label(node, title, cx)),
+                NodeId::Folder(folder) => {
+                    let parts = title.split_inclusive('/');
+                    let count = parts.clone().count();
+                    let text = div().flex().children(parts.enumerate().map(|(i, part)| {
+                        folder_target(div().child(part.to_owned()), (folder, count - i - 1), cx)
+                    }));
+                    folder_target(
+                        label
+                            .bg(theme.secondary)
+                            .child(render_label(node, text, cx)),
+                        (folder, count),
+                        cx,
+                    )
+                }
                 NodeId::File(_) => label
                     .h(px(bounds.height()))
                     .flex()
@@ -64,6 +75,35 @@ pub(super) fn render(
         },
     )
     .collect()
+}
+
+// Рамки одиночной цепочки совпадают. Сегменты нарисованной подписи
+// сохраняют отдельные цели, не добавляя фиктивные полосы в мировую геометрию.
+fn folder_target(
+    element: Div,
+    (folder, from_end): (&FolderId, usize),
+    cx: &Context<'_, CanvasView>,
+) -> Div {
+    let folder = folder.clone();
+    element.on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |canvas, event: &MouseDownEvent, window, cx| {
+            if window.default_prevented()
+                || canvas.state().tool() != CanvasTool::Select
+                || event.modifiers.shift
+            {
+                return;
+            }
+            if let Some(target) = canvas
+                .scene
+                .as_ref()
+                .map(|scene| scene.label_target(&folder, from_end))
+            {
+                canvas.press_node(crate::interaction::NodePress::new(target, event, cx), cx);
+                window.prevent_default();
+            }
+        }),
+    )
 }
 
 fn label_title(node: &RenderNode) -> SharedString {

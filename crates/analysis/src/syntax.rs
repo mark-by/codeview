@@ -3,6 +3,15 @@ use tree_sitter::Node;
 
 use crate::ExtractionError;
 
+pub(crate) fn url_path(value: &str) -> Option<&str> {
+    let path = value.split(['?', '#']).next()?;
+    (!path.is_empty()
+        && !path.starts_with("//")
+        && !path.ends_with('/')
+        && !path.contains([':', '\\', '\0', '%', '&']))
+    .then_some(path)
+}
+
 pub(crate) fn text_range(start: usize, end: usize) -> Result<TextRange, ExtractionError> {
     let start =
         u32::try_from(start).map_err(|_| ExtractionError::OffsetOverflow { offset: start })?;
