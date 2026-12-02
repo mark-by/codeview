@@ -1,8 +1,9 @@
 use codeview_graph::{NodeId, Projection};
 use codeview_layout::LayoutSnapshot;
 
-use crate::{Camera, CanvasPoint, CanvasRect, RenderEdge};
+use crate::{Camera, CanvasPoint, CanvasRect, RenderEdge, Selection};
 
+pub(crate) mod crowd;
 mod lanes;
 
 /// Мировая геометрия связей, общая для всех положений камеры одной раскладки.
@@ -10,8 +11,10 @@ mod lanes;
 pub(crate) struct EdgeGeometry {
     source: NodeId,
     target: NodeId,
-    world: EdgePathGeometry,
+    world: EdgeCurve,
     count: usize,
+    width: f32,
+    crowd: crowd::Levels,
 }
 
 impl EdgeGeometry {
@@ -27,10 +30,12 @@ impl EdgeGeometry {
                 ];
                 let count = edge.source_edge_ids().len();
                 Some(Self {
-                    world: EdgePathGeometry::new(endpoints, count, 1.0),
+                    world: EdgeCurve::new(endpoints, 1.0),
                     source: edge.source().clone(),
                     target: edge.target().clone(),
                     count,
+                    width: stroke_width(count),
+                    crowd: [0; 5],
                 })
             })
             .collect();
@@ -45,9 +50,34 @@ impl EdgeGeometry {
         self.world.hull()
     }
 
-    pub(crate) fn visible(&self, camera: &Camera, viewport: CanvasRect) -> Option<RenderEdge> {
-        let geometry = self.world.to_screen(camera);
-        geometry.intersects(viewport).then(|| RenderEdge {
+    #[cfg(test)]
+    fn visible(&self, camera: &Camera, viewport: CanvasRect) -> Option<RenderEdge> {
+        self.visible_with(&EdgeFrame::new(camera, viewport), [1.0; 5])
+    }
+
+    pub(crate) fn coverage(
+        &self,
+        crowd: &crowd::CrowdCoverage,
+        selection: &Selection,
+    ) -> Option<[f32; 5]> {
+        if selection.is_node_selected(&self.source) || selection.is_node_selected(&self.target) {
+            return Some([1.0; 5]);
+        }
+        crowd.for_edge(self.crowd)
+    }
+
+    pub(crate) fn visible_with(
+        &self,
+        frame: &EdgeFrame<'_>,
+        coverage: [f32; 5],
+    ) -> Option<RenderEdge> {
+        let geometry = EdgePathGeometry {
+            curve: self.world.to_screen(frame.camera),
+            width: self.width,
+            arrow_length: frame.arrow_length,
+            coverage,
+        };
+        geometry.intersects(frame.viewport).then(|| RenderEdge {
             source: self.source.clone(),
             target: self.target.clone(),
             world_endpoints: self.world.endpoints(),
@@ -57,27 +87,107 @@ impl EdgeGeometry {
     }
 }
 
+pub(crate) struct EdgeFrame<'a> {
+    camera: &'a Camera,
+    viewport: CanvasRect,
+    arrow_length: f32,
+}
+
+impl<'a> EdgeFrame<'a> {
+    pub(crate) fn new(camera: &'a Camera, viewport: CanvasRect) -> Self {
+        Self {
+            camera,
+            viewport,
+            arrow_length: arrow_length(camera.zoom()),
+        }
+    }
+}
+
 const BACK_HANDLE: f32 = 480.0;
 const MAX_STROKE: f32 = 5.0;
 const ARROW_LENGTH: f32 = 8.0;
+// Минимальная длина читаемой стрелки CodeView, не порог Code Canvas.
+const MIN_ARROW_LENGTH: f32 = 5.0;
 const MAX_MITER: f32 = 4.0;
 pub(crate) const EDGE_SCREEN_MARGIN: f32 = ARROW_LENGTH + MAX_MITER * MAX_STROKE * 0.5;
 
 /// Координаты кривой и экранная ширина её штриха.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct EdgePathGeometry {
-    endpoints: [CanvasPoint; 2],
-    controls: [CanvasPoint; 2],
+    curve: EdgeCurve,
     width: f32,
+    arrow_length: f32,
+    coverage: [f32; 5],
 }
 
 impl EdgePathGeometry {
-    pub(crate) fn new(endpoints: [CanvasPoint; 2], count: usize, zoom: f32) -> Self {
-        let count = u8::try_from(count).unwrap_or(25);
+    #[cfg(test)]
+    pub(crate) fn new(endpoints: [CanvasPoint; 2], zoom: f32, coverage: [f32; 5]) -> Self {
+        Self {
+            curve: EdgeCurve::new(endpoints, zoom),
+            width: stroke_width(1),
+            arrow_length: arrow_length(zoom),
+            coverage,
+        }
+    }
+
+    pub(crate) const fn endpoints(&self) -> [CanvasPoint; 2] {
+        self.curve.endpoints()
+    }
+
+    pub(crate) const fn width(&self) -> f32 {
+        self.width
+    }
+
+    pub(crate) const fn controls(&self) -> [CanvasPoint; 2] {
+        self.curve.controls
+    }
+
+    pub(crate) const fn coverage(&self) -> [f32; 5] {
+        self.coverage
+    }
+
+    pub(crate) fn arrow_wings(&self) -> Option<[CanvasPoint; 2]> {
+        let [start, end] = self.endpoints();
+        // render.md §3: острие dependency находится у импортёра, ось выходит по +x.
+        (start != end
+            && self.arrow_length >= MIN_ARROW_LENGTH
+            && self.coverage[0] >= crowd::MIN_COVERAGE)
+            .then(|| {
+                let x = start.x() + self.arrow_length;
+                let half = self.arrow_length * 0.5;
+                [
+                    CanvasPoint::new(x, start.y() - half),
+                    CanvasPoint::new(x, start.y() + half),
+                ]
+            })
+    }
+
+    fn intersects(&self, viewport: CanvasRect) -> bool {
+        let [start, _] = self.endpoints();
+        let half_width = self.width * 0.5;
+        if padded(self.curve.hull(), half_width).intersects(viewport) {
+            return true;
+        }
+        self.arrow_wings().is_some_and(|[left, right]| {
+            let bounds = CanvasRect::between(left, right).union(CanvasRect::between(start, start));
+            // Стандартный miter GPUI выступает не более чем на четыре полуширины.
+            padded(bounds, MAX_MITER * half_width).intersects(viewport)
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EdgeCurve {
+    endpoints: [CanvasPoint; 2],
+    controls: [CanvasPoint; 2],
+}
+
+impl EdgeCurve {
+    fn new(endpoints: [CanvasPoint; 2], zoom: f32) -> Self {
         Self {
             endpoints,
             controls: controls(endpoints, 0.0, BACK_HANDLE * zoom),
-            width: f32::from(count).sqrt().clamp(1.0, MAX_STROKE),
         }
     }
 
@@ -93,31 +203,25 @@ impl EdgePathGeometry {
         Self {
             endpoints: self.endpoints.map(point),
             controls: self.controls.map(point),
-            width: self.width,
         }
     }
 
-    pub(crate) const fn endpoints(&self) -> [CanvasPoint; 2] {
+    const fn endpoints(&self) -> [CanvasPoint; 2] {
         self.endpoints
     }
 
-    pub(crate) const fn width(&self) -> f32 {
-        self.width
-    }
-
-    pub(crate) const fn controls(&self) -> [CanvasPoint; 2] {
-        self.controls
-    }
-
-    pub(crate) fn arrow_wings(&self) -> Option<[CanvasPoint; 2]> {
-        let [start, end] = self.endpoints;
-        // render.md §3: острие dependency находится у импортёра, ось выходит по +x.
-        (start != end).then(|| {
-            [
-                CanvasPoint::new(start.x() + ARROW_LENGTH, start.y() - 4.0),
-                CanvasPoint::new(start.x() + ARROW_LENGTH, start.y() + 4.0),
-            ]
-        })
+    fn samples(&self) -> [CanvasPoint; 5] {
+        let [a, d] = self.endpoints;
+        let [b, c] = self.controls;
+        let between = |t: f32| {
+            let u = 1.0 - t;
+            let [wa, wb, wc, wd] = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+            CanvasPoint::new(
+                wa * a.x() + wb * b.x() + wc * c.x() + wd * d.x(),
+                wa * a.y() + wb * b.y() + wc * c.y() + wd * d.y(),
+            )
+        };
+        [a, between(0.25), between(0.5), between(0.75), d]
     }
 
     fn hull(&self) -> CanvasRect {
@@ -125,19 +229,17 @@ impl EdgePathGeometry {
         let [first, last] = self.controls;
         CanvasRect::between(start, end).union(CanvasRect::between(first, last))
     }
+}
 
-    fn intersects(&self, viewport: CanvasRect) -> bool {
-        let [start, _] = self.endpoints;
-        let half_width = self.width * 0.5;
-        if padded(self.hull(), half_width).intersects(viewport) {
-            return true;
-        }
-        self.arrow_wings().is_some_and(|[left, right]| {
-            let bounds = CanvasRect::between(left, right).union(CanvasRect::between(start, start));
-            // Стандартный miter GPUI выступает не более чем на четыре полуширины.
-            padded(bounds, MAX_MITER * half_width).intersects(viewport)
-        })
-    }
+fn stroke_width(count: usize) -> f32 {
+    f32::from(u8::try_from(count).unwrap_or(25))
+        .sqrt()
+        .clamp(1.0, MAX_STROKE)
+}
+
+fn arrow_length(zoom: f32) -> f32 {
+    // render.md §3: слабая степенная зависимость от проекции единицы раскладки.
+    ARROW_LENGTH * zoom.min(1.0).powf(0.1)
 }
 
 fn controls([start, end]: [CanvasPoint; 2], bend: f32, back_cap: f32) -> [CanvasPoint; 2] {
@@ -167,17 +269,20 @@ mod tests {
     use codeview_model::RootId;
 
     use super::{
-        BACK_HANDLE, Camera, CanvasPoint, CanvasRect, EdgeGeometry, EdgePathGeometry, controls,
+        BACK_HANDLE, Camera, CanvasPoint, CanvasRect, EdgeCurve, EdgeGeometry, controls,
+        stroke_width,
     };
-    use crate::index::IndexedEdges;
+    use crate::{CanvasDelta, Selection, index::IndexedEdges};
 
     fn backwards_edge(start: CanvasPoint, end: CanvasPoint, count: usize) -> EdgeGeometry {
         let root = RootId::from_uuid(Default::default());
         EdgeGeometry {
             source: NodeId::Folder(FolderId::new(root, "source".parse().expect("папка source"))),
             target: NodeId::Folder(FolderId::new(root, "target".parse().expect("папка target"))),
-            world: EdgePathGeometry::new([start, end], count, 1.0),
+            world: EdgeCurve::new([start, end], 1.0),
             count,
+            width: stroke_width(count),
+            crowd: [0; 5],
         }
     }
 
@@ -192,7 +297,7 @@ mod tests {
 
         assert_eq!(
             IndexedEdges::new(vec![edge])
-                .visible(&Camera::default(), viewport)
+                .visible((&Camera::default(), viewport), &Selection::default())
                 .len(),
             1
         );
@@ -208,7 +313,7 @@ mod tests {
 
         assert_eq!(
             IndexedEdges::new(vec![edge])
-                .visible(&Camera::default(), viewport)
+                .visible((&Camera::default(), viewport), &Selection::default())
                 .len(),
             1
         );
@@ -237,6 +342,101 @@ mod tests {
     }
 
     #[test]
+    fn arrowhead_shrinks_then_disappears_while_the_dependency_remains_visible() {
+        let edge = backwards_edge(
+            CanvasPoint::new(0.0, 20.0),
+            CanvasPoint::new(120.0, 80.0),
+            1,
+        );
+        let viewport = CanvasRect::new(CanvasPoint::default(), 160.0, 100.0);
+        let visible = |zoom| {
+            let mut camera = Camera::default();
+            assert!(camera.zoom_by(zoom));
+            edge.visible(&camera, viewport)
+                .expect("ребро остаётся во viewport")
+        };
+        let arrow_length = |edge: crate::RenderEdge| {
+            let [wing, _] = edge.geometry.arrow_wings().expect("наконечник читаем");
+            wing.x() - edge.start().x()
+        };
+
+        assert!(arrow_length(visible(0.5)) < arrow_length(visible(1.0)));
+        assert!(visible(0.005).geometry.arrow_wings().is_none());
+    }
+
+    #[test]
+    fn overview_thins_dense_dependencies_without_dropping_an_isolated_neighbor() {
+        let (edges, camera, viewport, sources) = dense_overview();
+        let selection = Selection::default();
+        let visible = |camera: &Camera| {
+            edges
+                .visible((camera, viewport), &selection)
+                .into_iter()
+                .map(|edge| edge.source().clone())
+                .collect::<Vec<_>>()
+        };
+        let overview = visible(&camera);
+        assert_eq!(
+            overview,
+            [sources[0].clone(), sources[1].clone(), sources[9].clone()]
+        );
+
+        let mut moved = camera;
+        assert!(moved.pan_by(CanvasDelta::new(4.0, 5.0)));
+        assert_eq!(visible(&moved), overview);
+        assert!(moved.zoom_by(2000.0));
+        assert!(visible(&moved).contains(&sources[8]));
+        assert!(moved.zoom_by(0.0005));
+        assert_eq!(visible(&moved), overview);
+    }
+
+    #[test]
+    fn selecting_an_endpoint_restores_its_thinned_dependency() {
+        let (edges, camera, viewport, sources) = dense_overview();
+        let mut selection = Selection::default();
+        assert!(
+            !edges
+                .visible((&camera, viewport), &selection)
+                .iter()
+                .any(|edge| edge.source() == &sources[8])
+        );
+        selection.replace_node(sources[8].clone());
+        let selected = edges
+            .visible((&camera, viewport), &selection)
+            .into_iter()
+            .find(|edge| edge.source() == &sources[8])
+            .expect("выделенная зависимость не прореживается");
+        assert_eq!(selected.geometry.coverage(), [1.0; 5]);
+    }
+
+    fn dense_overview() -> (IndexedEdges, Camera, CanvasRect, [NodeId; 10]) {
+        let edge = |source: &str, y| {
+            let mut edge = backwards_edge(CanvasPoint::new(0.0, y), CanvasPoint::new(1000.0, y), 1);
+            edge.source = NodeId::Folder(FolderId::new(
+                RootId::from_uuid(Default::default()),
+                source.parse().expect("имя папки"),
+            ));
+            edge
+        };
+        let dense = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+        let edges: Vec<_> = (10_u16..)
+            .zip(dense)
+            .map(|(y, name)| edge(name, f32::from(y) * 8.0))
+            .chain([edge("isolated", 30_000.0)])
+            .collect();
+        let sources = edges
+            .iter()
+            .map(|edge| edge.source.clone())
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("десять связей в сцене");
+        let mut camera = Camera::default();
+        assert!(camera.zoom_by(0.002));
+        let viewport = CanvasRect::new(CanvasPoint::default(), 100.0, 640.0);
+        (IndexedEdges::new(edges), camera, viewport, sources)
+    }
+
+    #[test]
     fn backwards_edge_visibility_includes_arrow_wing_outside_endpoint_bounds() {
         let edge = backwards_edge(
             CanvasPoint::new(80.0, -2.0),
@@ -247,7 +447,7 @@ mod tests {
 
         assert_eq!(
             IndexedEdges::new(vec![edge])
-                .visible(&Camera::default(), viewport)
+                .visible((&Camera::default(), viewport), &Selection::default())
                 .len(),
             1
         );

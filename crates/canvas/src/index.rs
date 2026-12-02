@@ -2,8 +2,8 @@ use codeview_graph::NodeId;
 use rstar::{AABB, PointDistance, RTree, RTreeObject};
 
 use crate::{
-    Camera, CanvasPoint, CanvasRect, RenderEdge,
-    edge_geometry::{EDGE_SCREEN_MARGIN, EdgeGeometry, padded},
+    Camera, CanvasPoint, CanvasRect, RenderEdge, Selection,
+    edge_geometry::{EDGE_SCREEN_MARGIN, EdgeFrame, EdgeGeometry, crowd, padded},
 };
 
 #[derive(Debug, Default)]
@@ -27,7 +27,8 @@ impl RTreeObject for EdgeBounds {
 }
 
 impl IndexedEdges {
-    pub(crate) fn new(edges: Vec<EdgeGeometry>) -> Self {
+    pub(crate) fn new(mut edges: Vec<EdgeGeometry>) -> Self {
+        crowd::mark(&mut edges);
         let bounds = RTree::bulk_load(
             edges
                 .iter()
@@ -41,8 +42,14 @@ impl IndexedEdges {
         Self { edges, bounds }
     }
 
-    pub(crate) fn visible(&self, camera: &Camera, viewport: CanvasRect) -> Vec<RenderEdge> {
+    pub(crate) fn visible(
+        &self,
+        (camera, viewport): (&Camera, CanvasRect),
+        selection: &Selection,
+    ) -> Vec<RenderEdge> {
         let query = envelope(padded(viewport, EDGE_SCREEN_MARGIN).to_world(camera));
+        let crowd = crowd::CrowdCoverage::new(camera.zoom());
+        let frame = EdgeFrame::new(camera, viewport);
         let mut positions: Vec<_> = self
             .bounds
             .locate_in_envelope_intersecting(&query)
@@ -51,7 +58,10 @@ impl IndexedEdges {
         positions.sort_unstable();
         positions
             .into_iter()
-            .filter_map(|position| self.edges.get(position)?.visible(camera, viewport))
+            .filter_map(|position| {
+                let edge = self.edges.get(position)?;
+                edge.visible_with(&frame, edge.coverage(&crowd, selection)?)
+            })
             .collect()
     }
 }

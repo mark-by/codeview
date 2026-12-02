@@ -189,7 +189,9 @@ fn prepare_edges(input: &Prepare<'_>) -> Vec<RenderEdge> {
     if !input.dependencies_visible {
         return Vec::new();
     }
-    input.edges.visible(input.camera, input.viewport.bounds())
+    input
+        .edges
+        .visible((input.camera, input.viewport.bounds()), input.selection)
 }
 
 fn node_depth(id: &NodeId) -> usize {
