@@ -113,12 +113,8 @@ impl<'a> EdgeInk<'a> {
                 if coverage[0] >= MIN_COVERAGE {
                     let mut solid = self.stroke();
                     curve.stroke(&mut solid);
-                    if let Some(wings) = arrow {
-                        stroke_arrow(&mut solid, geometry.endpoints()[0], wings);
-                    }
                     paths.extend(self.finish(solid, coverage[0]));
                 }
-                return;
             }
             None => {
                 paths.extend(
@@ -127,10 +123,13 @@ impl<'a> EdgeInk<'a> {
                 );
             }
         }
-        if let Some(wings) = arrow {
-            let mut solid = self.stroke();
-            stroke_arrow(&mut solid, geometry.endpoints()[0], wings);
-            paths.extend(self.finish(solid, coverage[0]));
+        if let Some([left, right]) = arrow {
+            let mut head = PathBuilder::fill();
+            head.move_to(to_gpui(left));
+            head.line_to(to_gpui(geometry.endpoints()[0]));
+            head.line_to(to_gpui(right));
+            head.close();
+            paths.extend(self.finish(head, coverage[0]));
         }
     }
 
@@ -190,12 +189,6 @@ impl<'a> EdgeInk<'a> {
             }
         }
     }
-}
-
-fn stroke_arrow(builder: &mut PathBuilder, start: CanvasPoint, [left, right]: [CanvasPoint; 2]) {
-    builder.move_to(to_gpui(left));
-    builder.line_to(to_gpui(start));
-    builder.line_to(to_gpui(right));
 }
 
 fn covered_spans(
@@ -336,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn diagonal_dependencies_paint_the_arrow_at_the_importer_in_both_directions() {
+    fn diagonal_dependencies_fill_the_arrow_at_the_importer_in_both_directions() {
         for (start_x, end_x, wing_x) in [(20.0, 140.0, 28.0), (140.0, 20.0, 148.0)] {
             let edge = edge(
                 [
@@ -366,6 +359,23 @@ mod tests {
                     "нет конца крыла стрелки у ({wing_x}, {wing_y}) для {start_x} → {end_x}",
                 );
             }
+            // Выше штриха ребра есть только прямые стороны наконечника.
+            // Луч идёт от заведомо пустой точки за основанием к точке внутри.
+            let mut crossings = Vec::new();
+            let y = 17.5;
+            for curve in curves {
+                if curve.p0.y <= y && y < curve.p1.y {
+                    let t = (y - curve.p0.y) / (curve.p1.y - curve.p0.y);
+                    let x = (curve.p1.x - curve.p0.x).mul_add(t, curve.p0.x);
+                    if (start_x + 6.5..start_x + 10.0).contains(&x) {
+                        crossings.push(x);
+                    }
+                }
+            }
+            crossings.sort_unstable_by(f32::total_cmp);
+            // GPUI может включить одну границу в несколько тайлов.
+            crossings.dedup_by(|a, b| (*a - *b).abs() < 0.001);
+            assert_eq!(crossings.len() % 2, 1, "внутри стрелки нет заливки");
         }
     }
 }
