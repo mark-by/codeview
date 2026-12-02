@@ -15,6 +15,11 @@ pub(crate) const EDIT_WIDTH: u32 = 111 * EDIT_SCALE;
 const EDIT_ROW: f64 = 2.3 * EDIT_SCALE as f64;
 const EXTRA_ROWS: f64 = 1.2;
 pub(crate) const EDIT_TOP: f32 = (EXTRA_ROWS * EDIT_ROW) as f32;
+pub(crate) const EDIT_DETAIL_ZOOM: f32 = 8.0 / EDIT_ROW as f32;
+
+pub(crate) fn edit_row_center(index: usize) -> f32 {
+    (EDIT_ROW as f32).mul_add(index as f32 + 0.5, EDIT_TOP - 1.0)
+}
 
 pub(crate) fn edit_size(lines: usize) -> codeview_layout::Extent {
     codeview_layout::Extent::measured(
@@ -43,6 +48,7 @@ pub(super) enum SourceRows {
 pub(super) struct SourceGeometry {
     content: Bounds<Pixels>,
     clip: Bounds<Pixels>,
+    card_right: Pixels,
     row: Pixels,
     row_limit: usize,
     marker_lane: Pixels,
@@ -68,7 +74,7 @@ impl SourceGeometry {
             SourceRows::Edit { count, zoom } => {
                 // Layout уже выделил место каждой строке. Округление экрана
                 // может обрезать край последней строки, но не убрать её целиком.
-                content.origin.y = bounds.top() + px(EDIT_TOP * zoom - 2.0 * zoom.min(1.0));
+                content.origin.y = bounds.top() + px((EDIT_TOP - 1.0) * zoom - zoom.min(1.0));
                 content.size.height = (bounds.bottom() - content.top()).max(px(0.0));
                 (px(EDIT_ROW as f32 * zoom), count, count)
             }
@@ -83,6 +89,7 @@ impl SourceGeometry {
         Self {
             content,
             clip,
+            card_right: bounds.right(),
             row,
             row_limit,
             marker_lane,
@@ -134,6 +141,32 @@ impl SourceGeometry {
         .intersect(&self.clip)
     }
 
+    pub(super) fn dependency_marks<'a>(
+        &'a self,
+        dependencies: &'a [usize],
+        rows: Range<usize>,
+    ) -> impl Iterator<Item = Bounds<Pixels>> + 'a {
+        let first = dependencies.partition_point(|&row| row < rows.start);
+        let last = dependencies.partition_point(|&row| row < rows.end);
+        dependencies
+            .get(first..last)
+            .into_iter()
+            .flatten()
+            .filter_map(|&row| self.dependency_mark(row))
+    }
+
+    fn dependency_mark(&self, index: usize) -> Option<Bounds<Pixels>> {
+        let bounds = Bounds::from_corners(
+            point(self.code_x.min(self.card_right), self.y(index)),
+            point(
+                self.card_right,
+                (self.y(index) + self.row).min(self.content.bottom()),
+            ),
+        )
+        .intersect(&self.clip);
+        (bounds.size.width > px(0.0) && bounds.size.height > px(0.0)).then_some(bounds)
+    }
+
     pub(super) fn marker(&self, rows: Range<usize>) -> Bounds<Pixels> {
         Bounds::from_corners(
             point(self.content.left(), self.y(rows.start)),
@@ -158,6 +191,38 @@ impl SourceGeometry {
 mod tests {
     use super::{SourceGeometry, SourceRows};
     use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn dependency_marks_align_with_code_rows_and_clip_to_viewport() {
+        let body = Bounds::new(point(px(100.), px(10.)), size(px(200.), px(150.)));
+        let clip = Bounds::new(point(px(145.), px(65.)), size(px(115.), px(31.)));
+        let geometry = SourceGeometry::new(
+            body,
+            clip,
+            px(16.),
+            px(8.),
+            SourceRows::Edit {
+                count: 6,
+                zoom: 1.0,
+            },
+        );
+
+        assert_eq!(
+            geometry
+                .dependency_marks(&[0, 1, 3, 5], geometry.visible_rows())
+                .collect::<Vec<_>>(),
+            [
+                Bounds::from_corners(
+                    point(px(145.), px(65.)),
+                    point(px(260.), geometry.code_row(1).bottom()),
+                ),
+                Bounds::from_corners(
+                    point(px(145.), geometry.code_row(3).top()),
+                    point(px(260.), px(96.)),
+                ),
+            ],
+        );
+    }
 
     #[test]
     fn gutter_runs_touch_at_row_boundaries_and_keep_clean_rows_empty() {

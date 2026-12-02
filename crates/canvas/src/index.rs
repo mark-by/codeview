@@ -50,6 +50,7 @@ impl IndexedEdges {
         let query = envelope(padded(viewport, EDGE_SCREEN_MARGIN).to_world(camera));
         let crowd = crowd::CrowdCoverage::new(camera.zoom());
         let frame = EdgeFrame::new(camera, viewport);
+        let selection = selection.for_edges();
         let mut positions: Vec<_> = self
             .bounds
             .locate_in_envelope_intersecting(&query)

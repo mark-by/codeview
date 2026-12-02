@@ -158,6 +158,7 @@ impl SourceExcerpt {
         excerpt.line_offsets = std::iter::once(0)
             .chain(source.match_indices('\n').map(|(index, _)| index + 1))
             .take(excerpt.lines.len())
+            .chain(std::iter::once(source.len()))
             .collect();
         excerpt
     }
@@ -197,7 +198,19 @@ impl SourceExcerpt {
     }
 
     pub(crate) fn line_offset(&self, index: usize) -> Option<usize> {
-        self.line_offsets.get(index).copied()
+        let (_, starts) = self.line_offsets.split_last()?;
+        starts.get(index).copied()
+    }
+
+    pub(crate) fn reference_row(&self, range: codeview_model::TextRange) -> Option<usize> {
+        let (&end, starts) = self.line_offsets.split_last()?;
+        let byte = range.start().get() as usize;
+        if byte >= end || range.end().get() as usize > end {
+            return None;
+        }
+        starts
+            .partition_point(|&start| start <= byte)
+            .checked_sub(1)
     }
 
     /// Заменяет метки строк. Диапазоны должны идти по порядку, без пересечений.
@@ -253,6 +266,21 @@ impl SourceExcerpt {
 #[cfg(test)]
 mod tests {
     use super::{LineChange, SourceExcerpt, SourceSpan, SyntaxClass, SyntaxRole};
+
+    #[test]
+    fn references_use_only_rows_with_known_document_offsets() {
+        use codeview_model::{ByteOffset, TextRange};
+
+        let range =
+            |start, end| TextRange::new(ByteOffset::new(start), ByteOffset::new(end)).unwrap();
+        let excerpt = SourceExcerpt::for_path("猫\r\nb\n", "a.md");
+        assert_eq!(excerpt.reference_row(range(5, 6)), Some(1));
+        assert_eq!(excerpt.reference_row(range(6, 8)), None);
+        assert_eq!(excerpt.reference_row(range(7, 7)), None);
+        assert_eq!(excerpt.line_offset(2), None);
+        let unlocated = SourceExcerpt::from_lines(excerpt.lines().to_vec());
+        assert_eq!(unlocated.reference_row(range(0, 1)), None);
+    }
 
     #[test]
     fn wrapped_rows_keep_utf8_offsets_tab_stops_and_change_ranges() {

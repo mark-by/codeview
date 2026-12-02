@@ -16,6 +16,9 @@ rstar.workspace = true
 smallvec.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
 [[bench]]
 name = "viewport_prepare"
 harness = false

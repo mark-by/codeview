@@ -12,7 +12,21 @@ pub struct Selection {
     file_anchor: Option<FileId>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum EdgeSelection<'a> {
+    Overview(&'a Selection),
+    Files(&'a BTreeSet<FileId>),
+}
+
 impl Selection {
+    pub(crate) fn for_edges(&self) -> EdgeSelection<'_> {
+        if self.files.is_empty() {
+            EdgeSelection::Overview(self)
+        } else {
+            EdgeSelection::Files(&self.files)
+        }
+    }
+
     /// Заменяет выделение любым видимым узлом.
     pub fn replace_node(&mut self, node: NodeId) {
         self.files.clear();

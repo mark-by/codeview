@@ -28,6 +28,7 @@ pub struct RenderNode {
     pub(crate) collapsed: bool,
     pub(crate) dirty_folder: bool,
     pub(crate) source: Option<Arc<SourceExcerpt>>,
+    pub(crate) dependency_rows: Option<Arc<[usize]>>,
 }
 
 impl RenderNode {
@@ -75,6 +76,11 @@ impl RenderNode {
     pub fn source(&self) -> Option<&SourceExcerpt> {
         self.source.as_deref()
     }
+
+    /// Уникальные индексы строк с видимыми исходящими связями, с нуля.
+    pub fn dependency_rows(&self) -> &[usize] {
+        self.dependency_rows.as_deref().unwrap_or_default()
+    }
 }
 
 /// Агрегированная направленная связь между видимыми endpoints.
@@ -85,6 +91,7 @@ pub struct RenderEdge {
     pub(crate) world_endpoints: [CanvasPoint; 2],
     pub(crate) geometry: EdgePathGeometry,
     pub(crate) count: usize,
+    pub(crate) source_row: Option<usize>,
 }
 
 impl RenderEdge {
@@ -98,7 +105,7 @@ impl RenderEdge {
         &self.target
     }
 
-    /// Правая середина источника.
+    /// Правая граница источника на уровне строки или середины свёрнутого узла.
     pub const fn start(&self) -> CanvasPoint {
         self.geometry.endpoints()[0]
     }
@@ -111,5 +118,10 @@ impl RenderEdge {
     /// Число исходных зависимостей после display filters.
     pub const fn count(&self) -> usize {
         self.count
+    }
+
+    /// Индекс строки импортёра с нуля, если она представлена на карточке.
+    pub const fn source_row(&self) -> Option<usize> {
+        self.source_row
     }
 }

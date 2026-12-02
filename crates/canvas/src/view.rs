@@ -6,7 +6,7 @@ use gpui_kit::component::{ActiveTheme, StyledExt as _, ThemeStyled as _};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
 use crate::{
-    CanvasContent, CanvasMode, CanvasScene, CanvasState, CanvasTool, CodeRow, Viewport,
+    CanvasContent, CanvasMode, CanvasScene, CanvasState, CanvasTool, CodeRow, Selection, Viewport,
     card_source::CodeTargets, edge::EdgeLayer, graph_labels, interaction::DragState,
     node::render_node, surface::CanvasSurface,
 };
@@ -96,6 +96,16 @@ impl CanvasView {
     /// Возвращает доменное состояние; владелец вызывает `notify` или `refresh`.
     pub const fn state_mut(&mut self) -> &mut CanvasState {
         &mut self.state
+    }
+
+    /// Меняет выделение и сразу обновляет видимые узлы и связи.
+    pub fn update_selection(
+        &mut self,
+        update: impl FnOnce(&mut Selection),
+        cx: &mut Context<'_, Self>,
+    ) {
+        update(self.state.selection_mut());
+        self.refresh(cx);
     }
 
     /// Возвращает состояние загрузки содержимого.

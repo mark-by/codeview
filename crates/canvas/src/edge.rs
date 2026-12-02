@@ -107,7 +107,12 @@ impl<'a> EdgeInk<'a> {
         let curve = Cubic::from_geometry(geometry);
         let coverage = geometry.coverage();
         let arrow = geometry.arrow_wings();
-        match MiddleFade::for_layout_endpoints(self.edge.world_endpoints) {
+        let fade = if geometry.is_file_focused() {
+            None
+        } else {
+            MiddleFade::for_layout_endpoints(self.edge.world_endpoints)
+        };
+        match fade {
             Some(fade) => paths.extend(self.faded(curve, fade)),
             None if coverage == [coverage[0]; 5] => {
                 if coverage[0] >= MIN_COVERAGE {
@@ -251,6 +256,7 @@ mod tests {
             geometry: EdgePathGeometry::new(endpoints, zoom, [1.0; 5]),
             world_endpoints,
             count: 1,
+            source_row: None,
         }
     }
 
@@ -300,6 +306,33 @@ mod tests {
         let mut paths = Vec::new();
         EdgeInk::new(edge, bounds).append(&mut paths);
         paths
+    }
+
+    #[test]
+    fn file_focus_paints_one_continuous_full_coverage_stroke_on_a_long_dependency() {
+        let edge = crate::edge_geometry::tests::focused_long_edge();
+        let bounds = Bounds::new(point(px(10.0), px(0.0)), size(px(720.0), px(40.0)));
+        let mut paints = Vec::new();
+        for (path, kept) in paths(&edge, bounds) {
+            PaintedPath::new(
+                path,
+                1.0,
+                ContentMask { bounds },
+                black().opacity(kept).into(),
+            )
+            .append_to(&mut paints, &mut Vec::new(), &mut Vec::new());
+        }
+        assert!(
+            paints.iter().any(|paint| {
+                paint.bounds.left().0 <= 10.1
+                    && paint.bounds.right().0 >= 709.0
+                    && paint
+                        .color
+                        .as_solid()
+                        .is_some_and(|ink| (ink.a - 1.0).abs() < f32::EPSILON)
+            }),
+            "нет сплошного штриха от начала до конца"
+        );
     }
 
     #[test]

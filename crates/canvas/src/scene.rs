@@ -169,7 +169,8 @@ impl CanvasScene {
         if layout_changed {
             self.spatial = spatial_nodes(&self.projection, layout);
             self.folder_frames = FolderFrames::new(&self.projection, self.mode);
-            self.edges = IndexedEdges::new(EdgeGeometry::build(&self.projection, layout));
+            let sources = (self.mode == CanvasMode::Graph).then_some(self.sources.as_ref());
+            self.edges = IndexedEdges::new(EdgeGeometry::build(&self.projection, layout, sources));
         }
         self.snapshot = Arc::new(RenderSnapshot::prepare(Prepare {
             folder_frames: &self.folder_frames,

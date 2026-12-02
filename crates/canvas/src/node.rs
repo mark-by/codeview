@@ -99,7 +99,17 @@ pub(crate) fn render_node(
                             .filter(|_| !strips)
                             .map(|targets| (file.clone(), targets.clone()));
                         card.child(crate::card_source::render(
-                            source, zoom, strips, true, targets, cx,
+                            source,
+                            Some(crate::card_source::GraphSource {
+                                zoom,
+                                strips,
+                                targets,
+                                dependency_rows: node
+                                    .dependency_rows
+                                    .as_ref()
+                                    .map(std::sync::Arc::clone),
+                            }),
+                            cx,
                         ))
                     },
                 )
@@ -114,11 +124,7 @@ pub(crate) fn render_node(
             })
             .when_some(
                 node.source.as_ref().map(std::sync::Arc::clone),
-                |card, source| {
-                    card.child(crate::card_source::render(
-                        source, 1.0, false, false, None, cx,
-                    ))
-                },
+                |card, source| card.child(crate::card_source::render(source, None, cx)),
             )
     }
 }

@@ -10,6 +10,7 @@ use rstar::RTree;
 
 use crate::{
     Camera, CanvasMode, CanvasPoint, CanvasRect, Selection, SourceExcerpt, Viewport,
+    card_source::EDIT_DETAIL_ZOOM,
     folder_frames::FolderFrames,
     index::{IndexedEdges, IndexedNode, envelope},
     primitives::{NodeDetail, RenderEdge, RenderNode},
@@ -60,6 +61,9 @@ impl RenderSnapshot {
         }
         nodes.sort_by(|a, b| a.depth.cmp(&b.depth).then_with(|| a.id.cmp(&b.id)));
         let edges = prepare_edges(&input);
+        if input.mode == CanvasMode::Graph && input.camera.zoom() >= EDIT_DETAIL_ZOOM {
+            assign_dependency_rows(&mut nodes, &edges);
+        }
         let content = input
             .layout
             .rects()
@@ -172,6 +176,30 @@ fn make_node(id: NodeId, bounds: CanvasRect, input: &Prepare<'_>) -> RenderNode 
         collapsed,
         dirty_folder,
         source,
+        dependency_rows: None,
+    }
+}
+
+fn assign_dependency_rows(nodes: &mut [RenderNode], edges: &[RenderEdge]) {
+    let mut by_importer = BTreeMap::<_, smallvec::SmallVec<[usize; 4]>>::new();
+    for edge in edges {
+        let Some(row) = edge.source_row() else {
+            continue;
+        };
+        let id = edge.source();
+        let depth = node_depth(id);
+        if let Ok(index) = nodes.binary_search_by(|node| (node.depth, &node.id).cmp(&(depth, id)))
+            && nodes.get(index).is_some_and(|node| node.source.is_some())
+        {
+            by_importer.entry(index).or_default().push(row);
+        }
+    }
+    for (index, mut rows) in by_importer {
+        rows.sort_unstable();
+        rows.dedup();
+        if let Some(node) = nodes.get_mut(index) {
+            node.dependency_rows = Some(Arc::from(rows.as_slice()));
+        }
     }
 }
 

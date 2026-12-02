@@ -239,6 +239,7 @@ mod tests {
             collapsed: false,
             dirty_folder: false,
             source: None,
+            dependency_rows: None,
         }
     }
 

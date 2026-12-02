@@ -37,19 +37,17 @@ impl CodeView {
             return;
         }
         self.canvas.update(cx, |canvas, cx| {
-            if change == SelectionChange::Replaced {
-                canvas.state_mut().selection_mut().clear();
-                canvas
-                    .state_mut()
-                    .selection_mut()
-                    .replace_symbol(target.id().clone());
-            } else {
-                canvas
-                    .state_mut()
-                    .selection_mut()
-                    .toggle_symbol(target.id().clone());
-            }
-            cx.notify();
+            canvas.update_selection(
+                |selection| {
+                    if change == SelectionChange::Replaced {
+                        selection.clear();
+                        selection.replace_symbol(target.id().clone());
+                    } else {
+                        selection.toggle_symbol(target.id().clone());
+                    }
+                },
+                cx,
+            );
         });
         self.symbol_error = None;
         let generation = self.symbols.generation();
@@ -223,8 +221,7 @@ impl CodeView {
         self.symbols.clear();
         self.symbol_error = None;
         self.canvas.update(cx, |canvas, cx| {
-            canvas.state_mut().selection_mut().clear();
-            cx.notify();
+            canvas.update_selection(codeview_canvas::Selection::clear, cx);
         });
         cx.notify();
     }

@@ -3,12 +3,17 @@ use std::{collections::BTreeMap, sync::Arc};
 use codeview_graph::{ByteSize, FileGraph, FolderId, GraphDelta, NodeId, StaticGraph};
 use codeview_model::{
     ByteOffset, DependencyRecord, DependencyTarget, FileId, GraphRevision, RelativePath, RootId,
-    TextRange,
+    SymbolId, TextRange,
+};
+use gpui_kit::{
+    App, AppContext as _, Bounds, HeadlessAppContext, InputEvent as _, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoopTextSystem, Window, WindowBounds,
+    WindowOptions, assets::Assets, div, point, prelude::*, px, size, test::TestWindowExt as _,
 };
 
 use crate::{
-    Camera, CanvasDelta, CanvasMode, CanvasPoint, CanvasRect, CanvasScene, CanvasState, NodeDetail,
-    SourceExcerpt, Viewport,
+    Camera, CanvasDelta, CanvasMode, CanvasPoint, CanvasRect, CanvasScene, CanvasState, CanvasView,
+    NodeDetail, SourceExcerpt, Viewport,
 };
 
 struct Fixture {
@@ -85,6 +90,50 @@ fn fixture(mode: CanvasMode, expanded: bool) -> Fixture {
         c,
         src,
         other,
+    }
+}
+
+#[test]
+fn repeated_references_leave_each_displayed_source_row_but_share_a_file_target() {
+    let a = file("README.md");
+    let b = file("guide.md");
+    let text = "# 猫\r\n[one](guide.md) [two](guide.md)\r\n\r\n[last](guide.md)";
+    let references = text.match_indices('[').enumerate().map(|(key, (byte, _))| {
+        let start = u32::try_from(byte).unwrap();
+        let range = TextRange::new(ByteOffset::new(start), ByteOffset::new(start + 1)).unwrap();
+        (
+            u32::try_from(key).unwrap(),
+            DependencyRecord::new(a.clone(), "guide.md".into(), range)
+                .with_target(DependencyTarget::Resolved(b.clone())),
+        )
+    });
+    let mut delta = GraphDelta::default();
+    delta.set_file(
+        a.clone(),
+        FileGraph::new(ByteSize::new(60), references.collect()),
+    );
+    delta.set_file(
+        b.clone(),
+        FileGraph::new(ByteSize::new(12), BTreeMap::new()),
+    );
+    let mut graph = StaticGraph::default();
+    graph.apply(GraphRevision::INITIAL, delta).unwrap();
+    let sources = [(a.clone(), Arc::new(SourceExcerpt::new(text)))].into();
+    let scene = CanvasScene::new(Arc::new(graph), sources, Viewport::new(4000., 4000.)).unwrap();
+    let snapshot = scene.snapshot();
+    let bounds = |file| CanvasRect::from_world(scene.node(&NodeId::File(file)).unwrap());
+    let (source, target) = (bounds(a), bounds(b));
+    let mut routes = snapshot.edges().to_vec();
+    routes.sort_by(|a, b| a.start().y().total_cmp(&b.start().y()));
+    assert_eq!(routes.len(), 2);
+    for (edge, (local_y, count)) in routes.iter().zip([(54.89, 2), (96.29, 1)]) {
+        assert_eq!(edge.count(), count);
+        assert!((edge.start().x() - source.right()).abs() < 0.001);
+        assert!((edge.start().y() - source.origin().y() - local_y).abs() < 0.001);
+        assert_eq!(
+            edge.end(),
+            CanvasPoint::new(target.origin().x(), target.center().y())
+        );
     }
 }
 
@@ -367,4 +416,272 @@ impl Fixture {
             .refresh(&self.state, viewport)
             .expect("full graph");
     }
+}
+
+#[test]
+fn dependency_marks_follow_visible_importer_rows_not_matching_text_or_targets() {
+    let a = file("importer.js");
+    let b = file("dep.js");
+    let c = file("other.js");
+    let text = "// './dep.js'\nimport './dep.js'; import './dep.js';\nimport './other.js';\nimport './dep.js';";
+    let mut delta = GraphDelta::default();
+    let references = text
+        .match_indices("'./")
+        .skip(1)
+        .zip([&b, &b, &c, &b])
+        .zip(1..)
+        .map(|(((start, _), target), id)| {
+            let range = TextRange::new(
+                ByteOffset::new(u32::try_from(start).expect("начало ссылки")),
+                ByteOffset::new(u32::try_from(start + 1).expect("конец ссылки")),
+            )
+            .expect("диапазон ссылки");
+            let reference = DependencyRecord::new(a.clone(), "dep".into(), range)
+                .with_target(DependencyTarget::Resolved(target.clone()));
+            (id, reference)
+        })
+        .collect();
+    delta.set_file(a.clone(), FileGraph::new(ByteSize::new(100), references));
+    for file in [&b, &c] {
+        delta.set_file(
+            file.clone(),
+            FileGraph::new(ByteSize::new(10), BTreeMap::new()),
+        );
+    }
+    let mut graph = StaticGraph::default();
+    graph.apply(GraphRevision::INITIAL, delta).expect("граф");
+    let sources = [&a, &b, &c]
+        .into_iter()
+        .map(|file| (file.clone(), Arc::new(SourceExcerpt::new(text))))
+        .collect();
+    let viewport = Viewport::new(5000.0, 1000.0);
+    let mut scene = CanvasScene::new(Arc::new(graph), sources, viewport).expect("сцена");
+    let mut state = CanvasState::default();
+    let assert_rows = |scene: &CanvasScene, expected: &[usize]| {
+        let snapshot = scene.snapshot();
+        let rows = |file: &FileId| {
+            snapshot
+                .nodes()
+                .iter()
+                .find(|node| node.id() == &NodeId::File(file.clone()))
+                .expect("видимая карточка")
+                .dependency_rows()
+        };
+        assert_eq!(rows(&a), expected);
+        assert!(rows(&b).is_empty() && rows(&c).is_empty());
+    };
+
+    assert_rows(&scene, &[1, 2, 3]);
+    let importer = scene
+        .snapshot()
+        .nodes()
+        .iter()
+        .find(|node| node.id() == &NodeId::File(a.clone()))
+        .expect("видимый импортёр")
+        .bounds();
+    assert!(state.camera_mut().pan_by(CanvasDelta::new(
+        -importer.origin().x(),
+        -importer.origin().y(),
+    )));
+    scene
+        .refresh(
+            &state,
+            Viewport::new(importer.width() / 2.0, importer.height()),
+        )
+        .expect("видна только левая часть карточки");
+    let snapshot = scene.snapshot();
+    let importer = snapshot
+        .nodes()
+        .iter()
+        .find(|node| node.id() == &NodeId::File(a.clone()))
+        .expect("карточка по-прежнему видна");
+    assert!(snapshot.edges().is_empty() && importer.dependency_rows().is_empty());
+    *state.camera_mut() = Camera::default();
+    state.selection_mut().replace_file(b.clone());
+    scene.refresh(&state, viewport).expect("выбор цели");
+    assert_rows(&scene, &[1, 3]);
+    state.selection_mut().clear();
+    state
+        .filters_mut()
+        .display_mut()
+        .set_dependencies_visible(false);
+    scene.refresh(&state, viewport).expect("выключение рёбер");
+    assert_rows(&scene, &[]);
+    state
+        .filters_mut()
+        .display_mut()
+        .set_dependencies_visible(true);
+    assert!(state.camera_mut().zoom_by(0.25));
+    scene.refresh(&state, viewport).expect("отдаление");
+    assert_rows(&scene, &[]);
+}
+
+#[test]
+fn file_clicks_focus_incident_edges_until_selection_is_cleared() {
+    let Fixture {
+        scene,
+        state,
+        a,
+        b,
+        c,
+        ..
+    } = fixture(CanvasMode::Graph, true);
+    let symbol = SymbolId::new(a.clone(), vec!["run".into()]).expect("символ run");
+    let [a, b, c] = [a, b, c].map(NodeId::File);
+    let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(Assets));
+    let mut canvas = None;
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::bind_keys(cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1024.0), px(768.0)),
+                ))),
+                show: false,
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                let view = cx.new(|cx| {
+                    let mut view = CanvasView::new(window, cx);
+                    view.scene = Some(scene);
+                    view.state = state;
+                    view.fit_all(cx);
+                    view
+                });
+                canvas = Some(view.clone());
+                cx.new(|_| FittedCanvas(view))
+            },
+        )
+        .expect("headless canvas")
+    });
+    let view = canvas.expect("canvas created");
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let pairs = |cx: &App| {
+            view.read(cx)
+                .snapshot()
+                .expect("canvas frame")
+                .edges()
+                .iter()
+                .map(|edge| (edge.source().clone(), edge.target().clone()))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let center = |cx: &App, id: &NodeId| {
+            let canvas = view.read(cx);
+            let snapshot = canvas.snapshot().expect("canvas frame");
+            snapshot
+                .nodes()
+                .iter()
+                .find(|node| node.id() == id)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing {id:?}: viewport {:?}; nodes {:?}",
+                        canvas.viewport,
+                        snapshot.nodes()
+                    )
+                })
+                .bounds()
+                .center()
+        };
+        let all = [(a.clone(), c.clone()), (b.clone(), c.clone())].into();
+        assert_eq!(pairs(cx), all);
+        let a_center = center(cx, &a);
+        let b_center = center(cx, &b);
+        click(window, cx, a_center, Modifiers::default());
+        assert_eq!(pairs(cx), [(a.clone(), c.clone())].into());
+
+        let is_mac = cx.platform_info().is_mac();
+        let secondary = Modifiers {
+            platform: is_mac,
+            control: !is_mac,
+            ..Default::default()
+        };
+        click(window, cx, b_center, secondary);
+        assert_eq!(pairs(cx), all);
+        click(window, cx, a_center, secondary);
+        assert_eq!(pairs(cx), [(b.clone(), c.clone())].into());
+        view.update(cx, |view, cx| view.set_dependencies_visible(false, cx));
+        assert!(pairs(cx).is_empty());
+        view.update(cx, |view, cx| view.set_dependencies_visible(true, cx));
+        assert_eq!(pairs(cx), [(b.clone(), c.clone())].into());
+        window.press("escape", cx);
+        assert_eq!(pairs(cx), all);
+
+        click(window, cx, a_center, Modifiers::default());
+        assert_eq!(pairs(cx), [(a.clone(), c.clone())].into());
+        click(
+            window,
+            cx,
+            CanvasPoint::new(990.0, 40.0),
+            Modifiers::default(),
+        );
+        assert_eq!(pairs(cx), all);
+
+        click(window, cx, a_center, Modifiers::default());
+        assert_eq!(pairs(cx), [(a.clone(), c)].into());
+        view.update(cx, |view, cx| {
+            view.update_selection(
+                |selection| {
+                    selection.clear();
+                    selection.replace_symbol(symbol);
+                },
+                cx,
+            );
+        });
+        assert_eq!(pairs(cx), all, "замена выбора символом возвращает обзор");
+    })
+    .expect("dispatch selection events");
+}
+
+struct FittedCanvas(gpui_kit::Entity<CanvasView>);
+
+impl Render for FittedCanvas {
+    fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<'_, Self>) -> impl IntoElement {
+        div()
+            .w(px(1024.0))
+            .h(px(768.0))
+            .flex()
+            .flex_col()
+            .child(self.0.clone())
+    }
+}
+
+fn click(window: &mut Window, cx: &mut App, center: CanvasPoint, modifiers: Modifiers) {
+    let position = point(px(center.x()), px(center.y()));
+    window.dispatch_event(
+        MouseMoveEvent {
+            position,
+            modifiers,
+            pressed_button: None,
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.render_frame(cx);
+    window.dispatch_event(
+        MouseDownEvent {
+            position,
+            modifiers,
+            button: MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.dispatch_event(
+        MouseUpEvent {
+            position,
+            modifiers,
+            button: MouseButton::Left,
+            click_count: 1,
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.render_frame(cx);
 }

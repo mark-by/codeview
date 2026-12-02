@@ -6,13 +6,16 @@ use smallvec::SmallVec;
 
 use crate::{
     LineChange, SourceExcerpt, SourceLine,
+    palette::dependency_edge,
     source::{SyntaxClass, code_paper},
 };
 
 mod geometry;
 mod tail;
 
-pub(crate) use geometry::{BODY_INSETS, EDIT_WIDTH, column_advance, edit_size};
+pub(crate) use geometry::{
+    BODY_INSETS, EDIT_DETAIL_ZOOM, EDIT_WIDTH, column_advance, edit_row_center, edit_size,
+};
 use geometry::{SourceGeometry, SourceRows};
 
 pub(crate) type CodeTargets =
@@ -120,6 +123,7 @@ struct CardSource {
     font: Font,
     font_size: Pixels,
     targets: Option<(FileId, CodeTargets)>,
+    dependency_rows: Option<Arc<[usize]>>,
 }
 
 impl CardSource {
@@ -170,6 +174,9 @@ impl CardSource {
         let theme = cx.theme();
         let (added, modified, number_ink) = (theme.success, theme.info, theme.muted_foreground);
         let rows = geometry.visible_rows();
+        frame
+            .marks
+            .extend(self.dependency_marks(&geometry, rows.clone()));
         if geometry.marker(rows.clone()).size.width > px(0.0) {
             for (range, change) in self.source.line_change_runs(rows.clone()) {
                 let color = match change {
@@ -288,6 +295,22 @@ impl CardSource {
         }
         frame
     }
+
+    fn dependency_marks<'a>(
+        &'a self,
+        geometry: &'a SourceGeometry,
+        rows: Range<usize>,
+    ) -> impl Iterator<Item = (Bounds<Pixels>, Hsla)> + 'a {
+        let dependencies = self
+            .dependency_rows
+            .as_deref()
+            .filter(|_| !self.strips)
+            .unwrap_or_default();
+        let color = dependency_edge().opacity(0.55);
+        geometry
+            .dependency_marks(dependencies, rows)
+            .map(move |bounds| (bounds, color))
+    }
 }
 
 fn target_bounds(
@@ -338,22 +361,39 @@ fn shaped_extent(shaped: &LineLayout, range: Range<usize>) -> Option<(Pixels, Pi
     Some((left, right))
 }
 
-pub(crate) fn render(
+pub(super) struct GraphSource {
+    pub(super) zoom: f32,
+    pub(super) strips: bool,
+    pub(super) targets: Option<(FileId, CodeTargets)>,
+    pub(super) dependency_rows: Option<Arc<[usize]>>,
+}
+
+pub(super) fn render(
     source: Arc<SourceExcerpt>,
-    zoom: f32,
-    strips: bool,
-    graph: bool,
-    targets: Option<(FileId, CodeTargets)>,
+    graph: Option<GraphSource>,
     cx: &App,
 ) -> impl IntoElement {
+    let is_graph = graph.is_some();
+    let GraphSource {
+        zoom,
+        strips,
+        targets,
+        dependency_rows,
+    } = graph.unwrap_or(GraphSource {
+        zoom: 1.0,
+        strips: false,
+        targets: None,
+        dependency_rows: None,
+    });
     let source = CardSource {
         source,
         zoom,
         strips,
-        graph,
+        graph: is_graph,
         font: font(cx.theme().mono_font_family.clone()),
         font_size: cx.theme().mono_font_size * zoom,
         targets,
+        dependency_rows,
     };
     div()
         .flex_1()

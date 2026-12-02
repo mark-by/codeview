@@ -1,32 +1,53 @@
 //! Метки плотности привязаны к мировой сетке, а не к положению viewport.
 
 use super::EdgeGeometry;
-use crate::CanvasPoint;
+use crate::{CanvasPoint, card_source::EDIT_DETAIL_ZOOM};
 
 const QUOTA: usize = 2;
 const GRID_SCALE: f32 = 16.0;
 const CELL_PX: f32 = 20.0;
 const FADE_END: f32 = 5.0;
+const RECOVERY_START: [f32; 5] = [0.125, 0.10, 0.08, 0.065, 0.05];
 pub(crate) const MIN_COVERAGE: f32 = 0.002;
 
 pub(super) type Levels = [u8; 5];
 
-pub(crate) struct CrowdCoverage([f32; 34]);
+pub(crate) struct CrowdCoverage {
+    density: [f32; 34],
+    recovery: [f32; RECOVERY_START.len()],
+}
 
 impl CrowdCoverage {
     pub(crate) fn new(zoom: f32) -> Self {
-        let mut cell = zoom / GRID_SCALE;
-        let mut coverage = [1.0; 34];
-        for value in coverage.iter_mut().skip(1) {
-            let t = ((cell - CELL_PX) / ((FADE_END - 1.0) * CELL_PX)).clamp(0.0, 1.0);
-            *value = t * t * (3.0 - 2.0 * t);
-            cell *= 2.0;
+        let mut density = [1.0; 34];
+        if zoom < EDIT_DETAIL_ZOOM {
+            let mut cell = zoom / GRID_SCALE;
+            for value in density.iter_mut().skip(1) {
+                *value = smoothstep(CELL_PX, FADE_END * CELL_PX, cell);
+                cell *= 2.0;
+            }
         }
-        Self(coverage)
+        // Даже совпадающие маршруты полностью видны на масштабе чтения кода.
+        // Начиная этот переход раньше для сильных пар, растягиваем их затухание.
+        let recovery = RECOVERY_START.map(|start| smoothstep(start, EDIT_DETAIL_ZOOM, zoom));
+        Self { density, recovery }
     }
 
-    pub(super) fn for_edge(&self, levels: Levels) -> Option<[f32; 5]> {
-        let coverage = levels.map(|level| self.0.get(usize::from(level)).copied().unwrap_or(1.0));
+    pub(super) fn for_edge(&self, levels: Levels, pair_count: usize) -> Option<[f32; 5]> {
+        let tier = pair_count.max(1).ilog2() as usize;
+        let recovery = self
+            .recovery
+            .get(tier)
+            .or_else(|| self.recovery.last())
+            .copied()
+            .unwrap_or_default();
+        let coverage = levels.map(|level| {
+            self.density
+                .get(usize::from(level))
+                .copied()
+                .unwrap_or(1.0)
+                .max(recovery)
+        });
         coverage
             .iter()
             .any(|&value| value >= MIN_COVERAGE)
@@ -34,9 +55,14 @@ impl CrowdCoverage {
     }
 }
 
+fn smoothstep(start: f32, end: f32, value: f32) -> f32 {
+    let t = ((value - start) / (end - start)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 pub(crate) fn mark(edges: &mut [EdgeGeometry]) {
     let mut ranked: Vec<_> = edges.iter_mut().enumerate().collect();
-    ranked.sort_unstable_by_key(|(i, edge)| (std::cmp::Reverse(edge.count), *i));
+    ranked.sort_unstable_by_key(|(i, edge)| (std::cmp::Reverse(edge.pair_count), *i));
     let mut samples = Vec::with_capacity(ranked.len() * 5);
     for (rank, (_, edge)) in ranked.iter().enumerate() {
         samples.extend(
@@ -159,4 +185,23 @@ fn spread(value: u32) -> u64 {
     let value = (value | value << 4) & 0x0f0f_0f0f_0f0f_0f0f;
     let value = (value | value << 2) & 0x3333_3333_3333_3333;
     (value | value << 1) & 0x5555_5555_5555_5555
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CrowdCoverage;
+
+    #[test]
+    fn overlapping_routes_reappear_gradually_then_all_reach_full_detail() {
+        let overlap = |zoom, count| CrowdCoverage::new(zoom).for_edge([1; 5], count);
+        assert!(overlap(0.10, 1).is_none());
+        let strong = overlap(0.10, 16).expect("сильная связь появляется раньше слабой");
+        let next = overlap(0.20, 16).expect("сильная связь остаётся видимой");
+        let weak = overlap(0.20, 1).expect("слабая связь уже появляется");
+        assert!(0.0 < strong[0] && strong[0] < next[0] && next[0] < 1.0);
+        assert!(0.0 < weak[0] && weak[0] < next[0]);
+        for count in [1, 16] {
+            assert_eq!(overlap(0.40, count), Some([1.0; 5]));
+        }
+    }
 }

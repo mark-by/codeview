@@ -1,7 +1,14 @@
+use std::{collections::BTreeMap, sync::Arc};
+
 use codeview_graph::{NodeId, Projection};
 use codeview_layout::LayoutSnapshot;
+use codeview_model::FileId;
+use smallvec::SmallVec;
 
-use crate::{Camera, CanvasPoint, CanvasRect, RenderEdge, Selection};
+use crate::{
+    Camera, CanvasPoint, CanvasRect, RenderEdge, SourceExcerpt, card_source::edit_row_center,
+    selection::EdgeSelection,
+};
 
 pub(crate) mod crowd;
 mod lanes;
@@ -13,32 +20,67 @@ pub(crate) struct EdgeGeometry {
     target: NodeId,
     world: EdgeCurve,
     count: usize,
+    pair_count: usize,
+    source_row: Option<usize>,
     width: f32,
     crowd: crowd::Levels,
 }
 
 impl EdgeGeometry {
-    pub(crate) fn build(projection: &Projection, layout: &LayoutSnapshot) -> Vec<Self> {
-        let mut edges: Vec<_> = projection
-            .edges()
-            .filter_map(|edge| {
-                let source = CanvasRect::from_world(layout.rect(edge.source())?);
-                let target = CanvasRect::from_world(layout.rect(edge.target())?);
+    pub(crate) fn build(
+        projection: &Projection,
+        layout: &LayoutSnapshot,
+        sources: Option<&BTreeMap<FileId, Arc<SourceExcerpt>>>,
+    ) -> Vec<Self> {
+        let mut edges = Vec::new();
+        for edge in projection.edges() {
+            let (Some(source), Some(target)) =
+                (layout.rect(edge.source()), layout.rect(edge.target()))
+            else {
+                continue;
+            };
+            let source = CanvasRect::from_world(source);
+            let target = CanvasRect::from_world(target);
+            let pair_count = edge.source_ranges().len();
+            let mut add_route = |source_row: Option<usize>, count| {
+                let y = source_row.map_or_else(
+                    || source.center().y(),
+                    |row| source.origin().y() + edit_row_center(row),
+                );
                 let endpoints = [
-                    CanvasPoint::new(source.right(), source.center().y()),
+                    CanvasPoint::new(source.right(), y),
                     CanvasPoint::new(target.origin().x(), target.center().y()),
                 ];
-                let count = edge.source_edge_ids().len();
-                Some(Self {
+                edges.push(Self {
                     world: EdgeCurve::new(endpoints, 1.0),
                     source: edge.source().clone(),
                     target: edge.target().clone(),
                     count,
+                    pair_count,
+                    source_row,
                     width: stroke_width(count),
                     crowd: [0; 5],
-                })
-            })
-            .collect();
+                });
+            };
+            let excerpt = match edge.source() {
+                NodeId::File(file) => sources.and_then(|sources| sources.get(file)),
+                NodeId::Folder(_) => None,
+            };
+            if let Some(excerpt) = excerpt {
+                let mut rows: SmallVec<[_; 4]> = edge
+                    .source_ranges()
+                    .map(|range| excerpt.reference_row(range))
+                    .collect();
+                rows.sort_unstable();
+                for group in rows.chunk_by(|a, b| a == b) {
+                    if let Some(&row) = group.first() {
+                        add_route(row, group.len());
+                    }
+                }
+            } else {
+                add_route(None, pair_count);
+            }
+        }
         let bends = lanes::offsets(edges.iter().map(|edge| edge.world.endpoints()));
         for (edge, bend) in edges.iter_mut().zip(bends) {
             edge.world.controls = controls(edge.world.endpoints(), bend, BACK_HANDLE);
@@ -52,24 +94,42 @@ impl EdgeGeometry {
 
     #[cfg(test)]
     fn visible(&self, camera: &Camera, viewport: CanvasRect) -> Option<RenderEdge> {
-        self.visible_with(&EdgeFrame::new(camera, viewport), [1.0; 5])
+        self.visible_with(
+            &EdgeFrame::new(camera, viewport),
+            EdgeCoverage::Sampled([1.0; 5]),
+        )
     }
 
     pub(crate) fn coverage(
         &self,
         crowd: &crowd::CrowdCoverage,
-        selection: &Selection,
-    ) -> Option<[f32; 5]> {
-        if selection.is_node_selected(&self.source) || selection.is_node_selected(&self.target) {
-            return Some([1.0; 5]);
+        selection: EdgeSelection<'_>,
+    ) -> Option<EdgeCoverage> {
+        let endpoints = [&self.source, &self.target];
+        match selection {
+            EdgeSelection::Files(files) => endpoints
+                .into_iter()
+                .any(|node| matches!(node, NodeId::File(file) if files.contains(file)))
+                .then_some(EdgeCoverage::SelectedFile),
+            EdgeSelection::Overview(selection) => {
+                if endpoints
+                    .into_iter()
+                    .any(|node| selection.is_node_selected(node))
+                {
+                    Some(EdgeCoverage::Sampled([1.0; 5]))
+                } else {
+                    crowd
+                        .for_edge(self.crowd, self.pair_count)
+                        .map(EdgeCoverage::Sampled)
+                }
+            }
         }
-        crowd.for_edge(self.crowd)
     }
 
     pub(crate) fn visible_with(
         &self,
         frame: &EdgeFrame<'_>,
-        coverage: [f32; 5],
+        coverage: EdgeCoverage,
     ) -> Option<RenderEdge> {
         let geometry = EdgePathGeometry {
             curve: self.world.to_screen(frame.camera),
@@ -83,6 +143,7 @@ impl EdgeGeometry {
             world_endpoints: self.world.endpoints(),
             geometry,
             count: self.count,
+            source_row: self.source_row,
         })
     }
 }
@@ -111,13 +172,19 @@ const MIN_ARROW_LENGTH: f32 = 5.0;
 const MAX_MITER: f32 = 4.0;
 pub(crate) const EDGE_SCREEN_MARGIN: f32 = ARROW_LENGTH + MAX_MITER * MAX_STROKE * 0.5;
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum EdgeCoverage {
+    Sampled([f32; 5]),
+    SelectedFile,
+}
+
 /// Координаты кривой и экранная ширина её штриха.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct EdgePathGeometry {
     curve: EdgeCurve,
     width: f32,
     arrow_length: f32,
-    coverage: [f32; 5],
+    coverage: EdgeCoverage,
 }
 
 impl EdgePathGeometry {
@@ -127,7 +194,7 @@ impl EdgePathGeometry {
             curve: EdgeCurve::new(endpoints, zoom),
             width: stroke_width(1),
             arrow_length: arrow_length(zoom),
-            coverage,
+            coverage: EdgeCoverage::Sampled(coverage),
         }
     }
 
@@ -144,7 +211,14 @@ impl EdgePathGeometry {
     }
 
     pub(crate) const fn coverage(&self) -> [f32; 5] {
-        self.coverage
+        match self.coverage {
+            EdgeCoverage::Sampled(samples) => samples,
+            EdgeCoverage::SelectedFile => [1.0; 5],
+        }
+    }
+
+    pub(crate) const fn is_file_focused(&self) -> bool {
+        matches!(self.coverage, EdgeCoverage::SelectedFile)
     }
 
     pub(crate) fn arrow_wings(&self) -> Option<[CanvasPoint; 2]> {
@@ -152,7 +226,7 @@ impl EdgePathGeometry {
         // render.md §3: острие dependency находится у импортёра, ось выходит по +x.
         (start != end
             && self.arrow_length >= MIN_ARROW_LENGTH
-            && self.coverage[0] >= crowd::MIN_COVERAGE)
+            && self.coverage()[0] >= crowd::MIN_COVERAGE)
             .then(|| {
                 let x = start.x() + self.arrow_length;
                 let half = self.arrow_length * 0.5;
@@ -264,9 +338,9 @@ pub(crate) fn padded(bounds: CanvasRect, amount: f32) -> CanvasRect {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use codeview_graph::{FolderId, NodeId};
-    use codeview_model::RootId;
+    use codeview_model::{FileId, RootId, SymbolId};
 
     use super::{
         BACK_HANDLE, Camera, CanvasPoint, CanvasRect, EdgeCurve, EdgeGeometry, controls,
@@ -281,9 +355,33 @@ mod tests {
             target: NodeId::Folder(FolderId::new(root, "target".parse().expect("папка target"))),
             world: EdgeCurve::new([start, end], 1.0),
             count,
+            pair_count: count,
+            source_row: None,
             width: stroke_width(count),
             crowd: [0; 5],
         }
+    }
+
+    pub(crate) fn focused_long_edge() -> crate::RenderEdge {
+        let mut edge = backwards_edge(
+            CanvasPoint::new(0.0, 20.0),
+            CanvasPoint::new(7000.0, 20.0),
+            1,
+        );
+        edge.target = NodeId::File(FileId::new(
+            RootId::from_uuid(Default::default()),
+            "target.rs".parse().expect("путь выбранного файла"),
+        ));
+        let mut selection = Selection::default();
+        selection.replace_node(edge.target.clone());
+        let mut camera = Camera::default();
+        assert!(camera.zoom_by(0.1));
+        let viewport = CanvasRect::new(CanvasPoint::default(), 720.0, 40.0);
+        IndexedEdges::new(vec![edge])
+            .visible((&camera, viewport), &selection)
+            .into_iter()
+            .next()
+            .expect("выбранная длинная связь")
     }
 
     #[test]
@@ -409,7 +507,45 @@ mod tests {
         assert_eq!(selected.geometry.coverage(), [1.0; 5]);
     }
 
+    #[test]
+    fn file_focus_restores_a_thinned_incoming_dependency_and_hides_other_routes() {
+        let file = FileId::new(
+            RootId::from_uuid(Default::default()),
+            "target.rs".parse().expect("путь выбранного файла"),
+        );
+        let target = NodeId::File(file.clone());
+        let (edges, camera, viewport, sources) = dense_overview_with_target(target.clone());
+        let mut selection = Selection::default();
+        let overview = edges.visible((&camera, viewport), &selection);
+        assert!(!overview.iter().any(|edge| edge.target() == &target));
+
+        selection.replace_symbol(SymbolId::new(file, vec!["run".into()]).expect("символ"));
+        assert_eq!(edges.visible((&camera, viewport), &selection), overview);
+
+        selection.replace_node(target.clone());
+        selection.toggle_node(sources[9].clone());
+        let focused = edges.visible((&camera, viewport), &selection);
+        let [edge] = focused.as_slice() else {
+            panic!("должна остаться ровно одна входящая связь: {focused:?}");
+        };
+        assert_eq!((edge.source(), edge.target()), (&sources[8], &target));
+        assert_eq!(edge.geometry.coverage(), [1.0; 5]);
+
+        selection.clear();
+        assert_eq!(edges.visible((&camera, viewport), &selection), overview);
+    }
+
     fn dense_overview() -> (IndexedEdges, Camera, CanvasRect, [NodeId; 10]) {
+        let root = RootId::from_uuid(Default::default());
+        dense_overview_with_target(NodeId::Folder(FolderId::new(
+            root,
+            "target".parse().expect("папка target"),
+        )))
+    }
+
+    fn dense_overview_with_target(
+        target: NodeId,
+    ) -> (IndexedEdges, Camera, CanvasRect, [NodeId; 10]) {
         let edge = |source: &str, y| {
             let mut edge = backwards_edge(CanvasPoint::new(0.0, y), CanvasPoint::new(1000.0, y), 1);
             edge.source = NodeId::Folder(FolderId::new(
@@ -419,11 +555,12 @@ mod tests {
             edge
         };
         let dense = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
-        let edges: Vec<_> = (10_u16..)
+        let mut edges: Vec<_> = (10_u16..)
             .zip(dense)
             .map(|(y, name)| edge(name, f32::from(y) * 8.0))
             .chain([edge("isolated", 30_000.0)])
             .collect();
+        edges.get_mut(8).expect("девятая плотная связь").target = target;
         let sources = edges
             .iter()
             .map(|edge| edge.source.clone())
