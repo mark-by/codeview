@@ -1,8 +1,10 @@
-use gpui_kit::component::{ActiveTheme, Sizable as _, h_flex};
-use gpui_kit::{prelude::FluentBuilder as _, *};
-
-use crate::{CanvasRect, NodeDetail, RenderNode, card_source::CodeTargets};
 use codeview_graph::NodeId;
+use gpui_kit::component::{ActiveTheme, Sizable as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::card_source::CodeTargets;
+use crate::{CanvasRect, NodeDetail, RenderNode};
 
 pub(super) const HEADER_REMS: f32 = 1.5;
 const LABEL_REMS: f32 = 0.875;
@@ -35,35 +37,21 @@ fn file_lod(bounds: CanvasRect, font_size: Pixels) -> FileLod {
     }
 }
 
+fn is_overview(graph_zoom: Option<f32>, font_size: Pixels) -> bool {
+    graph_zoom.is_some_and(|zoom| font_size * zoom < SOURCE_GLYPH_THRESHOLD)
+}
+
 pub(crate) fn render_node(
     node: &RenderNode,
     targets: Option<&CodeTargets>,
     cx: &App,
 ) -> impl IntoElement + 'static {
     let bounds = node.bounds();
-    let selected = node.is_selected();
     let file_colour = match node.id() {
         NodeId::File(file) => Some(crate::palette::file_colour(file.path().as_str())),
         NodeId::Folder(_) => None,
     };
-    let border = if selected {
-        cx.theme().selection
-    } else {
-        file_colour.unwrap_or_else(|| {
-            if node.is_dirty_folder() {
-                cx.theme().success
-            } else {
-                cx.theme().border
-            }
-        })
-    };
-    let background = match node.id() {
-        NodeId::File(_) if node.graph_zoom.is_none() && node.detail() == NodeDetail::Block => {
-            file_colour.unwrap_or(cx.theme().popover)
-        }
-        NodeId::File(_) => cx.theme().popover,
-        NodeId::Folder(_) => cx.theme().secondary,
-    };
+    let (border, background) = node_colors(node, file_colour, cx);
     let zoom = node.graph_zoom.unwrap_or(1.0);
     let card = div()
         .id(node_element_id(node.id()))
@@ -87,39 +75,16 @@ pub(crate) fn render_node(
         .bg(background)
         .text_color(cx.theme().foreground);
     if let Some(zoom) = node.graph_zoom {
-        match node.id() {
-            NodeId::File(file) => {
-                let strips = match file_lod(bounds, cx.theme().mono_font_size * zoom) {
-                    FileLod::Solid => {
-                        return card.bg(file_colour.unwrap_or(cx.theme().popover));
-                    }
-                    FileLod::Strips => true,
-                    FileLod::Text => false,
-                };
-                card.flex().flex_col().when_some(
-                    node.source.as_ref().map(std::sync::Arc::clone),
-                    |card, source| {
-                        let targets = targets
-                            .filter(|_| !strips)
-                            .map(|targets| (file.clone(), targets.clone()));
-                        card.child(crate::card_source::render(
-                            source,
-                            Some(crate::card_source::GraphSource {
-                                zoom,
-                                strips,
-                                targets,
-                                dependency_rows: node
-                                    .dependency_rows
-                                    .as_ref()
-                                    .map(std::sync::Arc::clone),
-                            }),
-                            cx,
-                        ))
-                    },
-                )
-            }
-            NodeId::Folder(_) => card,
-        }
+        render_graph_contents(
+            GraphContent {
+                node,
+                targets,
+                zoom,
+                file_colour,
+            },
+            card,
+            cx,
+        )
     } else {
         card.flex()
             .flex_col()
@@ -131,6 +96,73 @@ pub(crate) fn render_node(
                 |card, source| card.child(crate::card_source::render(source, None, cx)),
             )
     }
+}
+
+fn node_colors(node: &RenderNode, file_colour: Option<Hsla>, cx: &App) -> (Hsla, Hsla) {
+    let border = if node.is_selected() {
+        cx.theme().selection
+    } else {
+        match node.id() {
+            NodeId::File(_) => file_colour.unwrap_or(cx.theme().border),
+            NodeId::Folder(_) if node.is_dirty_folder() => cx.theme().success,
+            NodeId::Folder(_) if is_overview(node.graph_zoom, cx.theme().mono_font_size) => {
+                cx.theme().muted_foreground
+            }
+            NodeId::Folder(_) => cx.theme().border,
+        }
+    };
+    let background = match (file_colour, node.graph_zoom, node.detail()) {
+        (None, _, _) => cx.theme().secondary,
+        (Some(colour), None, NodeDetail::Block) => colour,
+        (Some(_), _, _) => cx.theme().popover,
+    };
+    (border, background)
+}
+
+struct GraphContent<'a> {
+    node: &'a RenderNode,
+    targets: Option<&'a CodeTargets>,
+    zoom: f32,
+    file_colour: Option<Hsla>,
+}
+
+fn render_graph_contents(
+    content: GraphContent<'_>,
+    card: Stateful<Div>,
+    cx: &App,
+) -> Stateful<Div> {
+    let GraphContent {
+        node,
+        targets,
+        zoom,
+        file_colour,
+    } = content;
+    let NodeId::File(file) = node.id() else {
+        return card;
+    };
+    let strips = match file_lod(node.bounds(), cx.theme().mono_font_size * zoom) {
+        FileLod::Solid => return card.bg(file_colour.unwrap_or(cx.theme().popover)),
+        FileLod::Strips => true,
+        FileLod::Text => false,
+    };
+    card.flex().flex_col().when_some(
+        node.source.as_ref().map(std::sync::Arc::clone),
+        |card, source| {
+            let targets = targets
+                .filter(|_| !strips)
+                .map(|targets| (file.clone(), targets.clone()));
+            card.child(crate::card_source::render(
+                source,
+                Some(crate::card_source::GraphSource {
+                    zoom,
+                    strips,
+                    targets,
+                    dependency_rows: node.dependency_rows.as_ref().map(std::sync::Arc::clone),
+                }),
+                cx,
+            ))
+        },
+    )
 }
 
 pub(super) fn label_size(rem: Pixels) -> Pixels {
@@ -198,9 +230,10 @@ fn node_element_id(id: &NodeId) -> ElementId {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileLod, file_lod};
-    use crate::{Camera, CanvasPoint, CanvasRect};
     use gpui_kit::px;
+
+    use super::{FileLod, file_lod, is_overview};
+    use crate::{Camera, CanvasPoint, CanvasRect};
 
     fn projected(width: f32, height: f32, zoom: f32) -> CanvasRect {
         let mut camera = Camera::default();
@@ -236,5 +269,12 @@ mod tests {
             file_lod(projected(1200.0, 24.0, 0.49), px(7.0)),
             FileLod::Solid
         );
+    }
+
+    #[test]
+    fn overview_uses_the_existing_glyph_lod_threshold() {
+        assert!(is_overview(Some(0.49), px(14.0)));
+        assert!(!is_overview(Some(0.5), px(14.0)));
+        assert!(!is_overview(None, px(14.0)));
     }
 }
