@@ -104,6 +104,21 @@ impl IndexedContent {
 }
 
 impl IndexedText {
+    pub(crate) fn line_number(&self, range: TextRange) -> Option<LineNumber> {
+        let start = usize::try_from(range.start().get()).ok()?;
+        let end = usize::try_from(range.end().get()).ok()?;
+        self.text.get(start..end)?;
+        Some(self.line_at(range.start()))
+    }
+
+    fn line_at(&self, offset: ByteOffset) -> LineNumber {
+        let line_index = self
+            .line_starts
+            .partition_point(|line_start| *line_start <= offset.get())
+            .saturating_sub(1);
+        LineNumber::from_index(line_index)
+    }
+
     pub(crate) fn search(&self, file: &FileId, query: &str) -> Vec<CodeMatch> {
         self.text
             .match_indices(query)
@@ -122,13 +137,9 @@ impl IndexedText {
                     reason = "literal-совпадение всегда имеет неубывающий диапазон"
                 )]
                 let range = range.expect("диапазон совпадения должен быть валидным");
-                let line_index = self
-                    .line_starts
-                    .partition_point(|line_start| *line_start <= start)
-                    .saturating_sub(1);
                 CodeMatch {
                     location: Location::new(file.clone(), range),
-                    line: LineNumber::from_index(line_index),
+                    line: self.line_at(range.start()),
                 }
             })
             .collect()

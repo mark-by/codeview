@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use codeview_model::{DocumentRevision, FileId, RelativePath};
+use codeview_model::{DocumentRevision, FileId, Location, RelativePath};
 use codeview_source::{SourceChange, SourceFile, SourceSnapshot};
 
 use crate::{
@@ -171,6 +171,12 @@ impl SearchIndex {
             .content
             .search(file, query)
             .map(SearchOutcome::from_matches)
+    }
+
+    /// Возвращает номер строки для диапазона в актуальном snapshot файла.
+    pub fn line_number(&self, location: &Location) -> Option<crate::LineNumber> {
+        let file = self.files.get(location.file())?;
+        file.content.text()?.line_number(location.range())
     }
 
     fn upsert(&mut self, file: &SourceFile) {

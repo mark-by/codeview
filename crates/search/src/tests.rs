@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, fs};
 
-use codeview_model::{FileId, RelativePath, RootId};
+use codeview_model::{ByteOffset, FileId, Location, RelativePath, RootId, TextRange};
 use codeview_source::{SourceSnapshot, SourceTracker};
 use tempfile::TempDir;
 
@@ -191,6 +191,71 @@ fn file_search_limits_matches_to_the_selected_file() {
         .expect("одно совпадение должно существовать");
     assert_eq!(first.location().file(), &fixture.file("src/b.rs"));
     assert_eq!(first.line().get(), 1);
+}
+
+#[test]
+fn line_number_uses_utf8_byte_offsets_and_crlf_lines() {
+    let fixture = Fixture::new(&[("src/a.rs", "α\r\nβ\n")]);
+    let index = SearchIndex::from_snapshot(&fixture.snapshot());
+    let location = Location::new(
+        fixture.file("src/a.rs"),
+        TextRange::new(ByteOffset::new(4), ByteOffset::new(6))
+            .expect("диапазон должен быть валидным"),
+    );
+
+    assert_eq!(
+        index.line_number(&location).map(crate::LineNumber::get),
+        Some(2)
+    );
+    let split_character = Location::new(
+        fixture.file("src/a.rs"),
+        TextRange::new(ByteOffset::new(4), ByteOffset::new(5)).expect("диапазон байтов"),
+    );
+    assert_eq!(index.line_number(&split_character), None);
+}
+
+#[test]
+fn line_number_returns_none_for_missing_files_and_out_of_bounds_ranges() {
+    let fixture = Fixture::new(&[("src/a.rs", "alpha\n")]);
+    let index = SearchIndex::from_snapshot(&fixture.snapshot());
+    let missing = Location::new(
+        fixture.file("src/missing.rs"),
+        TextRange::new(ByteOffset::new(0), ByteOffset::new(1))
+            .expect("диапазон должен быть валидным"),
+    );
+    let out_of_bounds = Location::new(
+        fixture.file("src/a.rs"),
+        TextRange::new(ByteOffset::new(5), ByteOffset::new(7))
+            .expect("диапазон должен быть валидным"),
+    );
+
+    assert_eq!(index.line_number(&missing), None);
+    assert_eq!(index.line_number(&out_of_bounds), None);
+}
+
+#[test]
+fn line_number_uses_updated_text_after_file_edit() {
+    let fixture = Fixture::new(&[("src/a.rs", "first\nsecond\n")]);
+    let mut index = SearchIndex::from_snapshot(&fixture.snapshot());
+    write(
+        fixture.tracker.root_path(),
+        "src/a.rs",
+        "first\ninserted\nsecond\n",
+    );
+    let changes = fixture.reconcile(&["src/a.rs"]);
+    index
+        .apply_changes(&fixture.snapshot(), &changes)
+        .expect("изменение должно применяться");
+    let location = Location::new(
+        fixture.file("src/a.rs"),
+        TextRange::new(ByteOffset::new(15), ByteOffset::new(21))
+            .expect("диапазон должен быть валидным"),
+    );
+
+    assert_eq!(
+        index.line_number(&location).map(crate::LineNumber::get),
+        Some(3)
+    );
 }
 
 #[test]
