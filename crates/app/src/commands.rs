@@ -26,6 +26,9 @@ pub(crate) enum AppCommand {
     ShowWorkspace,
     ShowSavedViews,
     ShowChanges,
+    NextDiffMode,
+    PreviousDiffMode,
+    ToggleContext,
     Rescan,
     Cancel,
     FocusSearch,
@@ -53,6 +56,9 @@ impl AppCommand {
             Self::ShowWorkspace => "panel.workspace",
             Self::ShowSavedViews => "panel.saved_views",
             Self::ShowChanges => "panel.changes",
+            Self::NextDiffMode => "git.next_diff_mode",
+            Self::PreviousDiffMode => "git.previous_diff_mode",
+            Self::ToggleContext => "git.toggle_context",
             Self::Rescan => "workspace.rescan",
             Self::Cancel => "workspace.cancel",
             Self::FocusSearch => "search.paths",
@@ -89,6 +95,9 @@ impl AppCommand {
             Self::ShowWorkspace => ("Workspace", Capability::MutateView),
             Self::ShowSavedViews => ("Saved views", Capability::MutateView),
             Self::ShowChanges => ("Changes", Capability::MutateView),
+            Self::NextDiffMode => ("Next diff mode", Capability::MutateView),
+            Self::PreviousDiffMode => ("Previous diff mode", Capability::MutateView),
+            Self::ToggleContext => ("Collapse or expand unchanged lines", Capability::MutateView),
             Self::Rescan => ("Rescan", Capability::MutateWorkspace),
             Self::Cancel => ("Cancel scan", Capability::MutateWorkspace),
             Self::FocusSearch => ("Go to file…", Capability::ReadWorkspace),
@@ -122,6 +131,9 @@ impl AppCommand {
         Ok(match self {
             Self::Rescan
             | Self::ShowChanges
+            | Self::NextDiffMode
+            | Self::PreviousDiffMode
+            | Self::ToggleContext
             | Self::SaveWorkspace
             | Self::Cancel
             | Self::ToggleGitignore
@@ -144,6 +156,9 @@ impl AppCommand {
             Self::ShowLocalFiles => Some("cmd-shift-e"),
             Self::ShowFindInCode => Some("cmd-shift-f"),
             Self::ShowFindInFile => Some("cmd-f"),
+            Self::NextDiffMode => Some("d"),
+            Self::PreviousDiffMode => Some("shift-d"),
+            Self::ToggleContext => Some("c"),
             Self::Canvas(command) => Some(command.default_key()),
             Self::Context(ContextCommand {
                 operation: contextual::Operation::Fit,
@@ -163,6 +178,9 @@ pub(super) fn app_commands() -> impl Iterator<Item = AppCommand> {
         AppCommand::ShowWorkspace,
         AppCommand::ShowSavedViews,
         AppCommand::ShowChanges,
+        AppCommand::NextDiffMode,
+        AppCommand::PreviousDiffMode,
+        AppCommand::ToggleContext,
         AppCommand::Rescan,
         AppCommand::Cancel,
         AppCommand::FocusSearch,
@@ -262,6 +280,17 @@ impl CodeView {
         if let Some(command) = ContextCommand::lookup(id) {
             return self.palette_action(command, cx).err();
         }
+        if [
+            AppCommand::NextDiffMode,
+            AppCommand::PreviousDiffMode,
+            AppCommand::ToggleContext,
+        ]
+        .iter()
+        .any(|command| command.id() == id.as_str())
+            && !self.canvas.read(cx).diff_visible()
+        {
+            return Some("Enable Diff first");
+        }
         if id.as_str() == AppCommand::FocusSelection.id() {
             let selection = self.canvas.read(cx).state().selection();
             if selection.selected_files().next().is_none()
@@ -357,6 +386,12 @@ impl CodeView {
             AppCommand::ShowWorkspace => self.set_navigation(NavigationSection::Workspace, cx),
             AppCommand::ShowSavedViews => self.set_navigation(NavigationSection::SavedViews, cx),
             AppCommand::ShowChanges => self.set_navigation(NavigationSection::Changes, cx),
+            AppCommand::NextDiffMode => self.cycle_diff(false, cx),
+            AppCommand::PreviousDiffMode => self.cycle_diff(true, cx),
+            AppCommand::ToggleContext => {
+                let collapse = !self.canvas.read(cx).diff_options().collapse;
+                self.change_action(crate::changes::ChangeAction::Collapse(collapse), cx);
+            }
             AppCommand::Rescan => {
                 self.error = None;
                 self.rescan(cx);

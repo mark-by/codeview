@@ -186,6 +186,7 @@ impl CodeView {
             let content =
                 CanvasContent::new(prepared.graph, prepared.sources, prepared.dirty_folders)
                     .with_revision(prepared.revision)
+                    .with_removed(prepared.removed)
                     .with_inventory(prepared.inventory)
                     .with_visibility(visibility);
             // Обновление инвентаря не должно отменять запросы LSP из той же ревизии.

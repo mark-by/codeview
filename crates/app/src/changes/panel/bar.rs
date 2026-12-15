@@ -1,6 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -11,6 +11,8 @@ use gpui_kit::*;
 
 use super::ChangeAction;
 use crate::CodeView;
+
+mod options;
 
 impl CodeView {
     pub(crate) fn changes_bar(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -29,27 +31,40 @@ impl CodeView {
 
         h_flex()
             .w_full()
-            .h_12()
+            .min_h_12()
             .flex_shrink_0()
             .items_center()
-            .gap_3()
+            .flex_wrap()
+            .gap_x_3()
+            .gap_y_1()
             .px_3()
+            .py_1()
             .border_b_1()
             .border_color(cx.theme().title_bar_border)
             .bg(cx.theme().title_bar)
             .text_sm()
-            .child(div().flex_shrink_0().child("Diff"))
-            .child(toggle)
             .child(
-                div()
+                h_flex()
                     .min_w_0()
-                    .truncate()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("HEAD → Working tree"),
+                    .gap_3()
+                    .child(div().flex_shrink_0().child("Diff"))
+                    .child(toggle)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("HEAD → Working tree"),
+                    ),
             )
             .when(visible, |bar| {
-                bar.child(div().flex_shrink_0().font_semibold().child("Changes"))
-                    .child(self.change_block_controls(cx))
+                bar.child(self.diff_modes(cx)).child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .gap_1()
+                        .child(self.change_block_controls(cx))
+                        .child(self.diff_options_popover(cx)),
+                )
             })
             .child(div().flex_1())
             .child(self.changed_files_menu(cx))

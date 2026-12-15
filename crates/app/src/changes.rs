@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use codeview_canvas::SourceExcerpt;
+use codeview_canvas::{DiffMode, SourceExcerpt};
 use codeview_model::{ByteOffset, FileId, Location, RootId, TextRange};
 use codeview_search::PathId;
 use gpui_kit::Context;
@@ -73,6 +73,10 @@ impl Changes {
 }
 
 pub(crate) enum ChangeAction {
+    Mode(DiffMode),
+    Highlight(bool),
+    Collapse(bool),
+    Context(usize),
     Diff(bool),
     OnlyChanged(bool),
     Next,
@@ -81,9 +85,47 @@ pub(crate) enum ChangeAction {
 }
 
 impl CodeView {
+    pub(crate) fn cycle_diff(&mut self, reverse: bool, cx: &mut Context<'_, Self>) {
+        let current = self.canvas.read(cx).diff_options().mode;
+        let mode = match (current, reverse) {
+            (DiffMode::Changes, false) | (DiffMode::Split, true) => DiffMode::Unified,
+            (DiffMode::Unified, false) | (DiffMode::Changes, true) => DiffMode::Split,
+            (DiffMode::Split, false) | (DiffMode::Unified, true) => DiffMode::Changes,
+        };
+        self.change_action(ChangeAction::Mode(mode), cx);
+    }
+
     pub(crate) fn change_action(&mut self, action: ChangeAction, cx: &mut Context<'_, Self>) {
         let changes = &mut self.changes;
         match action {
+            ChangeAction::Mode(mode) => self.canvas.update(cx, |canvas, cx| {
+                let mut options = canvas.diff_options().clone();
+                options.mode = mode;
+                if mode != DiffMode::Changes {
+                    options.highlight = true;
+                }
+                canvas.set_diff_options(options, cx);
+            }),
+            ChangeAction::Highlight(enabled) => self.canvas.update(cx, |canvas, cx| {
+                let mut options = canvas.diff_options().clone();
+                options.highlight = enabled;
+                if !enabled {
+                    options.mode = DiffMode::Changes;
+                }
+                canvas.set_diff_options(options, cx);
+            }),
+            ChangeAction::Collapse(enabled) => self.canvas.update(cx, |canvas, cx| {
+                let mut options = canvas.diff_options().clone();
+                options.collapse = enabled;
+                options.expanded.clear();
+                canvas.set_diff_options(options, cx);
+            }),
+            ChangeAction::Context(count) => self.canvas.update(cx, |canvas, cx| {
+                let mut options = canvas.diff_options().clone();
+                options.context = count;
+                options.expanded.clear();
+                canvas.set_diff_options(options, cx);
+            }),
             ChangeAction::Diff(enabled) => {
                 self.canvas.update(cx, |canvas, cx| {
                     canvas.set_diff_visible(enabled, cx);
@@ -130,6 +172,13 @@ impl CodeView {
         let Some(hunk) = change.hunks.get(*index) else {
             return;
         };
+        if hunk.new.is_empty()
+            && self.canvas.update(cx, |canvas, cx| {
+                canvas.reveal_deletion((file, hunk.old.start), cx)
+            })
+        {
+            return;
+        }
         let Some(source) = self.canvas.read(cx).source_excerpt(file) else {
             self.set_navigation(NavigationSection::Changes, cx);
             return;

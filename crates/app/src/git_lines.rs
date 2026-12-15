@@ -188,6 +188,24 @@ fn compare_snapshot(
 }
 
 impl FileChange {
+    pub(crate) fn decorate(
+        &self,
+        source: codeview_canvas::SourceExcerpt,
+    ) -> codeview_canvas::SourceExcerpt {
+        let hunks = self
+            .hunks
+            .iter()
+            .map(|hunk| codeview_canvas::DiffHunk {
+                old: hunk.old.clone(),
+                new: hunk.new.clone(),
+            })
+            .collect();
+        source
+            .with_line_change_runs(self.rows())
+            .with_change_counts((self.added, self.removed), self.base.is_none())
+            .with_diff(self.base.clone(), hunks)
+    }
+
     const fn binary() -> Self {
         Self {
             base: None,

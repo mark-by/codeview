@@ -36,6 +36,54 @@ fn local_folder_without_git_opens_without_a_comparison_bar() -> anyhow::Result<(
 }
 
 #[test]
+fn expanding_a_visible_separator_keeps_the_other_gap_folded() -> anyhow::Result<()> {
+    let project = tempfile::tempdir()?;
+    let root = project.path();
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let file = root.join("edit.rs");
+    let original = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+    fs::write(&file, original)?;
+    git(root, &["init", "-q"]);
+    git(root, &["add", "--all"]);
+    git(root, &["commit", "-qm", "base"]);
+    fs::write(file, original.replace('4', "four"))?;
+    let mut ui = Ui::start(dirs, Some(root));
+    ui.wait_for(|view, _| view.documents.len() == 1);
+    let id = ui.frame(|view, _, _| view.documents.keys().next().unwrap().clone());
+    ui.click("git-diff");
+    ui.click("git-diff-mode-unified");
+    ui.click("git-diff-options");
+    ui.click("git-diff-collapse");
+    ui.press(&["escape"]);
+    ui.cx.run_until_parked();
+    let gap = |start| format!("diff-gap:{}:edit.rs:{start}", id.root().as_uuid());
+    ui.frame(|view, window, cx| {
+        let options = view.canvas.read(cx).diff_options();
+        assert_eq!(options.mode, codeview_canvas::DiffMode::Unified);
+        assert!(options.collapse);
+        assert!(window.find(gap(0)).visible());
+        assert!(window.find(gap(7)).visible());
+    });
+    ui.click(&gap(0));
+    ui.frame(|_, window, _| {
+        assert!(window.try_find(gap(0)).is_none());
+        assert!(window.find(gap(7)).visible());
+    });
+    ui.click("git-diff-options");
+    ui.click("git-diff-highlight");
+    ui.frame(|view, _, cx| {
+        let options = view.canvas.read(cx).diff_options();
+        assert!(!options.highlight);
+        assert_eq!(options.mode, codeview_canvas::DiffMode::Changes);
+    });
+    Ok(())
+}
+
+#[test]
 fn diff_and_changed_only_are_independent_and_leave_the_worktree_intact() -> anyhow::Result<()> {
     let project = tempfile::tempdir()?;
     let root = project.path();
@@ -97,6 +145,43 @@ fn diff_and_changed_only_are_independent_and_leave_the_worktree_intact() -> anyh
         assert!(canvas.has_navigation_highlight());
         assert!(canvas.state().selection().selected_files().eq([&edited]));
     });
+    let width = |view: &crate::CodeView, cx: &gpui_kit::App| {
+        let canvas = view.canvas.read(cx);
+        let line = canvas
+            .code_card(&edited)?
+            .at(codeview_model::ByteOffset::new(0))?;
+        Some((line.width() / canvas.state().camera().zoom()).round() as u32)
+    };
+    let original = ui.frame(|view, _, cx| width(view, cx).unwrap());
+    ui.press(&["d"]);
+    ui.wait_for(|view, cx| width(view, cx).is_some_and(|value| value > original));
+    let unified = ui.frame(|view, _, cx| {
+        assert_eq!(
+            view.canvas.read(cx).diff_options().mode,
+            codeview_canvas::DiffMode::Unified
+        );
+        width(view, cx).unwrap()
+    });
+    ui.press(&["d"]);
+    ui.wait_for(|view, cx| width(view, cx).is_some_and(|value| value > unified));
+    ui.click("git-diff-next");
+    ui.click("git-diff-next");
+    ui.frame(|view, _, cx| {
+        let canvas = view.canvas.read(cx);
+        let selected = canvas.state().selection().selected_files().next().unwrap();
+        assert_eq!(selected.path().as_str(), "gone.rs");
+        assert!(!view.documents.contains_key(selected));
+    });
+    ui.click("git-diff-previous");
+    ui.click("git-diff-previous");
+    ui.press(&["c"]);
+    ui.frame(|view, _, cx| {
+        let options = view.canvas.read(cx).diff_options();
+        assert!(options.collapse);
+        assert_eq!(options.mode, codeview_canvas::DiffMode::Split);
+    });
+    ui.press(&["c", "shift-d", "shift-d"]);
+    ui.wait_for(|view, cx| width(view, cx) == Some(original));
     ui.click("git-diff-next");
     ui.click("git-diff-next");
     ui.frame(|view, window, _| {

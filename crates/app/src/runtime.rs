@@ -45,6 +45,7 @@ pub(crate) struct RootSession {
 }
 
 pub(crate) struct PreparedSnapshot {
+    pub(crate) removed: BTreeMap<FileId, Arc<SourceExcerpt>>,
     pub(crate) changes: crate::changes::Changes,
     pub(crate) trees: Vec<(
         codeview_persistence::WorkspaceRoot,
@@ -322,6 +323,16 @@ pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<Pr
     let mut data = git_lines::collect(snapshot);
     let dirty_folders = std::mem::take(&mut data.dirty_folders);
     let changes = crate::changes::Changes::new(data);
+    let removed = changes
+        .data
+        .files
+        .iter()
+        .filter(|(_, change)| change.base.is_some() && change.current.is_none())
+        .map(|(file, change)| {
+            let source = change.decorate(SourceExcerpt::new(""));
+            (file.clone(), Arc::new(source))
+        })
+        .collect();
     let mut documents = BTreeMap::new();
     let sources = snapshot
         .source()
@@ -338,10 +349,7 @@ pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<Pr
             let mut source =
                 SourceExcerpt::for_path(text, file.path().as_str()).with_blocks(blocks);
             if let Some(change) = changes.data.files.get(&file) {
-                let counts = (change.added, change.removed);
-                source = source
-                    .with_line_change_runs(change.rows())
-                    .with_change_counts(counts, change.base.is_none());
+                source = change.decorate(source);
             }
             Some((file, Arc::new(source)))
         })
@@ -367,6 +375,7 @@ pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<Pr
         })
         .collect();
     Ok(PreparedSnapshot {
+        removed,
         changes,
         trees,
         inventory: snapshot.inventory().clone(),
