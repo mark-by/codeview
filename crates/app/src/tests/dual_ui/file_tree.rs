@@ -2,9 +2,166 @@ use std::fs;
 
 use codeview_canvas::CanvasStatus;
 use codeview_persistence::AppDirectories;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::MouseButton;
+use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 
 use super::Ui;
+
+fn choose_filter(ui: &mut Ui, label: &str) -> anyhow::Result<()> {
+    ui.click("tree-filters");
+    choose_menu_item(ui, label)
+}
+
+fn choose_menu_item(ui: &mut Ui, label: &str) -> anyhow::Result<()> {
+    ui.cx.update_window(ui.window, |_, window, cx| {
+        window.render_frame(cx);
+        let position = window
+            .within("popup-menu")
+            .find_by_label(label)
+            .bounds()
+            .center();
+        window.pointer_down(position, MouseButton::Left, cx);
+        window.pointer_up(position, MouseButton::Left, cx);
+    })?;
+    ui.cx.run_until_parked();
+    Ok(())
+}
+
+fn source_tree() -> anyhow::Result<(Ui, tempfile::TempDir)> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path().join("project");
+    fs::create_dir_all(root.join("src"))?;
+    fs::write(root.join("src/lib.rs"), "pub fn f() {}")?;
+    fs::write(root.join("src/main.rs"), "fn main() {}")?;
+    fs::write(root.join("build.rs"), "fn main() {}")?;
+    let dirs = AppDirectories::from_roots(
+        &workspace.path().join("support"),
+        &workspace.path().join("cache"),
+    );
+    let mut ui = Ui::start(dirs, Some(&root));
+    ui.wait_for(|view, cx| {
+        view.canvas.read(cx).status() == CanvasStatus::Ready && view.files.row_count() == 4
+    });
+    Ok((ui, workspace))
+}
+
+#[test]
+fn clicking_names_focuses_file_then_folder_and_root_restores_fit() -> anyhow::Result<()> {
+    let (mut ui, _workspace) = source_tree()?;
+
+    ui.click("tree-name:src/lib.rs");
+    let file_camera = ui.frame(|view, _, cx| {
+        let canvas = view.canvas.read(cx);
+        let file = canvas
+            .state()
+            .selection()
+            .selected_files()
+            .next()
+            .expect("выбран файл");
+        assert_eq!(file.path().as_str(), "src/lib.rs");
+        assert!(!canvas.is_fitted());
+        *canvas.state().camera()
+    });
+
+    ui.click("tree-name:src");
+    ui.frame(|view, window, cx| {
+        let canvas = view.canvas.read(cx);
+        let folder = canvas
+            .state()
+            .selection()
+            .selected_folders()
+            .next()
+            .expect("выбрана папка");
+        assert_eq!(folder.path().as_str(), "src");
+        assert_ne!(*canvas.state().camera(), file_camera);
+        assert!(!canvas.is_fitted());
+        assert_eq!(window.find("tree-check:src/lib.rs").checked(), Some(true));
+    });
+
+    ui.click("tree-name:");
+    ui.frame(|view, _, cx| {
+        let canvas = view.canvas.read(cx);
+        assert!(canvas.is_fitted());
+        assert!(!canvas.state().selection().has_selection());
+    });
+    Ok(())
+}
+
+#[test]
+fn hiding_the_last_visible_file_unchecks_its_mixed_folder() -> anyhow::Result<()> {
+    let (mut ui, _workspace) = source_tree()?;
+    ui.cx.update_window(ui.window, |_, window, cx| {
+        let at = window.find("tree-name:src/lib.rs").bounds().center();
+        window.pointer_down(at, MouseButton::Right, cx);
+        window.pointer_up(at, MouseButton::Right, cx);
+    })?;
+    ui.cx.run_until_parked();
+    choose_menu_item(&mut ui, "Hide file")?;
+    ui.frame(|view, window, _| {
+        assert_eq!(window.find("tree-check:src/lib.rs").checked(), Some(false));
+        assert_eq!(
+            view.files.check_state(Some("src")),
+            gpui_kit::base::CheckboxState::Indeterminate
+        );
+    });
+
+    ui.click("tree-check:src/main.rs");
+    ui.frame(|_, window, _| {
+        assert_eq!(window.find("tree-check:src").checked(), Some(false));
+        assert_eq!(window.find("tree-check:build.rs").checked(), Some(true));
+    });
+    Ok(())
+}
+
+#[test]
+fn resetting_filters_keeps_canvas_exclusions_and_restores_dotfiles() -> anyhow::Result<()> {
+    let project = tempfile::tempdir()?;
+    let storage = tempfile::tempdir()?;
+    let root = project.path();
+    fs::create_dir(root.join("src"))?;
+    fs::write(root.join("src/lib.rs"), "pub fn f() {}")?;
+    fs::write(root.join("src/main.rs"), "fn main() {}")?;
+    fs::write(root.join("README.md"), "# Test")?;
+    fs::write(root.join(".gitignore"), "target/\n")?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let mut ui = Ui::start(dirs, Some(root));
+    ui.wait_for(|view, cx| {
+        view.canvas.read(cx).status() == CanvasStatus::Ready && view.files.row_count() == 5
+    });
+    ui.click("tree-check:src/lib.rs");
+    choose_filter(&mut ui, "Show hidden files")?;
+    ui.wait_for(|view, _| view.files.row_count() == 4);
+    ui.frame(|_, window, _| assert!(window.try_find("tree-check:.gitignore").is_none()));
+    choose_filter(&mut ui, "Only code")?;
+    ui.wait_for(|view, _| view.files.row_count() == 3);
+    choose_filter(&mut ui, "Collapse all")?;
+    ui.wait_for(|view, _| view.files.row_count() == 1);
+    choose_filter(&mut ui, "Expand all")?;
+    ui.wait_for(|view, _| view.files.row_count() == 3);
+    ui.cx.update_window(ui.window, |_, window, cx| {
+        window.click("tree-filter", cx);
+        window.input("main.*", cx);
+    })?;
+    ui.wait_for(|view, _| view.files.row_count() == 2);
+
+    choose_filter(&mut ui, "Reset filters")?;
+    ui.wait_for(|view, cx| {
+        view.tree_query.read(cx).value().is_empty() && view.files.row_count() == 5
+    });
+    ui.frame(|_, window, _| {
+        assert!(window.find("tree-check:.gitignore").visible());
+        assert_eq!(window.find("tree-check:src/lib.rs").checked(), Some(false));
+    });
+    ui.click("tree-check:src");
+    ui.frame(|_, window, _| {
+        assert_eq!(window.find("tree-check:src/lib.rs").checked(), Some(true));
+        assert_eq!(window.find("tree-check:").checked(), Some(true));
+    });
+    Ok(())
+}
 
 #[test]
 fn filtering_keeps_the_graph_and_does_not_follow_the_next_root() -> anyhow::Result<()> {

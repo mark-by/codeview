@@ -48,6 +48,7 @@ pub struct CodeView {
     pub(super) tree_query: Entity<InputState>,
     pub(super) files: super::file_tree::FileTree,
     pub(super) canvas: Entity<CanvasView>,
+    pub(super) canvas_menu: Option<crate::context_menu::CanvasMenu>,
     pub(super) runtime: WorkspaceRuntime,
     pub(super) coordinator: Option<Arc<WorkspaceCoordinator>>,
     pub(super) snapshot: Option<Arc<RevisionSnapshot>>,
@@ -120,6 +121,9 @@ impl CodeView {
             }
         };
         let subscriptions = vec![
+            cx.subscribe_in(&canvas, window, |view, _, event, window, cx| {
+                view.open_canvas_menu(event, (window, cx));
+            }),
             cx.subscribe(&tree_query, |view, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     view.filter_tree(cx);
@@ -159,6 +163,7 @@ impl CodeView {
             tree_query,
             files: super::file_tree::FileTree::default(),
             canvas,
+            canvas_menu: None,
             runtime: WorkspaceRuntime::new(directories),
             coordinator: None,
             snapshot: None,

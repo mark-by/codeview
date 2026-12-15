@@ -1,6 +1,9 @@
-use crate::file_tree::Tree;
+use std::sync::Arc;
+
+use crate::file_tree::{FileTree, Tree};
 use codeview_model::RelativePath;
 use codeview_persistence::FileTreeState;
+use gpui_kit::base::CheckboxState;
 
 fn project() -> Tree {
     let paths = [
@@ -42,17 +45,52 @@ fn folders_come_first_and_disclosure_does_not_change_visibility() {
 }
 
 #[test]
+fn showing_a_mixed_folder_preserves_hidden_siblings() {
+    let tree = Arc::new(project());
+    let mut files = FileTree::default();
+    let hidden = ["src/lib.rs", "z.md"].map(|path| RelativePath::new(path).expect("путь"));
+    let state = FileTreeState::new(hidden.into(), Default::default(), (false, false));
+    files.load(tree.clone(), state);
+    assert_eq!(files.check_state(None), CheckboxState::Indeterminate);
+    assert_eq!(files.check_state(Some("src")), CheckboxState::Indeterminate);
+    assert_eq!(tree.excluded(&files.toggle(Some("src"))), ["z.md"]);
+}
+
+#[test]
+fn hidden_children_make_the_whole_branch_unchecked() {
+    let tree = Arc::new(project());
+    let mut files = FileTree::default();
+    let hidden = ["src/inner/run.rs", "src/lib.rs", "src/a.txt"]
+        .map(|path| RelativePath::new(path).expect("путь"));
+    files.load(
+        tree.clone(),
+        FileTreeState::new(hidden.into(), Default::default(), (false, false)),
+    );
+    assert!(files.is_path_hidden("src"));
+    assert!(files.is_path_hidden("src/inner"));
+    assert!(tree.excluded(&files.toggle(Some("src"))).is_empty());
+}
+
+#[test]
 fn hiding_a_branch_excludes_its_descendants_but_not_its_namesake() {
-    let tree = project();
-    let state = tree.toggle(&FileTreeState::default(), Some("src"));
+    let tree = Arc::new(project());
+    let mut files = FileTree::default();
+    files.load(tree.clone(), FileTreeState::default());
+    let state = files.toggle(Some("src"));
     assert_eq!(
         tree.excluded(&state),
         ["src/a.txt", "src/inner/run.rs", "src/lib.rs"]
     );
-    let state = tree.toggle(&state, Some("src/inner/run.rs"));
+    files.load(tree.clone(), state);
+    let state = files.toggle(Some("src/inner/run.rs"));
     assert_eq!(tree.excluded(&state), ["src/a.txt", "src/lib.rs"]);
-    let state = tree.toggle(&state, None);
+    files.load(tree.clone(), state);
+    let state = files.toggle(None);
+    assert!(tree.excluded(&state).is_empty());
+    files.load(tree.clone(), state);
+    let state = files.toggle(None);
     assert_eq!(tree.excluded(&state).len(), 5);
-    let state = tree.toggle(&state, None);
+    files.load(tree.clone(), state);
+    let state = files.toggle(None);
     assert!(tree.excluded(&state).is_empty());
 }

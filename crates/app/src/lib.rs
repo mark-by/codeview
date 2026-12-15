@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod commands;
+mod context_menu;
 mod file_tree;
 mod git_lines;
 mod lsp_workspace;

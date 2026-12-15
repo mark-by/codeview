@@ -20,6 +20,8 @@ use gpui_kit::{
 
 use crate::{CodeView, bind_keys, install_theme};
 
+mod context_actions;
+mod context_menu;
 mod file_tree;
 mod symbol_click;
 mod title_bar;

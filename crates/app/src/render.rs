@@ -49,6 +49,11 @@ impl Render for CodeView {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_title_bar(cx))
+            .children(
+                self.canvas_menu
+                    .as_ref()
+                    .map(crate::context_menu::CanvasMenu::element),
+            )
             .child(
                 h_flex()
                     .items_stretch()

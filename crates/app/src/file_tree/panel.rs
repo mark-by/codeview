@@ -1,10 +1,12 @@
 use std::ops::Range;
 
+use codeview_canvas::CanvasContextTarget;
 use codeview_model::{FileId, RelativePath};
 use codeview_search::PathId;
 use gpui_kit::{
     assets::IconName,
-    base::Checkbox,
+    base::{Checkbox, CheckboxState},
+    component::menu::ContextMenuExt as _,
     component::{ActiveTheme, Icon, Sizable as _, StyledExt as _, h_flex, input::Input, v_flex},
     prelude::FluentBuilder as _,
     *,
@@ -21,11 +23,18 @@ impl CodeView {
             .min_h_0()
             .gap_2()
             .child(
-                Input::new(&self.tree_query)
-                    .id("tree-filter")
-                    .small()
-                    .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).small()),
+                h_flex()
+                    .gap_1()
+                    .child(
+                        div().min_w_0().flex_1().child(
+                            Input::new(&self.tree_query)
+                                .id("tree-filter")
+                                .small()
+                                .cleanable(true)
+                                .prefix(Icon::new(IconName::Search).small()),
+                        ),
+                    )
+                    .child(self.tree_filters(cx)),
             )
             .child(
                 self.tree_row(None, cx)
@@ -33,10 +42,10 @@ impl CodeView {
                     .border_color(cx.theme().border)
                     .font_semibold(),
             );
-        if self.files.state.root_collapsed() && query.trim().is_empty() {
+        if self.files.state.root_collapsed() && !self.files.filters.expand_matches(&query) {
             return panel;
         }
-        if self.files.rows.is_empty() && !query.is_empty() {
+        if self.files.rows.is_empty() && !self.files.tree.nodes.is_empty() {
             return panel.child(
                 div()
                     .text_sm()
@@ -65,7 +74,7 @@ impl CodeView {
     }
 
     fn tree_checkbox(
-        (path, label, hidden): (Option<RelativePath>, &str, bool),
+        (path, label, state): (Option<RelativePath>, &str, CheckboxState),
         cx: &Context<'_, Self>,
     ) -> Checkbox {
         let key = path.as_ref().map_or("", RelativePath::as_str);
@@ -73,8 +82,13 @@ impl CodeView {
         let toggle = cx.listener(move |view, _: &ClickEvent, _, cx| {
             view.toggle_tree(path.as_ref().map(RelativePath::as_str), cx);
         });
+        let icon = match state {
+            CheckboxState::Checked => Some(IconName::Check),
+            CheckboxState::Indeterminate => Some(IconName::Minus),
+            CheckboxState::Unchecked => None,
+        };
         Checkbox::new(id)
-            .checked(!hidden)
+            .state(state)
             .accessibility_label(format!("Show {label} on canvas"))
             .size_4()
             .flex_shrink_0()
@@ -87,8 +101,49 @@ impl CodeView {
             .bg(cx.theme().sidebar_accent)
             .text_color(cx.theme().foreground.opacity(0.82))
             .cursor_pointer()
-            .when(!hidden, |el| el.child(Icon::new(IconName::Check).xsmall()))
+            .when_some(icon, |el, icon| el.child(Icon::new(icon).xsmall()))
             .on_change(move |_, event, window, cx| toggle(event, window, cx))
+    }
+
+    fn tree_disclosure(
+        &self,
+        (node, label): (Option<&Node>, &str),
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        if node.is_some_and(|node| !node.directory) {
+            return div().w_4().flex_shrink_0().into_any_element();
+        }
+        let filtering = self
+            .files
+            .filters
+            .expand_matches(&self.tree_query.read(cx).value());
+        let expanded = filtering
+            || node.map_or_else(
+                || !self.files.state.root_collapsed(),
+                |node| !self.files.state.collapsed().contains(&node.path),
+            );
+        let chevron = if expanded {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let key = node.map_or("", |node| node.path.as_str());
+        let path = node.map(|node| node.path.clone());
+        h_flex()
+            .id(SharedString::from(format!("tree-fold:{key}")))
+            .role(Role::Button)
+            .aria_label(format!("Toggle {label}"))
+            .test_support()
+            .w_4()
+            .h_full()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .text_color(cx.theme().muted_foreground)
+            .child(Icon::new(chevron).xsmall())
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.fold_tree(path.as_ref().map(RelativePath::as_str), cx);
+            }))
+            .into_any_element()
     }
 
     fn tree_row(&self, node: Option<&Node>, cx: &mut Context<'_, Self>) -> Div {
@@ -97,15 +152,10 @@ impl CodeView {
         };
         let root = snapshot.root();
         let key = node.map_or("", |node| node.path.as_str());
-        let hidden = self.files.visibility.hides(key);
+        let state = self.files.check_state(node.map(|node| node.path.as_str()));
+        let hidden = state == CheckboxState::Unchecked;
         let directory = node.is_none_or(|node| node.directory);
         let depth = node.map_or(0, |node| node.depth.saturating_add(1));
-        let filtering = !self.tree_query.read(cx).value().trim().is_empty();
-        let expanded = filtering
-            || node.map_or_else(
-                || !self.files.state.root_collapsed(),
-                |node| !self.files.state.collapsed().contains(&node.path),
-            );
         let label = node.map_or_else(
             || {
                 root.path()
@@ -117,42 +167,25 @@ impl CodeView {
             |node| node.label().to_owned(),
         );
         let path = node.map(|node| node.path.clone());
-        let check = Self::tree_checkbox((path.clone(), &label, hidden), cx);
+        let check = Self::tree_checkbox((path, &label, state), cx);
         let indent = u16::try_from(depth.min(12)).unwrap_or_default();
-        let mut row = h_flex()
+        let row = h_flex()
             .w_full()
             .h_6()
             .items_center()
             .overflow_hidden()
             .text_sm()
             .pl(px(f32::from(indent) * 12.))
-            .hover(|style| style.bg(cx.theme().list_hover));
-        if directory && !filtering {
-            let fold_path = path.clone();
-            let chevron = if expanded {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            };
-            row = row.child(
-                h_flex()
-                    .id(SharedString::from(format!("tree-fold:{key}")))
-                    .role(Role::Button)
-                    .aria_label(format!("Toggle {label}"))
-                    .test_support()
-                    .w_4()
-                    .h_full()
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(Icon::new(chevron).xsmall())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.fold_tree(fold_path.as_ref().map(RelativePath::as_str), cx);
-                    })),
-            );
-        } else {
-            row = row.child(div().w_4().flex_shrink_0());
-        }
+            .hover(|style| style.bg(cx.theme().list_hover))
+            .child(self.tree_disclosure((node, &label), cx));
+        let target = match node {
+            None => CanvasContextTarget::Background,
+            Some(node) if node.directory => CanvasContextTarget::Folder(
+                codeview_graph::FolderId::new(root.id(), node.path.clone()),
+            ),
+            Some(node) => CanvasContextTarget::File(FileId::new(root.id(), node.path.clone())),
+        };
+        let selection = target.clone();
         let name = h_flex()
             .id(SharedString::from(format!("tree-name:{key}")))
             .role(Role::Button)
@@ -163,9 +196,7 @@ impl CodeView {
             .min_w_0()
             .flex_1()
             .h_full()
-            .when(if directory { !filtering } else { !hidden }, |el| {
-                el.cursor_pointer()
-            })
+            .when(!hidden, |el| el.cursor_pointer())
             .when(hidden, |el| el.text_color(cx.theme().muted_foreground))
             .when(!directory || node.is_none(), |el| {
                 let icon = if directory {
@@ -181,16 +212,32 @@ impl CodeView {
             })
             .child(div().truncate().child(label))
             .on_click(cx.listener(move |view, _, _, cx| {
-                if directory {
-                    view.fold_tree(path.as_ref().map(RelativePath::as_str), cx);
-                } else if let Some(path) = &path
-                    && let Some(snapshot) = &view.snapshot
-                    && !view.files.visibility.hides(path.as_str())
-                {
-                    let file = FileId::new(snapshot.root().id(), path.clone());
-                    view.navigate_path(&PathId::File(file), cx);
+                if !hidden {
+                    view.select_tree_row(&selection, cx);
                 }
             }));
-        row.child(check).child(name)
+        let owner = cx.weak_entity();
+        let row = row
+            .id(SharedString::from(format!("tree-row:{key}")))
+            .child(check)
+            .child(name)
+            .context_menu(move |menu, _, cx| {
+                crate::context_menu::tree_menu(menu, (&owner, &target), cx)
+            });
+        div().w_full().child(row)
+    }
+
+    fn select_tree_row(&mut self, target: &CanvasContextTarget, cx: &mut Context<'_, Self>) {
+        match target {
+            CanvasContextTarget::Background => {
+                self.canvas.update(cx, |canvas, cx| canvas.fit_all(cx))
+            }
+            CanvasContextTarget::File(file) => self.navigate_path(&PathId::File(file.clone()), cx),
+            CanvasContextTarget::Folder(folder) => {
+                let path = codeview_search::FolderId::new(folder.root(), folder.path().clone());
+                self.navigate_path(&PathId::Folder(path), cx);
+            }
+            CanvasContextTarget::Symbol { .. } => {}
+        }
     }
 }

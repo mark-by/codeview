@@ -9,6 +9,14 @@ use gpui_kit::{App, Context, Entity, Focusable as _, Window};
 
 use super::shell::{CodeView, NavigationSection};
 
+mod contextual;
+mod handlers;
+mod symbols;
+
+pub(crate) use codeview_canvas::CanvasContextTarget as ContextTarget;
+use contextual::CONTEXT_COMMANDS;
+pub(crate) use contextual::{ContextAction, ContextCommand};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AppCommand {
     OpenFolder,
@@ -23,6 +31,7 @@ pub(crate) enum AppCommand {
     ShowFindInFile,
     GraphMode,
     ToggleGitignore,
+    Context(ContextCommand),
 }
 
 impl AppCommand {
@@ -40,11 +49,13 @@ impl AppCommand {
             Self::ShowFindInFile => "search.file",
             Self::GraphMode => "canvas.graph",
             Self::ToggleGitignore => "workspace.toggle_gitignore",
+            Self::Context(command) => command.id,
         }
     }
 
     fn descriptor(self) -> anyhow::Result<CommandDescriptor> {
         let (title, capability) = match self {
+            Self::Context(command) => return command.descriptor(),
             Self::OpenFolder => ("Open folder…", Capability::MutateWorkspace),
             Self::Rescan => ("Rescan", Capability::MutateWorkspace),
             Self::Cancel => ("Cancel scan", Capability::MutateWorkspace),
@@ -103,6 +114,9 @@ pub(crate) fn registry() -> anyhow::Result<(CommandRegistry, Receiver<AppCommand
         AppCommand::ToggleGitignore,
     ] {
         register(&mut registry, &sender, command)?;
+    }
+    for &command in CONTEXT_COMMANDS {
+        register(&mut registry, &sender, AppCommand::Context(command))?;
     }
     Ok((registry, receiver))
 }
@@ -163,20 +177,43 @@ impl CodeView {
         context: &DispatchContext,
         cx: &App,
     ) -> bool {
-        let owner_ready = if id.as_str() == AppCommand::Cancel.id() {
-            self.snapshot
-                .as_ref()
-                .is_some_and(|snapshot| !snapshot.status().is_terminal())
-        } else if id.as_str() == AppCommand::ShowFindInFile.id() {
-            self.selected_file(cx).is_some()
-        } else {
-            true
-        };
-        owner_ready
+        self.command_disabled_reason(id, (context, cx)).is_none()
+    }
+
+    pub(crate) fn command_disabled_reason(
+        &self,
+        id: &CommandId,
+        (context, cx): (&DispatchContext, &App),
+    ) -> Option<&'static str> {
+        if !matches!(context.origin(), CommandOrigin::Human(_)) {
+            return Some("Human command only");
+        }
+        if let Some(command) = ContextCommand::lookup(id) {
+            return self.palette_action(command, cx).err();
+        }
+        if id.as_str() == AppCommand::Cancel.id()
             && self
-                .commands
+                .snapshot
                 .as_ref()
-                .is_some_and(|registry| registry.is_enabled(id, context).unwrap_or(false))
+                .is_none_or(|snapshot| snapshot.status().is_terminal())
+        {
+            return Some("No scan in progress");
+        }
+        if id.as_str() == AppCommand::ShowFindInFile.id() && self.selected_file(cx).is_none() {
+            return Some("Select a file");
+        }
+        self.registry_reason(id, context)
+    }
+
+    fn registry_reason(&self, id: &CommandId, context: &DispatchContext) -> Option<&'static str> {
+        let Some(registry) = &self.commands else {
+            return Some("Command registry unavailable");
+        };
+        match registry.is_enabled(id, context) {
+            Ok(true) => None,
+            Ok(false) => Some("Open a folder"),
+            Err(_) => Some("Command unavailable"),
+        }
     }
 
     pub(super) fn dispatch_id(
@@ -186,7 +223,25 @@ impl CodeView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some(command) = ContextCommand::lookup(id) {
+            match self.palette_action(command, cx) {
+                Ok(action) => action.dispatch_from(self, (origin, window, cx)),
+                Err(reason) => {
+                    self.error = Some(reason.into());
+                    cx.notify();
+                }
+            }
+            return;
+        }
         let context = self.command_context(origin);
+        self.route((id, context, None), (window, cx));
+    }
+
+    fn route(
+        &mut self,
+        (id, context, target): (&CommandId, DispatchContext, Option<&ContextTarget>),
+        (window, cx): (&mut Window, &mut Context<'_, Self>),
+    ) {
         let result = self
             .commands
             .as_ref()
@@ -198,15 +253,19 @@ impl CodeView {
             });
         if let Err(error) = result {
             self.error = Some(error.into());
-        }
-        while let Ok(command) = self.command_receiver.try_recv() {
-            self.execute(command, window, cx);
+        } else if let Ok(command) = self.command_receiver.try_recv() {
+            self.execute(command, (target, window, cx));
         }
         cx.notify();
     }
 
-    fn execute(&mut self, command: AppCommand, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn execute(
+        &mut self,
+        command: AppCommand,
+        (target, window, cx): (Option<&ContextTarget>, &mut Window, &mut Context<'_, Self>),
+    ) {
         match command {
+            AppCommand::Context(command) => self.execute_context(command, (target, window, cx)),
             AppCommand::OpenFolder => self.pick_root(window, cx),
             AppCommand::Rescan => {
                 self.error = None;
@@ -271,6 +330,41 @@ impl CodeView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_cannot_dispatch_callers_without_a_symbol() {
+        // Arrange: палитра открыта без выбранного символа.
+        let (registry, receiver) = registry().unwrap();
+        let context = DispatchContext::new(CommandOrigin::Human(HumanOrigin::Palette));
+        let callers = CommandId::new("symbol.callers").unwrap();
+
+        // Act: пробуем выполнить команду, минуя кнопку.
+        let result = registry.dispatch(&callers, &context);
+
+        // Assert: реестр знает команду, но не передаёт её владельцу.
+        assert!(matches!(
+            result,
+            Err(codeview_commands::DispatchError::Disabled { .. })
+        ));
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn mcp_cannot_open_an_editor() {
+        // Arrange: редактор запускает только человек.
+        let (registry, receiver) = registry().unwrap();
+        let editor = CommandId::new("file.open_in_editor").unwrap();
+
+        // Act: вызываем ту же команду от MCP.
+        let result = registry.dispatch(&editor, &DispatchContext::new(CommandOrigin::Mcp));
+
+        // Assert: авторизация предшествует проверке цели.
+        assert!(matches!(
+            result,
+            Err(codeview_commands::DispatchError::OriginDenied { .. })
+        ));
+        assert!(receiver.try_recv().is_err());
+    }
 
     #[test]
     fn palette_offers_graph_return_without_legacy_map_entry_points() {
