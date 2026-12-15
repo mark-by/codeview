@@ -66,6 +66,7 @@ pub struct CanvasVisibility {
     workspace: Option<Arc<crate::WorkspaceVisibility>>,
     hidden: Arc<BTreeSet<String>>,
     changed_files: Option<Arc<BTreeSet<FileId>>>,
+    note_files: Option<Arc<BTreeSet<FileId>>>,
     root_hidden: bool,
 }
 
@@ -172,6 +173,11 @@ impl CanvasContent {
     /// Применяет сохранённые исключения до расчёта первого кадра.
     pub fn with_visibility(mut self, visibility: CanvasVisibility) -> Self {
         self.visibility = visibility;
+        self
+    }
+
+    pub(crate) fn with_note_files(mut self, files: Option<Arc<BTreeSet<FileId>>>) -> Self {
+        self.visibility.note_files = files;
         self
     }
 }
@@ -520,6 +526,14 @@ fn projection_options<'a>(
     (visibility, changed): (&CanvasVisibility, Option<&BTreeSet<FileId>>),
 ) -> ProjectionOptions {
     let mut options = ProjectionOptions::default();
+    if let Some(included) = &visibility.note_files {
+        for file in files {
+            if !included.contains(file) {
+                options.set_file_in_layout(file.clone(), false);
+            }
+        }
+        return options;
+    }
     for file in files {
         if changed.is_some_and(|files| !files.contains(file))
             || visibility.workspace.as_ref().map_or_else(

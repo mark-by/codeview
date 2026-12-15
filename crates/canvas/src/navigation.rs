@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use codeview_graph::NodeId;
-use codeview_model::Location;
+use codeview_model::{FileId, Location};
 use gpui_kit::{Context, component::ActiveTheme, font};
 
 use crate::{
@@ -15,6 +15,14 @@ mod diff_tests;
 pub(crate) struct Navigation {
     location: Location,
     highlight: Option<Highlight>,
+    framing: Framing,
+}
+
+#[derive(Clone, Copy)]
+enum Framing {
+    Search,
+    Lines { fit: bool },
+    Symbol { fit: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -26,22 +34,27 @@ pub(crate) struct Highlight {
 }
 
 impl Highlight {
-    fn resolve(source: &SourceExcerpt, location: &Location) -> Option<Self> {
+    fn resolve(source: &SourceExcerpt, location: &Location) -> Option<(Self, usize)> {
         let range = location.range();
         let row = source.reference_row(range)?;
         let start = range.start().get() as usize;
         let end = range.end().get() as usize;
         let page = source.page_for_byte(row, start)?;
         let last = codeview_model::TextRange::new(range.end(), range.end()).ok()?;
-        if let Some(end_row) = source.reference_row(last) {
+        let end_row = if let Some(end_row) = source.reference_row(last) {
             source.page_for_byte(end_row, end)?;
-        }
-        Some(Self {
+            end_row
+        } else {
+            // Проверенный диапазон может заканчиваться сразу за последним байтом.
+            source.lines().len().checked_sub(1)?
+        };
+        let highlight = Self {
             row,
             page,
             start,
             end,
-        })
+        };
+        Some((highlight, end_row))
     }
 
     pub(crate) fn fragment(self, base: usize, len: usize) -> Option<Range<usize>> {
@@ -52,10 +65,11 @@ impl Highlight {
 }
 
 impl CanvasView {
-    fn defer_navigation(&mut self, location: &Location) {
+    fn defer_navigation(&mut self, location: &Location, framing: Framing) {
         self.navigation = Some(Navigation {
             location: location.clone(),
             highlight: None,
+            framing,
         });
         self.state
             .selection_mut()
@@ -64,6 +78,63 @@ impl CanvasView {
 
     /// Центрирует строку по вертикали. По горизонтали показывает весь файл, если он помещается.
     pub fn reveal_location(&mut self, location: &Location, cx: &mut Context<'_, Self>) {
+        self.navigate((location, Framing::Search), cx);
+    }
+
+    /// Центрирует карточку файла из заметки или вписывает её в видимую область.
+    pub fn reveal_note_file(&mut self, (file, fit): (&FileId, bool), cx: &mut Context<'_, Self>) {
+        self.navigation = None;
+        self.select_navigation_file(file, cx);
+        if let Some(bounds) = self.note_file_anchor(file) {
+            self.frame_note(bounds, fit);
+            self.refresh(cx);
+        }
+    }
+
+    /// Показывает весь диапазон строк, а не только первую строку.
+    pub fn reveal_note_lines(
+        &mut self,
+        (location, fit): (&Location, bool),
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.navigate((location, Framing::Lines { fit }), cx);
+    }
+
+    /// Показывает имя в месте объявления символа.
+    pub fn reveal_note_symbol(
+        &mut self,
+        (location, fit): (&Location, bool),
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.navigate((location, Framing::Symbol { fit }), cx);
+    }
+
+    fn select_navigation_file(&mut self, file: &FileId, cx: &mut Context<'_, Self>) {
+        for folder in folders(file) {
+            self.state.expansion_mut().expand(folder);
+        }
+        self.state
+            .selection_mut()
+            .replace_node(NodeId::File(file.clone()));
+        self.refresh(cx);
+    }
+
+    fn frame_note(&mut self, bounds: CanvasRect, fit: bool) {
+        let camera = self.state.camera_mut();
+        if fit {
+            let area = FitArea::new(self.viewport, self.workspace_file_width);
+            camera.fit_in(bounds.to_world(camera), area);
+        } else {
+            let center = self.viewport.bounds().center();
+            let target = bounds.center();
+            camera.pan_by(CanvasDelta::new(
+                center.x() - target.x(),
+                center.y() - target.y(),
+            ));
+        }
+    }
+
+    fn navigate(&mut self, (location, framing): (&Location, Framing), cx: &mut Context<'_, Self>) {
         self.clear_navigation_highlight(cx);
         let Some(scene) = self
             .scene
@@ -75,38 +146,65 @@ impl CanvasView {
         let file = location.file();
         let Some(source) = scene.source(file) else {
             if scene.revision.is_some() {
-                self.defer_navigation(location);
+                self.defer_navigation(location, framing);
                 self.refresh(cx);
             }
             return;
         };
-        let Some(highlight) = Highlight::resolve(source, location) else {
+        let Some((highlight, end_row)) = Highlight::resolve(source, location) else {
             return;
         };
-        if let Some(start) = scene
-            .diff_rows(file)
-            .and_then(|rows| rows.expanded_gap(highlight.row))
-        {
-            self.defer_navigation(location);
+        if let Some(start) = scene.diff_rows(file).and_then(|rows| {
+            rows.expanded_gap(highlight.row).or_else(|| match framing {
+                Framing::Lines { .. } => rows.expanded_gap(end_row),
+                _ => None,
+            })
+        }) {
+            self.defer_navigation(location, framing);
             self.expand_diff_gap((file.clone(), start), cx);
             return;
         }
-        let node = NodeId::File(file.clone());
-        for folder in folders(file) {
-            self.state.expansion_mut().expand(folder);
+        self.select_navigation_file(file, cx);
+        match framing {
+            Framing::Search => {
+                if self.frame_search((location, highlight), cx).is_none() {
+                    return;
+                }
+            }
+            Framing::Lines { fit } => {
+                let Some(card) = self.code_card(file) else {
+                    return;
+                };
+                self.frame_note(card.line(highlight.row).union(card.line(end_row)), fit);
+            }
+            Framing::Symbol { fit } => {
+                let Some(bounds) = self.note_symbol_anchor(location, cx) else {
+                    return;
+                };
+                self.frame_note(bounds, fit);
+            }
         }
-        self.state.selection_mut().replace_node(node.clone());
+        self.navigation = Some(Navigation {
+            location: location.clone(),
+            highlight: Some(highlight),
+            framing,
+        });
         self.refresh(cx);
-        let Some(scene) = &self.scene else { return };
-        let (Some(rect), Some(source)) = (scene.node(&node), scene.source(file)) else {
-            return;
-        };
-        let bounds = CanvasRect::from_world(rect);
+    }
+
+    fn frame_search(
+        &mut self,
+        (location, highlight): (&Location, Highlight),
+        cx: &Context<'_, Self>,
+    ) -> Option<()> {
+        let file = location.file();
+        let node = NodeId::File(file.clone());
+        let scene = self.scene.as_ref()?;
+        let bounds = CanvasRect::from_world(scene.node(&node)?);
+        let source = scene.source(file)?;
         let diff = scene.diff_rows(file);
         let card = CodeCard::new(source, bounds, 1.).with_diff(diff, scene.diff_mode());
-        let Some(row) = card.at(location.range().start()) else {
-            return;
-        };
+        let row = card.at(location.range().start())?;
         let camera = self.state.camera_mut();
         camera.fit_in(row, FitArea::new(self.viewport, self.workspace_file_width));
         let readable = crate::node::SOURCE_GLYPH_THRESHOLD / cx.theme().mono_font_size;
@@ -137,11 +235,7 @@ impl CanvasView {
                 camera.pan_by(CanvasDelta::new(self.viewport.width() * 0.5 - center, 0.));
             }
         }
-        self.navigation = Some(Navigation {
-            location: location.clone(),
-            highlight: Some(highlight),
-        });
-        self.refresh(cx);
+        Some(())
     }
 
     /// Снимает подсветку и отменяет ожидающий переход без изменения камеры.
@@ -175,7 +269,7 @@ impl CanvasView {
             return false;
         };
         let location = nav.location.clone();
-        self.reveal_location(&location, cx);
+        self.navigate((&location, nav.framing), cx);
         self.navigation.is_some()
     }
 

@@ -16,6 +16,8 @@ use crate::interaction::DragState;
 use crate::node::render_node;
 use crate::surface::CanvasSurface;
 mod comparison;
+mod note_anchor;
+mod note_files;
 use crate::{
     CanvasCommand, CanvasContent, CanvasMode, CanvasPoint, CanvasScene, CanvasState, CanvasTool,
     CodeRow, Selection, Viewport, graph_labels,
@@ -72,6 +74,7 @@ pub struct CanvasView {
     bundle_wait: Option<(crate::index::PendingBand, Task<()>)>,
     visibility_task: Option<Task<()>>,
     pending_visibility: Option<crate::CanvasVisibility>,
+    note: Option<note_files::NoteProjection>,
     auto_fit: bool,
     diff_visible: bool,
     diff_options: crate::DiffOptions,
@@ -109,6 +112,7 @@ impl CanvasView {
             bundle_wait: None,
             visibility_task: None,
             pending_visibility: None,
+            note: None,
             auto_fit: true,
             diff_visible: false,
             diff_options: Default::default(),
@@ -194,6 +198,7 @@ impl CanvasView {
         self.visibility_task = None;
         self.pending_visibility = None;
         self.clear_pointer();
+        let content = content.with_note_files(self.note_files());
         match CanvasScene::from_content(content, self.viewport) {
             Ok(mut scene) => {
                 scene.set_mode(self.mode());
@@ -246,6 +251,7 @@ impl CanvasView {
         let content = scene
             .content()
             .with_visibility(visibility)
+            .with_note_files(self.note_files())
             .with_comparison(self.comparison_options());
         let mode = scene.mode();
         let viewport = self.viewport;
