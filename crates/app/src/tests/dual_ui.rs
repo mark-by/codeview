@@ -408,6 +408,49 @@ fn ordinary_edge_limit_controls_share_state_and_restore_after_restart() -> anyho
 }
 
 #[test]
+fn dependency_switch_changes_only_a_ready_graph_and_tracks_both_panels() -> anyhow::Result<()> {
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let mut ui = Ui::start(dirs.clone(), None);
+    ui.click("open-settings");
+    ui.frame(|_, window, _| {
+        assert_eq!(window.find("settings-dependencies").disabled(), Some(true));
+    });
+    drop(ui);
+
+    let project = tempfile::tempdir()?;
+    fs::write(project.path().join("main.rs"), "fn main() {}\n")?;
+    let mut ui = Ui::start(dirs, Some(project.path()));
+    ui.wait_for(|view, cx| view.canvas.read(cx).status() == CanvasStatus::Ready);
+    let visible = |view: &CodeView, _: &mut Window, cx: &App| {
+        view.canvas
+            .read(cx)
+            .state()
+            .filters()
+            .display()
+            .dependencies_visible()
+    };
+    let initial = ui.frame(visible);
+    ui.click("canvas-quick-settings");
+    ui.click("connections-dependencies");
+    assert_ne!(ui.frame(visible), initial);
+    ui.press(&["escape"]);
+    ui.click("open-settings");
+    ui.frame(|_, window, _| {
+        assert_eq!(
+            window.find("settings-dependencies").checked(),
+            Some(!initial)
+        );
+    });
+    ui.click("settings-dependencies");
+    assert_eq!(ui.frame(visible), initial);
+    Ok(())
+}
+
+#[test]
 fn language_servers_navigation_shows_all_states_without_executable_paths() -> anyhow::Result<()> {
     // Arrange: в открытом Settings есть Graph и два языка с фиктивными путями серверов.
     let storage = tempfile::tempdir()?;
