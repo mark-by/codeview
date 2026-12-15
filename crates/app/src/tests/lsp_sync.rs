@@ -1,16 +1,111 @@
 use std::{sync::Arc, time::Duration};
 
 use codeview_lsp::{LspError, QueryKind, QueryOutcome, QueryStatus, ServerSession};
-use codeview_model::{DocumentRevision, RootRevision, SymbolId};
+use codeview_model::{ByteOffset, DocumentRevision, FileId, RootRevision, SymbolId};
 use codeview_persistence::AppDirectories;
 use codeview_symbols::{QueryRevisions, SelectedSymbol, SelectionMode};
-use codeview_workspace::WorkspaceCoordinator;
+use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator, combine_snapshots};
 
 use super::lsp_workflow::fake_client;
 use crate::{
     lsp_workspace::LspWorkspace,
     symbols::{SymbolClass, SymbolController},
 };
+
+async fn two_projects() -> (tempfile::TempDir, [Arc<RevisionSnapshot>; 2]) {
+    let temp = tempfile::tempdir().unwrap();
+    let directories =
+        AppDirectories::from_roots(&temp.path().join("support"), &temp.path().join("cache"));
+    let project = async |name: &str, text: &str| {
+        let path = temp.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("lib.rs"), text).unwrap();
+        let coordinator = WorkspaceCoordinator::open(&path, &directories)
+            .await
+            .unwrap();
+        let snapshot = coordinator.wait_for_idle().await.unwrap();
+        coordinator.shutdown().await.unwrap();
+        snapshot
+    };
+    let first = project("first", "fn one() {}").await;
+    let second = project("second", "fn two() {}").await;
+    (temp, [first, second])
+}
+
+async fn server(snapshot: &RevisionSnapshot, storage: &tempfile::TempDir) -> LspWorkspace {
+    let root = snapshot.root();
+    let external = storage.path().join("external.rs");
+    std::fs::write(&external, "fn external() {}").unwrap();
+    LspWorkspace::with_client(
+        root.id(),
+        root.path().to_owned(),
+        fake_client("full", &external),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn synchronization_rejects_a_snapshot_from_another_root() {
+    // Arrange: два проекта содержат разные версии одного файла.
+    let (temp, [first, foreign]) = two_projects().await;
+    let lsp = server(&first, &temp).await;
+    let file = FileId::new(first.root().id(), "lib.rs".parse().unwrap());
+    lsp.prepare_document(file, Arc::from("fn one() {}"), RootRevision::new(1))
+        .await
+        .unwrap();
+
+    // Act: передаём снимок без корня этой сессии.
+    let result = lsp.synchronize(&foreign).await;
+
+    // Assert: сессия не должна принять содержимое одноимённого чужого файла.
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn combined_snapshot_uses_the_second_roots_document_and_revision() {
+    // Arrange: ревизия общего снимка отличается от ревизий проектов.
+    let (temp, projects) = two_projects().await;
+    let second = &projects[1];
+    let lsp = server(second, &temp).await;
+    let combined = combine_snapshots(&projects, RootRevision::new(42)).unwrap();
+    let graph = combined.graph().static_graph().unwrap();
+    let file = FileId::new(second.root().id(), "lib.rs".parse().unwrap());
+    let text = "fn two() {}";
+    let selected = SelectedSymbol::new(
+        SymbolId::new(file.clone(), vec!["two".to_owned()]).unwrap(),
+        ByteOffset::new(3),
+    );
+    let mut controller = SymbolController::default();
+    controller.select(
+        selected.clone(),
+        SymbolClass::Function,
+        SelectionMode::Replace,
+    );
+
+    // Act: после синхронизации одноимённый документ второго проекта остаётся открыт.
+    let (prepared, revision) = lsp
+        .prepare_selection((&file, Arc::from(text)), (&combined, &graph))
+        .await
+        .unwrap();
+    lsp.synchronize(&combined).await.unwrap();
+    let answer = run_query(
+        &mut controller,
+        prepared.session(),
+        &selected,
+        revision,
+        text,
+    )
+    .await;
+
+    // Assert: сервер ответил для локальной ревизии и текста второго проекта.
+    assert_eq!(answer.context().root_revision(), second.root_revision());
+    assert_eq!(
+        answer.context().document_revision(),
+        Some(DocumentRevision::from_content(text.as_bytes()))
+    );
+    assert!(matches!(answer.status(), QueryStatus::Success(_)));
+}
 
 #[tokio::test]
 async fn workspace_revisions_drive_open_change_and_close() {

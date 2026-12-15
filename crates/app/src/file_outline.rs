@@ -41,7 +41,7 @@ impl OutlineRows {
         let input = OutlineInput {
             snapshot,
             index: view.search_index.as_deref()?,
-            source: snapshot.source().get(file.path())?,
+            source: snapshot.source().get_file(file)?,
             file,
         };
         Some(Self {
@@ -81,7 +81,7 @@ fn symbol_row(
     Some(OutlineRow {
         id: SharedString::from(format!(
             "file-outline-symbol:{}:{}",
-            input.file.path().as_str(),
+            input.index.display_path(input.file),
             range.start().get()
         )),
         label: SharedString::from(name.to_owned()),
@@ -122,7 +122,7 @@ fn import_row(
     Some(OutlineRow {
         id: SharedString::from(format!(
             "file-outline-import:{}:{}",
-            input.file.path().as_str(),
+            input.index.display_path(input.file),
             dependency.range().start().get()
         )),
         label: SharedString::from(dependency.specifier().to_owned()),
@@ -147,9 +147,13 @@ impl CodeView {
         self.action(AppCommand::ShowLocalFiles, window, cx);
         self.navigate_node(codeview_graph::NodeId::File(file.clone()), cx);
         let owner = cx.weak_entity();
+        let Some(index) = &self.search_index else {
+            return;
+        };
+        let file_path = SharedString::from(index.display_path(file).into_owned());
         let outline = cx.new(|_| FileOutlineView {
             owner,
-            file_path: SharedString::from(file.path().as_str().to_owned()),
+            file_path,
             rows,
             selected: None,
             symbol_scroll: UniformListScrollHandle::default(),
@@ -272,7 +276,7 @@ impl FileOutlineView {
                     let current = view.snapshot.as_ref().is_some_and(|snapshot| {
                         snapshot
                             .source()
-                            .get(location.file().path())
+                            .get_file(location.file())
                             .is_some_and(|source| source.revision() == revision)
                     }) && view.search_index.as_ref().is_some_and(|index| {
                         index

@@ -14,6 +14,8 @@ use crate::{
     commands::ContextTarget, lsp_workspace::LspWorkspace, tests::lsp_workflow::fake_client,
 };
 
+mod servers;
+
 const LOADER: &str = "symbol-search-progress";
 
 #[test]

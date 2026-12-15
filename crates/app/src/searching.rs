@@ -2,8 +2,9 @@ pub(super) mod code;
 pub(crate) mod quick;
 
 use codeview_graph::NodeId;
-use codeview_model::FileId;
-use codeview_search::{CodeMatch, SearchOutcome};
+use codeview_model::{FileId, RelativePath, RootId};
+use codeview_search::{CodeMatch, SearchIndex, SearchOutcome};
+use codeview_workspace::RevisionSnapshot;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::{Scrollable, ScrollableElement as _};
 use gpui_kit::component::{ActiveTheme, Sizable as _, v_flex};
@@ -11,11 +12,28 @@ use gpui_kit::*;
 
 use super::shell::CodeView;
 
+pub(crate) fn prepare_index(snapshot: &RevisionSnapshot) -> SearchIndex {
+    let roots = snapshot.roots().iter().map(|root| (root.id(), root.path()));
+    SearchIndex::from_roots(snapshot.source(), roots).with_inventory(snapshot.inventory())
+}
+
+fn result_key<'a>(
+    index: &SearchIndex,
+    root: RootId,
+    path: &'a RelativePath,
+) -> std::borrow::Cow<'a, str> {
+    let path = path.as_str();
+    if index.has_multiple_roots() {
+        format!("{}:{path}", root.as_uuid()).into()
+    } else {
+        path.into()
+    }
+}
+
 struct MatchResults<'a> {
     matches: &'a [CodeMatch],
     query_empty: bool,
     empty: &'static str,
-    kind: &'static str,
 }
 
 impl CodeView {
@@ -105,7 +123,6 @@ impl CodeView {
                 matches: &self.file_results,
                 query_empty: self.file_query.read(cx).value().is_empty(),
                 empty: "No matches in the selected file",
-                kind: "file",
             },
             cx,
         )
@@ -120,8 +137,10 @@ impl CodeView {
         if input.matches.is_empty() && !input.query_empty {
             list = list.child(empty_message(input.empty, cx));
         }
-        for found in input.matches {
-            list = list.child(match_button(found, input.kind, cx));
+        if let Some(index) = &self.search_index {
+            for found in input.matches {
+                list = list.child(match_button(found, index, cx));
+            }
         }
         list
     }
@@ -168,12 +187,13 @@ fn empty_message(message: &'static str, cx: &App) -> Div {
         .child(message)
 }
 
-fn match_button(found: &CodeMatch, kind: &'static str, cx: &mut Context<'_, CodeView>) -> Button {
+fn match_button(found: &CodeMatch, index: &SearchIndex, cx: &mut Context<'_, CodeView>) -> Button {
     let location = found.location();
-    let label = format!("{}:{}", location.file().path().as_str(), found.line().get());
+    let file = location.file();
+    let label = format!("{}:{}", index.display_path(file), found.line().get());
     Button::new(SharedString::from(format!(
-        "search-{kind}:{}:{}",
-        location.file().path().as_str(),
+        "search-file:{}:{}",
+        result_key(index, file.root(), file.path()),
         location.range().start().get()
     )))
     .ghost()

@@ -1,5 +1,5 @@
 use codeview_lsp::{Language, ServerState};
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -7,20 +7,37 @@ use super::super::shell::CodeView;
 
 impl CodeView {
     pub(super) fn language_servers_controls(&self, cx: &App) -> Div {
-        let content = v_flex().gap_0().children(
-            self.servers
-                .iter()
-                .map(|(language, state)| server_row(*language, state, cx)),
-        );
-        content.when(self.servers.is_empty(), |content| {
-            content.child(
-                div()
-                    .py_4()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Open a workspace to discover language servers."),
-            )
-        })
+        let root = self.server_root();
+        let servers = match root {
+            Some(root) => self.servers_for(root),
+            None => Some(&self.servers),
+        };
+        let name = self
+            .search_index
+            .as_ref()
+            .filter(|index| index.has_multiple_roots())
+            .and_then(|index| index.root_name(root?));
+        let content = v_flex()
+            .gap_0()
+            .children(name.map(|name| div().text_sm().font_semibold().child(name.to_owned())))
+            .children(
+                servers
+                    .into_iter()
+                    .flatten()
+                    .map(|(language, state)| server_row(*language, state, cx)),
+            );
+        content.when(
+            servers.is_none_or(|servers| servers.is_empty()),
+            |content| {
+                content.child(
+                    div()
+                        .py_4()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Open a workspace to discover language servers."),
+                )
+            },
+        )
     }
 }
 

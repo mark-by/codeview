@@ -29,6 +29,7 @@ mod file_tree;
 mod preferences;
 #[path = "../searching/quick_ui.rs"]
 mod quick_ui;
+mod roots;
 mod shortcut_confirmation;
 mod symbol_click;
 mod title_bar;

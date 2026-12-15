@@ -4,7 +4,9 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Selectable as _, Sizable as _};
 use gpui_kit::{Context, IntoElement};
 
-use crate::shell::{CodeView, NavigationSection, ShowFindInCode, ShowLocalFiles, ShowSymbols};
+use crate::shell::{
+    CodeView, NavigationSection, ShowFindInCode, ShowLocalFiles, ShowSymbols, ShowWorkspace,
+};
 
 pub(super) fn panels_menu(view: &CodeView, cx: &mut Context<'_, CodeView>) -> impl IntoElement {
     let owner = cx.weak_entity();
@@ -28,6 +30,11 @@ pub(super) fn panels_menu(view: &CodeView, cx: &mut Context<'_, CodeView>) -> im
             };
             menu.action_context(focus.clone())
                 .accessibility_label("Panels")
+                .menu_with_check(
+                    "Workspace",
+                    navigation == NavigationSection::Workspace,
+                    Box::new(ShowWorkspace),
+                )
                 .menu_with_check(
                     "Files",
                     navigation == NavigationSection::LocalFiles,

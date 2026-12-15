@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use codeview_lsp::{Language, QueryOutcome, ServerSession, ServerState};
-use codeview_model::{QueryId, RootRevision};
+use codeview_model::{QueryId, RootId, RootRevision};
 use codeview_symbols::{QueryRevisions, SelectedSymbol, SelectionChange, SelectionMode};
 use gpui_kit::{Context, SharedString};
 
 use super::{
-    lsp_workspace::{PreparedDocument, language_for},
+    lsp_workspace::{LspWorkspace, PreparedDocument, language_for},
     shell::CodeView,
     symbol_targets::SymbolTarget,
     symbols::StartedQuery,
@@ -14,12 +16,19 @@ struct SelectionPreparation {
     generation: u64,
     target: SymbolTarget,
     language: Language,
-    root_revision: RootRevision,
-    prepared: anyhow::Result<PreparedDocument>,
+    lsp: Arc<LspWorkspace>,
+    prepared: anyhow::Result<(PreparedDocument, RootRevision)>,
     server: Result<ServerState, codeview_lsp::LspError>,
 }
 
 impl CodeView {
+    fn is_current_revision(&self, root: RootId, revision: RootRevision) -> bool {
+        self.snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.root_revision_for(root))
+            == Some(revision)
+    }
+
     pub(super) fn select_symbol(
         &mut self,
         target: SymbolTarget,
@@ -57,8 +66,9 @@ impl CodeView {
             cx.notify();
             return;
         };
+        let root = target.id().file().root();
         let (Some(lsp), Some(snapshot), Some(text)) = (
-            self.lsp.clone(),
+            self.lsp_for(root),
             self.snapshot.clone(),
             self.documents.get(target.id().file()).cloned(),
         ) else {
@@ -66,11 +76,12 @@ impl CodeView {
             cx.notify();
             return;
         };
-        if matches!(self.servers.get(&language), Some(ServerState::Ready { .. })) {
-            self.servers.insert(language, ServerState::Starting);
+        if let Some(servers) = self.servers_for_mut(root)
+            && matches!(servers.get(&language), Some(ServerState::Ready { .. }))
+        {
+            servers.insert(language, ServerState::Starting);
         }
-        let root_revision = snapshot.root_revision();
-        let graph = std::sync::Arc::clone(&self.source_graph);
+        let graph = Arc::clone(&self.source_graph);
         let worker = self.runtime.spawn(async move {
             let prepared = lsp
                 .prepare_selection((target.id().file(), text), (&snapshot, &graph))
@@ -80,7 +91,7 @@ impl CodeView {
                 generation,
                 target,
                 language,
-                root_revision,
+                lsp,
                 prepared,
                 server,
             }
@@ -126,12 +137,23 @@ impl CodeView {
         preparation: SelectionPreparation,
         cx: &mut Context<'_, Self>,
     ) {
+        let root = preparation.target.id().file().root();
+        self.symbols.set_preparing(preparation.generation, false);
+        if !self
+            .lsp_for(root)
+            .is_some_and(|lsp| Arc::ptr_eq(&lsp, &preparation.lsp))
+        {
+            cx.notify();
+            return;
+        }
         let current = self
             .symbols
             .is_current(preparation.target.id(), preparation.generation);
         match preparation.server {
             Ok(state) => {
-                self.servers.insert(preparation.language, state);
+                if let Some(servers) = self.servers_for_mut(root) {
+                    servers.insert(preparation.language, state);
+                }
             }
             Err(error) if current => self.symbol_error = Some(error.to_string().into()),
             Err(error) => tracing::debug!(%error, "выбор символа уже изменился"),
@@ -140,17 +162,20 @@ impl CodeView {
             cx.notify();
             return;
         }
-        self.symbols.set_preparing(preparation.generation, false);
-        let prepared = match preparation.prepared {
+        let (prepared, revision) = match preparation.prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.fail_symbol(error.to_string(), cx);
                 return;
             }
         };
+        if !self.is_current_revision(root, revision) {
+            cx.notify();
+            return;
+        }
         let selected =
             SelectedSymbol::new(preparation.target.id().clone(), preparation.target.offset());
-        let revisions = QueryRevisions::new(preparation.root_revision, prepared.revision());
+        let revisions = QueryRevisions::new(revision, prepared.revision());
         let started = self.symbols.begin_queries(&selected, revisions);
         for query in started {
             self.start_query(prepared.session().clone(), query, cx);
@@ -169,6 +194,7 @@ impl CodeView {
             cancellation,
         } = started;
         let id = query.query_id();
+        let root = query.target().file().root();
         let worker = self
             .runtime
             .spawn(async move { session.query(query, cancellation.as_ref()).await });
@@ -180,18 +206,20 @@ impl CodeView {
                 return;
             }
         };
-        self.await_query((id, worker), cx);
+        self.await_query((root, id, worker), cx);
     }
 
     fn await_query(
         &mut self,
-        (id, worker): (QueryId, tokio::task::JoinHandle<QueryOutcome>),
+        (root, id, worker): (RootId, QueryId, tokio::task::JoinHandle<QueryOutcome>),
         cx: &mut Context<'_, Self>,
     ) {
         cx.spawn(async move |view, cx| match worker.await {
             Ok(outcome) => {
                 if let Err(error) = view.update(cx, |view, cx| {
-                    if let codeview_symbols::AnswerReceipt::Rejected(reason) =
+                    if !view.is_current_revision(root, outcome.context().root_revision()) {
+                        view.symbols.abandon_query(id);
+                    } else if let codeview_symbols::AnswerReceipt::Rejected(reason) =
                         view.symbols.complete(&outcome)
                     {
                         tracing::debug!(?reason, "ответ LSP отклонён");

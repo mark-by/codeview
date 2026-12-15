@@ -80,21 +80,27 @@ impl LspWorkspace {
         Ok(())
     }
 
+    fn revision_for(&self, snapshot: &RevisionSnapshot) -> anyhow::Result<RootRevision> {
+        snapshot
+            .root_revision_for(self.root)
+            .ok_or_else(|| anyhow::anyhow!("Снимок не содержит корень языкового сервера"))
+    }
+
     pub(crate) async fn prepare_selection(
         &self,
         (file, text): (&FileId, Arc<str>),
         (snapshot, graph): (&RevisionSnapshot, &StaticGraph),
-    ) -> anyhow::Result<PreparedDocument> {
-        let revision = snapshot.root_revision();
+    ) -> anyhow::Result<(PreparedDocument, RootRevision)> {
+        let revision = self.revision_for(snapshot)?;
         let prepared = self.prepare_document(file.clone(), text, revision).await?;
         if matches!(
             prepared.session.language(),
             Language::Python | Language::JavaScript | Language::TypeScript
         ) {
-            self.open_importers((&prepared.session, file), (snapshot, graph))
+            self.open_importers((&prepared.session, file), (snapshot, graph, revision))
                 .await?;
         }
-        Ok(prepared)
+        Ok((prepared, revision))
     }
 
     // До первого запроса сервер должен видеть файлы, которые импортируют модуль.
@@ -102,7 +108,7 @@ impl LspWorkspace {
     async fn open_importers(
         &self,
         (session, file): (&ServerSession, &FileId),
-        (snapshot, graph): (&RevisionSnapshot, &StaticGraph),
+        (snapshot, graph, revision): (&RevisionSnapshot, &StaticGraph, RootRevision),
     ) -> anyhow::Result<()> {
         for edge in graph.dependents(file) {
             let caller = edge.source();
@@ -110,17 +116,17 @@ impl LspWorkspace {
                 Language::Python => language_for(caller) == Some(Language::Python),
                 _ => Language::ecma(caller.path().as_str()).is_some(),
             };
-            if !compatible {
+            if caller.root() != self.root || !compatible {
                 continue;
             }
-            let Some(source) = snapshot.source().get(caller.path()) else {
+            let Some(source) = snapshot.source().get_file(caller) else {
                 continue;
             };
             let input = DocumentInput {
                 file: caller,
                 bytes: source.content(),
                 revision: source.revision(),
-                root: snapshot.root_revision(),
+                root: revision,
             };
             self.bind(session, input).await?;
         }
@@ -133,6 +139,7 @@ impl LspWorkspace {
         text: Arc<str>,
         root_revision: RootRevision,
     ) -> anyhow::Result<PreparedDocument> {
+        anyhow::ensure!(file.root() == self.root, "Файл принадлежит другому корню");
         let language = language_for(&file)
             .ok_or_else(|| anyhow::anyhow!("No language server for {}", file.path().as_str()))?;
         self.update_revision(root_revision)?;
@@ -183,7 +190,8 @@ impl LspWorkspace {
     }
 
     pub(crate) async fn synchronize(&self, snapshot: &RevisionSnapshot) -> anyhow::Result<()> {
-        self.update_revision(snapshot.root_revision())?;
+        let revision = self.revision_for(snapshot)?;
+        self.update_revision(revision)?;
         let mut documents = self.documents.lock().await;
         let open_files: Vec<_> = documents.keys().cloned().collect();
         for key in open_files {
@@ -191,7 +199,7 @@ impl LspWorkspace {
             let Some(binding) = documents.get_mut(&key) else {
                 continue;
             };
-            let Some(source) = snapshot.source().get(file.path()) else {
+            let Some(source) = snapshot.source().get_file(file) else {
                 binding.session.close(file).await?;
                 documents.remove(&key);
                 continue;
@@ -204,11 +212,7 @@ impl LspWorkspace {
             })?;
             let confirmed = binding
                 .session
-                .change(ChangeDocument::new(
-                    file.clone(),
-                    text.to_owned(),
-                    snapshot.root_revision(),
-                ))
+                .change(ChangeDocument::new(file.clone(), text.to_owned(), revision))
                 .await?;
             binding.revision = confirmed.revision();
         }

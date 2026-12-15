@@ -57,6 +57,10 @@ pub(super) struct SettingsView {
 }
 
 impl SettingsView {
+    pub(super) fn show_servers(&mut self) {
+        self.section = Section::LanguageServers;
+    }
+
     pub(super) fn new(
         owner: Entity<CodeView>,
         canvas: Entity<CanvasView>,

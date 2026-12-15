@@ -36,6 +36,7 @@ impl CodeView {
                     .children(self.navigation_tabs(cx)),
             );
         let sidebar = match self.navigation {
+            NavigationSection::Workspace => sidebar.child(self.workspace_panel(cx)),
             NavigationSection::LocalFiles if self.outline.is_some() => {
                 sidebar.children(self.outline.clone())
             }
@@ -46,7 +47,7 @@ impl CodeView {
         sidebar.children(self.render_status(cx))
     }
 
-    fn navigation_tabs(&self, cx: &Context<'_, Self>) -> [Tab; 2] {
+    pub(crate) fn navigation_tabs(&self, cx: &Context<'_, Self>) -> [Tab; 2] {
         [
             (
                 NavigationSection::LocalFiles,
@@ -128,7 +129,12 @@ impl CodeView {
         let can_find_in_file = ready && file.is_some();
         let selected = file.map_or_else(
             || "No file selected".to_owned(),
-            |file| file.path().as_str().to_owned(),
+            |file| {
+                self.search_index.as_ref().map_or_else(
+                    || file.path().as_str().to_owned(),
+                    |index| index.display_path(&file).into_owned(),
+                )
+            },
         );
         v_flex()
             .flex_1()

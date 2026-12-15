@@ -1,0 +1,166 @@
+use std::fs;
+
+use codeview_persistence::AppDirectories;
+use gpui_kit::test::TestWindowExt as _;
+
+use super::Ui;
+
+#[test]
+fn root_code_switch_keeps_documents_and_other_cards_available() -> anyhow::Result<()> {
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let project = tempfile::tempdir()?;
+    fs::write(project.path().join("lib.rs"), "mod util;\n")?;
+    fs::write(project.path().join("util.rs"), "pub fn run() {}\n")?;
+    let mut ui = Ui::start(dirs, Some(project.path()));
+    ui.wait_for(|view, cx| {
+        view.canvas
+            .read(cx)
+            .snapshot()
+            .is_some_and(|s| !s.edges().is_empty())
+    });
+    let (root, bounds) = ui.frame(|view, _, cx| {
+        let frame = view.canvas.read(cx).snapshot().unwrap();
+        (view.settings.as_ref().unwrap().root().id(), frame.content())
+    });
+    for action in [
+        crate::roots::RootAction::Code,
+        crate::roots::RootAction::Dependencies,
+    ] {
+        ui.cx.update(|cx| {
+            ui.view
+                .update(cx, |view, cx| view.root_action((root, action), cx));
+        });
+    }
+    ui.wait_for(|view, cx| {
+        view.canvas.read(cx).snapshot().is_some_and(|s| {
+            !s.nodes().is_empty()
+                && s.nodes().iter().all(|node| node.source().is_none())
+                && s.edges().is_empty()
+        })
+    });
+    ui.frame(|view, _, cx| {
+        assert_eq!(view.documents.len(), 2);
+        assert_eq!(view.canvas.read(cx).snapshot().unwrap().content(), bounds);
+    });
+    Ok(())
+}
+
+#[test]
+fn two_roots_keep_distinct_files_through_restart_and_removal() -> anyhow::Result<()> {
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let first = storage.path().join("first");
+    let second = storage.path().join("second");
+    for (root, source) in [(&first, "fn one() {}"), (&second, "fn two() {}")] {
+        fs::create_dir_all(root.join("src"))?;
+        fs::write(root.join("src/lib.rs"), source)?;
+    }
+    let mut ui = Ui::start(dirs.clone(), Some(&first));
+    ui.wait_for(|view, _| view.documents.len() == 1);
+    ui.cx.update(|cx| {
+        ui.view
+            .update(cx, |view, cx| view.add_folder(second.clone(), cx));
+    });
+    ui.wait_for(|view, _| view.documents.len() == 2);
+    let first_id = ui.frame(|view, _, _| {
+        let files = &view.documents;
+        assert!(files.keys().all(|id| id.path().as_str() == "src/lib.rs"));
+        let first = view.settings.as_ref().unwrap().root().id();
+        assert!(
+            files
+                .iter()
+                .any(|(id, text)| id.root() == first && &**text == "fn one() {}")
+        );
+        assert!(
+            files
+                .iter()
+                .any(|(id, text)| id.root() != first && &**text == "fn two() {}")
+        );
+        first
+    });
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            view.hide_root_tree_path((first_id, "src/lib.rs"), cx);
+        });
+    });
+    let only_second_visible = |view: &crate::CodeView, cx: &gpui_kit::App| {
+        let canvas = view.canvas.read(cx);
+        view.documents.len() == 2
+            && view
+                .documents
+                .keys()
+                .all(|id| canvas.code_card(id).is_some() == (id.root() != first_id))
+    };
+    ui.wait_for(only_second_visible);
+    let workspace = storage.path().join("two.codeview");
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            view.save_workspace_file(workspace.clone(), cx)
+        });
+    });
+    ui.wait_for(|view, _| {
+        view.recent_projects
+            .iter()
+            .any(|entry| entry.path == workspace)
+    });
+    drop(ui);
+
+    let mut restored = Ui::start(dirs, None);
+    restored.wait_for(only_second_visible);
+    let other = restored.frame(|view, _, _| {
+        view.documents
+            .keys()
+            .find(|file| file.root() != first_id)
+            .unwrap()
+            .clone()
+    });
+    restored
+        .cx
+        .update_window(restored.window, |_, window, cx| {
+            restored
+                .view
+                .update(cx, |view, cx| view.open_file_outline((&other, window), cx));
+        })?;
+    restored.frame(|view, window, cx| {
+        let frame = view.canvas.read(cx).snapshot().unwrap();
+        assert!(
+            window
+                .find("file-outline-symbol:second/src/lib.rs:3")
+                .visible()
+        );
+        assert!(
+            frame
+                .nodes()
+                .iter()
+                .any(|node| node.label() == "second/lib.rs")
+        );
+    });
+    restored.cx.update(|cx| {
+        restored.view.update(cx, |view, cx| {
+            view.root_action((first_id, crate::roots::RootAction::Remove), cx);
+        });
+    });
+    restored.wait_for(|view, _| view.documents.len() == 1);
+    restored.frame(|view, _, _| {
+        assert!(
+            view.documents
+                .iter()
+                .all(|(id, text)| id.root() != first_id && &**text == "fn two() {}")
+        );
+    });
+    assert_eq!(fs::read_to_string(first.join("src/lib.rs"))?, "fn one() {}");
+    restored.cx.update(|cx| {
+        restored
+            .view
+            .update(cx, |view, cx| view.open_workspace_file(workspace, cx));
+    });
+    restored.wait_for(only_second_visible);
+    Ok(())
+}

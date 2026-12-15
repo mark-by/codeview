@@ -30,8 +30,13 @@ impl CodeView {
             self.quick.clear_recent();
             self.outline = None;
         }
-        if let Some(lsp) = self.lsp.clone().filter(|_| changed_source) {
-            let snapshot = snapshot.clone();
+        for root in snapshot.roots().iter().filter(|_| changed_source) {
+            let Some(lsp) = self.lsp_for(root.id()) else {
+                continue;
+            };
+            let Some(snapshot) = self.snapshot_for(root.id()) else {
+                continue;
+            };
             match self
                 .runtime
                 .spawn(async move { lsp.synchronize(&snapshot).await })
@@ -126,11 +131,16 @@ impl CodeView {
         self.prepared_revision = Some((prepared.revision, prepared.graph_revision));
         let restore = std::mem::take(&mut self.restore_view);
         let settings = self.settings.clone();
-        let tree_state = settings
-            .as_ref()
-            .map(|s| s.file_tree().clone())
-            .unwrap_or_default();
-        let visibility = self.files.load(prepared.tree, tree_state);
+        let trees = prepared.trees.into_iter().map(|(root, tree)| {
+            let state = settings
+                .as_ref()
+                .and_then(|settings| settings.file_tree_for(root.id()))
+                .cloned()
+                .unwrap_or_default();
+            (root, tree, state)
+        });
+        self.files.load_roots(trees);
+        let visibility = self.root_visibility(Some(&prepared.search));
         self.refresh_tree(cx);
         let expansion = SnapshotExpansion::new(restore, self.last_persisted.as_ref());
         let saved_camera = self
@@ -139,6 +149,7 @@ impl CodeView {
             .map(|settings| settings.camera());
         self.source_graph = Arc::clone(&prepared.graph);
         self.documents = prepared.documents;
+        let new_roots = &mut self.roots.expand_new;
         self.canvas.update(cx, |canvas, cx| {
             let previous = *canvas.state().camera();
             let keep_fit = canvas.is_fitted();
@@ -150,6 +161,23 @@ impl CodeView {
                 prepared.graph.files().keys(),
                 expansion,
             );
+            if !new_roots.is_empty() {
+                for file in prepared
+                    .graph
+                    .files()
+                    .keys()
+                    .filter(|file| new_roots.contains(&file.root()))
+                {
+                    super::view_state::expand_file(canvas.state_mut().expansion_mut(), file);
+                }
+                if self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.status().is_terminal())
+                {
+                    new_roots.clear();
+                }
+            }
             let content =
                 CanvasContent::new(prepared.graph, prepared.sources, prepared.dirty_folders)
                     .with_revision(prepared.revision)

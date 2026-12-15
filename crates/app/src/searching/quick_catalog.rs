@@ -41,7 +41,7 @@ impl Catalog {
             let tree_only = index.tree_only(&path);
             if let PathId::File(file) = &path
                 && !tree_only
-                && let Some(source) = snapshot.source().get(file.path())
+                && let Some(source) = snapshot.source().get_file(file)
             {
                 for block in snapshot.symbol_blocks(file) {
                     if request.strong_count() == 0 {

@@ -10,6 +10,9 @@ use gpui_kit::Context;
 
 use super::shell::{CodeView, NavigationSection};
 
+#[cfg(test)]
+mod tests;
+
 const HIDE_DEPENDENCIES_FILTER: &str = "hide-dependencies";
 const HIDE_INCOMING: &str = "hide-incoming";
 const HIDE_OUTGOING: &str = "hide-outgoing";
@@ -113,7 +116,7 @@ impl CodeView {
             }
         };
         settings.set_camera(camera);
-        save_expansion(&mut settings, canvas);
+        save_expansion(&mut settings, canvas.state().expansion());
         save_filters(settings.filters_mut(), canvas);
         save_panels(settings.panels_mut(), self.left_visible);
         if self.last_persisted.as_ref() == Some(&settings) {
@@ -155,17 +158,33 @@ pub(super) fn apply_snapshot_expansion<'a>(
         SnapshotExpansion::Fresh => {}
         SnapshotExpansion::Restore(settings) => {
             expansion.clear();
-            for path in settings.expansion().paths() {
-                expansion.expand(FolderId::new(settings.root().id(), path.clone()));
+            let mut unsaved = std::collections::BTreeSet::new();
+            for (root, saved) in settings.expansions() {
+                if let Some(saved) = saved {
+                    for path in saved.paths() {
+                        expansion.expand(FolderId::new(root, path.clone()));
+                    }
+                } else {
+                    unsaved.insert(root);
+                }
+            }
+            if !unsaved.is_empty() {
+                for file in files.filter(|file| unsaved.contains(&file.root())) {
+                    expand_file(expansion, file);
+                }
             }
             return;
         }
     }
     expansion.clear();
     for file in files {
-        for path in parent_paths(file.path()) {
-            expansion.expand(FolderId::new(file.root(), path));
-        }
+        expand_file(expansion, file);
+    }
+}
+
+pub(crate) fn expand_file(expansion: &mut ExpansionState, file: &FileId) {
+    for path in parent_paths(file.path()) {
+        expansion.expand(FolderId::new(file.root(), path));
     }
 }
 
@@ -176,12 +195,12 @@ fn parent_paths(path: &RelativePath) -> Vec<RelativePath> {
         .collect()
 }
 
-fn save_expansion(settings: &mut WorkspaceSettings, canvas: &CanvasView) {
-    let saved = settings.expansion_mut();
-    *saved = Default::default();
-    for folder in canvas.state().expansion().folders() {
-        saved.expand(folder.path().clone());
-    }
+fn save_expansion(settings: &mut WorkspaceSettings, expansion: &ExpansionState) {
+    settings.replace_expansions(
+        expansion
+            .folders()
+            .map(|folder| (folder.root(), folder.path())),
+    );
 }
 
 fn save_filters(filters: &mut WorkspaceFilters, canvas: &CanvasView) {

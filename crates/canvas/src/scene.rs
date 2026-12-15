@@ -55,18 +55,39 @@ pub struct CanvasContent {
 /// Исключения левой панели для одного корня, независимо от раскрытия папок на холсте.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CanvasVisibility {
+    names: BTreeMap<codeview_model::RootId, Arc<str>>,
+    hidden_code: BTreeSet<codeview_model::RootId>,
+    hidden_dependencies: BTreeSet<codeview_model::RootId>,
+    workspace: Option<Arc<crate::WorkspaceVisibility>>,
     hidden: Arc<BTreeSet<String>>,
     root_hidden: bool,
 }
 
 impl CanvasVisibility {
+    /// Различает одноимённые файлы разных проектов на холсте.
+    pub fn set_root_name(&mut self, root: codeview_model::RootId, name: &str) {
+        self.names.insert(root, Arc::from(name));
+    }
+
     /// Исключает целые ветки, не меняя исходный граф и инвентарь.
     pub fn new(paths: &BTreeSet<RelativePath>, root_hidden: bool) -> Self {
         let hidden = paths.iter().map(|path| path.as_str().to_owned()).collect();
         Self {
             hidden: Arc::new(hidden),
+            workspace: None,
             root_hidden,
+            ..Self::default()
         }
+    }
+
+    /// Скрывает содержимое, сохраняя исходные размеры карточек.
+    pub fn hide_code(&mut self, root: codeview_model::RootId) {
+        self.hidden_code.insert(root);
+    }
+
+    /// Исключает линии проекта до построения индекса пучков.
+    pub fn hide_dependencies(&mut self, root: codeview_model::RootId) {
+        self.hidden_dependencies.insert(root);
     }
 
     /// Проверяет путь и всех его родителей по границам компонентов.
@@ -82,6 +103,15 @@ impl CanvasVisibility {
                 return false;
             };
             path = parent;
+        }
+    }
+}
+
+impl From<crate::WorkspaceVisibility> for CanvasVisibility {
+    fn from(visibility: crate::WorkspaceVisibility) -> Self {
+        Self {
+            workspace: Some(Arc::new(visibility)),
+            ..Self::default()
         }
     }
 }
@@ -254,11 +284,18 @@ impl CanvasScene {
             self.spatial = spatial_nodes(&self.projection, layout);
             self.folder_frames = FolderFrames::new(&self.projection, self.mode);
             let sources = (self.mode == CanvasMode::Graph).then_some(self.sources.as_ref());
-            self.edges = Arc::new(IndexedEdges::new(EdgeGeometry::build(
-                &self.projection,
-                layout,
-                sources,
-            )));
+            let mut edges = EdgeGeometry::build(&self.projection, layout, sources);
+            if !self.visibility.hidden_dependencies.is_empty() {
+                edges.retain(|edge| {
+                    let [(source, _), _] = edge.row_endpoints();
+                    let root = match source {
+                        NodeId::File(file) => file.root(),
+                        NodeId::Folder(folder) => folder.root(),
+                    };
+                    !self.visibility.hidden_dependencies.contains(&root)
+                });
+            }
+            self.edges = Arc::new(IndexedEdges::new(edges));
         }
         self.snapshot = Arc::new(RenderSnapshot::prepare(Prepare {
             folder_frames: &self.folder_frames,
@@ -266,6 +303,8 @@ impl CanvasScene {
             spatial: &self.spatial,
             edges: &self.edges,
             sources: &self.sources,
+            hidden_code: &self.visibility.hidden_code,
+            root_names: &self.visibility.names,
             dirty_folders: &self.dirty_folders,
             selection: state.selection(),
             hovered_file: state.hovered_file(),
@@ -336,6 +375,9 @@ impl CanvasScene {
     }
 
     pub(crate) fn source(&self, file: &FileId) -> Option<&SourceExcerpt> {
+        if self.visibility.hidden_code.contains(&file.root()) {
+            return None;
+        }
         self.sources.get(file).map(AsRef::as_ref)
     }
 
@@ -420,8 +462,10 @@ fn projection_options<'a>(
 ) -> ProjectionOptions {
     let mut options = ProjectionOptions::default();
     for file in files {
-        if visibility.hides(file.path().as_str())
-            || (state.filters().layout().code_files_only() && !is_code(file))
+        if visibility.workspace.as_ref().map_or_else(
+            || visibility.hides(file.path().as_str()),
+            |workspace| workspace.hides(file.root(), file.path().as_str()),
+        ) || (state.filters().layout().code_files_only() && !is_code(file))
         {
             options.set_file_in_layout(file.clone(), false);
             continue;
@@ -462,6 +506,8 @@ fn empty_snapshot(viewport: Viewport) -> Arc<RenderSnapshot> {
         spatial: &spatial,
         edges: &Arc::default(),
         sources: &sources,
+        hidden_code: &BTreeSet::new(),
+        root_names: &BTreeMap::new(),
         dirty_folders: &BTreeSet::new(),
         selection: state.selection(),
         hovered_file: None,

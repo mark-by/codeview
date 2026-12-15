@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use codeview_canvas::CanvasContextTarget;
-use codeview_model::{FileId, RelativePath};
+use codeview_model::{FileId, RelativePath, RootId};
 use codeview_search::PathId;
 use gpui_kit::{
     assets::IconName,
@@ -17,7 +17,12 @@ use crate::CodeView;
 
 impl CodeView {
     pub(crate) fn file_tree_panel(&self, cx: &mut Context<'_, Self>) -> Div {
+        self.tree_panel(false, cx)
+    }
+
+    pub(super) fn tree_panel(&self, workspace: bool, cx: &mut Context<'_, Self>) -> Div {
         let query = self.tree_query.read(cx).value();
+        let multi_root = self.files.is_multi_root();
         let panel = v_flex()
             .flex_1()
             .min_h_0()
@@ -36,16 +41,33 @@ impl CodeView {
                     )
                     .child(self.tree_filters(cx)),
             )
-            .child(
-                self.tree_row(None, cx)
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .font_semibold(),
+            .when_some(
+                self.files.roots.first().filter(|_| !multi_root),
+                |panel, root| {
+                    panel.child(
+                        self.tree_row((root.id, None, workspace), cx)
+                            .border_b_1()
+                            .border_color(cx.theme().border)
+                            .font_semibold(),
+                    )
+                },
             );
-        if self.files.state.root_collapsed() && !self.files.filters.expand_matches(&query) {
+        if !multi_root
+            && self
+                .files
+                .roots
+                .first()
+                .is_some_and(|root| root.state.root_collapsed())
+            && !self.files.filters.expand_matches(&query)
+        {
             return panel;
         }
-        if self.files.rows.is_empty() && !self.files.tree.nodes.is_empty() {
+        let has_nodes = self
+            .files
+            .roots
+            .iter()
+            .any(|root| !root.tree.nodes.is_empty());
+        if self.files.rows.is_empty() && has_nodes {
             return panel.child(
                 div()
                     .text_sm()
@@ -56,12 +78,11 @@ impl CodeView {
         let rows = uniform_list(
             "workspace-file-tree",
             self.files.row_count(),
-            cx.processor(|view, range: Range<usize>, _, cx| {
+            cx.processor(move |view, range: Range<usize>, _, cx| {
                 range
                     .filter_map(|index| {
-                        let id = *view.files.rows.get(index)?;
-                        let node = view.files.tree.nodes.get(id)?;
-                        Some(view.tree_row(Some(node), cx))
+                        let (root, node) = view.files.row(index)?;
+                        Some(view.tree_row((root, node, workspace), cx))
                     })
                     .collect()
             }),
@@ -74,13 +95,23 @@ impl CodeView {
     }
 
     fn tree_checkbox(
-        (path, label, state): (Option<RelativePath>, &str, CheckboxState),
+        (root, path, label, state, multi_root): (
+            RootId,
+            Option<RelativePath>,
+            &str,
+            CheckboxState,
+            bool,
+        ),
         cx: &Context<'_, Self>,
     ) -> Checkbox {
-        let key = path.as_ref().map_or("", RelativePath::as_str);
+        let key = tree_key(root, path.as_ref(), multi_root);
         let id = SharedString::from(format!("tree-check:{key}"));
         let toggle = cx.listener(move |view, _: &ClickEvent, _, cx| {
-            view.toggle_tree(path.as_ref().map(RelativePath::as_str), cx);
+            if multi_root {
+                view.toggle_root_tree((root, path.as_ref().map(RelativePath::as_str)), cx);
+            } else {
+                view.toggle_tree(path.as_ref().map(RelativePath::as_str), cx);
+            }
         });
         let icon = match state {
             CheckboxState::Checked => Some(IconName::Check),
@@ -107,7 +138,7 @@ impl CodeView {
 
     fn tree_disclosure(
         &self,
-        (node, label): (Option<&Node>, &str),
+        (root, node, label, multi_root): (RootId, Option<&Node>, &str, bool),
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         if node.is_some_and(|node| !node.directory) {
@@ -118,16 +149,18 @@ impl CodeView {
             .filters
             .expand_matches(&self.tree_query.read(cx).value());
         let expanded = filtering
-            || node.map_or_else(
-                || !self.files.state.root_collapsed(),
-                |node| !self.files.state.collapsed().contains(&node.path),
-            );
+            || self.files.state_for(root).is_some_and(|state| {
+                node.map_or_else(
+                    || !state.root_collapsed(),
+                    |node| !state.collapsed().contains(&node.path),
+                )
+            });
         let chevron = if expanded {
             IconName::ChevronDown
         } else {
             IconName::ChevronRight
         };
-        let key = node.map_or("", |node| node.path.as_str());
+        let key = tree_key(root, node.map(|node| &node.path), multi_root);
         let path = node.map(|node| node.path.clone());
         h_flex()
             .id(SharedString::from(format!("tree-fold:{key}")))
@@ -141,33 +174,61 @@ impl CodeView {
             .text_color(cx.theme().muted_foreground)
             .child(Icon::new(chevron).xsmall())
             .on_click(cx.listener(move |view, _, _, cx| {
-                view.fold_tree(path.as_ref().map(RelativePath::as_str), cx);
+                if multi_root {
+                    view.fold_root_tree((root, path.as_ref().map(RelativePath::as_str)), cx);
+                } else {
+                    view.fold_tree(path.as_ref().map(RelativePath::as_str), cx);
+                }
             }))
             .into_any_element()
     }
 
-    fn tree_row(&self, node: Option<&Node>, cx: &mut Context<'_, Self>) -> Div {
+    fn tree_row(
+        &self,
+        (root, node, workspace): (RootId, Option<&Node>, bool),
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         let Some(snapshot) = &self.snapshot else {
             return div();
         };
-        let root = snapshot.root();
-        let key = node.map_or("", |node| node.path.as_str());
-        let state = self.files.check_state(node.map(|node| node.path.as_str()));
+        let multi_root = self.files.is_multi_root();
+        let key = tree_key(root, node.map(|node| &node.path), multi_root);
+        let state = self
+            .files
+            .check_root_state(root, node.map(|node| node.path.as_str()));
         let hidden = state == CheckboxState::Unchecked;
         let directory = node.is_none_or(|node| node.directory);
         let depth = node.map_or(0, |node| node.depth.saturating_add(1));
-        let label = node.map_or_else(
-            || {
+        let root_name = if multi_root {
+            self.files.root_presentation(root).map(|(root, _)| {
                 root.path()
                     .file_name()
                     .unwrap_or_else(|| root.path().as_os_str())
                     .to_string_lossy()
                     .into_owned()
+            })
+        } else {
+            None
+        };
+        let label = node.map_or_else(
+            || {
+                root_name.clone().unwrap_or_else(|| {
+                    let root = snapshot.root();
+                    root.path()
+                        .file_name()
+                        .unwrap_or_else(|| root.path().as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
+                })
             },
             |node| node.label().to_owned(),
         );
+        let accessible_label = match (&root_name, node) {
+            (Some(root), Some(node)) => format!("{root}: {}", node.path.as_str()),
+            _ => label.clone(),
+        };
         let path = node.map(|node| node.path.clone());
-        let check = Self::tree_checkbox((path, &label, state), cx);
+        let check = Self::tree_checkbox((root, path, &accessible_label, state, multi_root), cx);
         let indent = u16::try_from(depth.min(12)).unwrap_or_default();
         let row = h_flex()
             .w_full()
@@ -177,19 +238,19 @@ impl CodeView {
             .text_sm()
             .pl(px(f32::from(indent) * 12.))
             .hover(|style| style.bg(cx.theme().list_hover))
-            .child(self.tree_disclosure((node, &label), cx));
+            .child(self.tree_disclosure((root, node, &accessible_label, multi_root), cx));
         let target = match node {
             None => CanvasContextTarget::Background,
-            Some(node) if node.directory => CanvasContextTarget::Folder(
-                codeview_graph::FolderId::new(root.id(), node.path.clone()),
-            ),
-            Some(node) => CanvasContextTarget::File(FileId::new(root.id(), node.path.clone())),
+            Some(node) if node.directory => {
+                CanvasContextTarget::Folder(codeview_graph::FolderId::new(root, node.path.clone()))
+            }
+            Some(node) => CanvasContextTarget::File(FileId::new(root, node.path.clone())),
         };
         let selection = target.clone();
         let name = h_flex()
             .id(SharedString::from(format!("tree-name:{key}")))
             .role(Role::Button)
-            .aria_label(label.clone())
+            .aria_label(accessible_label)
             .test_support()
             .pl_2()
             .gap_1()
@@ -221,6 +282,9 @@ impl CodeView {
             .id(SharedString::from(format!("tree-row:{key}")))
             .child(check)
             .child(name)
+            .when(workspace && node.is_none(), |row| {
+                row.child(self.workspace_root_menu(root, cx))
+            })
             .context_menu(move |menu, _, cx| {
                 crate::context_menu::tree_menu(menu, (&owner, &target), cx)
             });
@@ -239,5 +303,14 @@ impl CodeView {
             }
             CanvasContextTarget::Symbol { .. } => {}
         }
+    }
+}
+
+fn tree_key(root: RootId, path: Option<&RelativePath>, multi_root: bool) -> String {
+    let path = path.map_or("", RelativePath::as_str);
+    if multi_root {
+        format!("{}:{path}", root.as_uuid())
+    } else {
+        path.to_owned()
     }
 }

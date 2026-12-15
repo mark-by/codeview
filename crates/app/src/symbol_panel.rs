@@ -14,6 +14,7 @@ use super::{shell::CodeView, symbols::QUERY_KINDS};
 
 mod card;
 mod details;
+mod labels;
 #[cfg(test)]
 mod tests;
 
@@ -177,23 +178,6 @@ impl CodeView {
             SourceLocation::External(location) => cx.open_url(location.url().as_str()),
         }
     }
-
-    fn location_label(&self, location: &SourceLocation) -> String {
-        match location {
-            SourceLocation::Workspace(location) => {
-                let path = location.file().path().as_str();
-                let Some(line) = self
-                    .search_index
-                    .as_ref()
-                    .and_then(|index| index.line_number(location))
-                else {
-                    return path.to_owned();
-                };
-                format!("{path}:{}", line.get())
-            }
-            SourceLocation::External(location) => location.url().to_string(),
-        }
-    }
 }
 
 fn count_label(count: usize, singular: &str, plural: &str) -> String {
@@ -237,18 +221,4 @@ fn kind_filter_id(kind: QueryKind) -> SharedString {
 
 fn answer_filter_id(id: QueryId) -> SharedString {
     SharedString::from(format!("symbol-answer-filter:{}", id.as_uuid()))
-}
-
-fn location_button_id(id: QueryId, location: &SourceLocation) -> SharedString {
-    let (target, range) = match location {
-        SourceLocation::Workspace(location) => {
-            (location.file().path().as_str().to_owned(), location.range())
-        }
-        SourceLocation::External(location) => (location.url().to_string(), location.range()),
-    };
-    SharedString::from(format!(
-        "symbol-location:{}:{target}:{}",
-        id.as_uuid(),
-        range.start().get()
-    ))
 }

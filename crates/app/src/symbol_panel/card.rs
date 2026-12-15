@@ -1,5 +1,4 @@
 use codeview_lsp::QueryKind;
-use codeview_model::SourceLocation;
 use codeview_symbols::AnswerState;
 use gpui_kit::component::{
     ActiveTheme, IconName, Sizable as _, StyledExt as _,
@@ -21,7 +20,7 @@ impl CodeView {
             return None;
         }
         let symbol = self.symbols.current_symbol()?;
-        let name = symbol.id().path().join("::");
+        let name = self.symbol_label(symbol.id());
         let sections = self
             .answer_groups(symbol)
             .map(|group| self.render_card_answer(group, cx))
@@ -147,11 +146,16 @@ impl CodeView {
                 .take(CARD_LOCATION_LIMIT)
                 .map(|location| {
                     let source = location.location().clone();
-                    Button::new(card_location_id(answer.kind(), &source))
+                    let (id, label) = super::labels::location_button(
+                        self.search_index.as_deref(),
+                        format_args!("symbol-card:{kind:?}"),
+                        &source,
+                    );
+                    Button::new(id)
                         .ghost()
                         .xsmall()
                         .w_full()
-                        .label(self.location_label(&source))
+                        .label(label)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.navigate_answer_location((query_id, &source), cx);
                         }))
@@ -169,17 +173,4 @@ impl CodeView {
         }
         section.into_any_element()
     }
-}
-
-fn card_location_id(kind: QueryKind, location: &SourceLocation) -> SharedString {
-    let (target, range) = match location {
-        SourceLocation::Workspace(location) => {
-            (location.file().path().as_str().to_owned(), location.range())
-        }
-        SourceLocation::External(location) => (location.url().to_string(), location.range()),
-    };
-    SharedString::from(format!(
-        "symbol-card:{kind:?}:{target}:{}",
-        range.start().get()
-    ))
 }

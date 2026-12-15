@@ -6,7 +6,7 @@ use std::{
 };
 
 use codeview_canvas::SourceExcerpt;
-use codeview_graph::{FolderId, GraphDelta, StaticGraph};
+use codeview_graph::{FolderId, StaticGraph};
 use codeview_lsp::{Language, ServerState};
 use codeview_model::{FileId, GraphRevision, RootRevision};
 use codeview_persistence::{AppDirectories, AppPreferences, WorkspaceSettings, WorkspaceStore};
@@ -26,6 +26,7 @@ const LANGUAGES: [Language; 6] = [
 ];
 
 pub(crate) struct OpenedWorkspace {
+    pub(crate) additional: Vec<RootSession>,
     pub(crate) coordinator: Arc<WorkspaceCoordinator>,
     pub(crate) settings: WorkspaceSettings,
     pub(crate) previously_saved: bool,
@@ -33,8 +34,17 @@ pub(crate) struct OpenedWorkspace {
     pub(crate) lsp: Arc<LspWorkspace>,
 }
 
+pub(crate) struct RootSession {
+    pub(crate) coordinator: Arc<WorkspaceCoordinator>,
+    pub(crate) servers: BTreeMap<Language, ServerState>,
+    pub(crate) lsp: Arc<LspWorkspace>,
+}
+
 pub(crate) struct PreparedSnapshot {
-    pub(crate) tree: Arc<super::file_tree::Tree>,
+    pub(crate) trees: Vec<(
+        codeview_persistence::WorkspaceRoot,
+        Arc<super::file_tree::Tree>,
+    )>,
     pub(crate) inventory: Arc<BTreeMap<FileId, u64>>,
     pub(crate) revision: RootRevision,
     pub(crate) graph_revision: GraphRevision,
@@ -130,6 +140,9 @@ impl Drop for SettingsWriter {
 }
 
 impl WorkspaceRuntime {
+    pub(crate) fn directories(&self) -> AppDirectories {
+        self.directories.clone()
+    }
     pub(crate) fn new(directories: AppDirectories) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -215,10 +228,49 @@ pub(crate) async fn open_workspace(
         Some(root) => root,
         None => return Ok(None),
     };
-    let coordinator = WorkspaceCoordinator::open(&root, &directories).await?;
-    let saved = saved.filter(|settings| settings.root() == coordinator.root());
+    let root = root.canonicalize()?;
+    let saved = saved.filter(|settings| settings.root().path() == root);
     let previously_saved = saved.is_some();
-    let settings = saved.unwrap_or_else(|| WorkspaceSettings::new(coordinator.root().clone()));
+    let settings = match saved {
+        Some(settings) => settings,
+        None => WorkspaceSettings::new(codeview_persistence::WorkspaceRoot::new(
+            codeview_model::RootId::new(),
+            root,
+        )?),
+    };
+    let opened = start_workspace(settings, &directories, previously_saved).await?;
+    if !previously_saved {
+        WorkspaceStore::open(&directories)?.save(&opened.settings)?;
+    }
+    Ok(Some(opened))
+}
+
+pub(crate) async fn start_workspace(
+    settings: WorkspaceSettings,
+    directories: &AppDirectories,
+    previously_saved: bool,
+) -> anyhow::Result<OpenedWorkspace> {
+    let primary = start_root(settings.root(), directories, settings.skip_gitignore()).await?;
+    let mut additional = Vec::new();
+    for root in settings.roots().iter().skip(1) {
+        additional.push(start_root(root, directories, settings.skip_gitignore()).await?);
+    }
+    Ok(OpenedWorkspace {
+        coordinator: primary.coordinator,
+        settings,
+        previously_saved,
+        servers: primary.servers,
+        lsp: primary.lsp,
+        additional,
+    })
+}
+
+pub(crate) async fn start_root(
+    root: &codeview_persistence::WorkspaceRoot,
+    directories: &AppDirectories,
+    skip: bool,
+) -> anyhow::Result<RootSession> {
+    let coordinator = WorkspaceCoordinator::open_root(root, directories, skip).await?;
     let lsp = Arc::new(
         LspWorkspace::open(
             coordinator.root().id(),
@@ -228,13 +280,11 @@ pub(crate) async fn open_workspace(
         .await?,
     );
     let servers = discover_servers(&lsp).await?;
-    Ok(Some(OpenedWorkspace {
+    Ok(RootSession {
         coordinator: Arc::new(coordinator),
-        settings,
-        previously_saved,
         servers,
         lsp,
-    }))
+    })
 }
 
 fn load_settings(directories: &AppDirectories) -> anyhow::Result<Option<WorkspaceSettings>> {
@@ -250,14 +300,13 @@ async fn discover_servers(lsp: &LspWorkspace) -> anyhow::Result<BTreeMap<Languag
 }
 
 pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<PreparedSnapshot> {
-    let mut delta = GraphDelta::default();
-    for (file, content) in snapshot.graph().files() {
-        delta.set_file(file.clone(), content.as_ref().clone());
-    }
-    let mut graph = StaticGraph::default();
-    graph.apply(graph.revision(), delta)?;
+    let graph = snapshot.graph().static_graph()?;
     let mut changes = git_lines::collect(snapshot);
-    let dirty_folders = git_lines::folders::collect(snapshot.root().path(), snapshot.root().id());
+    let dirty_folders = snapshot
+        .roots()
+        .iter()
+        .flat_map(|root| git_lines::folders::collect(root.path(), root.id()))
+        .collect();
     let mut documents = BTreeMap::new();
     let sources = snapshot
         .source()
@@ -284,19 +333,30 @@ pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<Pr
         .files()
         .keys()
         .filter(|file| !inventory.contains_key(*file));
-    let paths = inventory
-        .keys()
-        .chain(available)
-        .map(|file| file.path().clone());
+    let mut paths = BTreeMap::<_, Vec<_>>::new();
+    for file in inventory.keys().chain(available) {
+        paths
+            .entry(file.root())
+            .or_default()
+            .push(file.path().clone());
+    }
+    let trees = snapshot
+        .roots()
+        .iter()
+        .map(|root| {
+            let paths = paths.remove(&root.id()).unwrap_or_default();
+            (root.clone(), Arc::new(super::file_tree::Tree::new(paths)))
+        })
+        .collect();
     Ok(PreparedSnapshot {
-        tree: Arc::new(super::file_tree::Tree::new(paths)),
+        trees,
         inventory: snapshot.inventory().clone(),
         revision: snapshot.root_revision(),
         graph_revision: snapshot.graph().revision(),
-        graph: Arc::new(graph),
+        graph,
         sources,
         dirty_folders,
         documents,
-        search: SearchIndex::from_snapshot(snapshot.source()).with_inventory(snapshot.inventory()),
+        search: crate::searching::prepare_index(snapshot),
     })
 }

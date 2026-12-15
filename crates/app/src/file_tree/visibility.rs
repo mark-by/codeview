@@ -4,7 +4,7 @@ use codeview_canvas::CanvasVisibility;
 use codeview_persistence::FileTreeState;
 use gpui_kit::{Context, base::CheckboxState};
 
-use super::{CodeView, FileTree, Tree};
+use super::{CodeView, FileTree, RootFileTree, Tree};
 
 #[derive(Default)]
 pub(super) struct HiddenCounts(HashMap<Option<usize>, usize>);
@@ -53,16 +53,8 @@ impl HiddenCounts {
     }
 }
 
-impl FileTree {
-    pub(crate) fn has_hidden_paths(&self) -> bool {
-        self.check_state(None) != CheckboxState::Checked
-    }
-
-    pub(crate) fn is_path_hidden(&self, path: &str) -> bool {
-        self.check_state(Some(path)) == CheckboxState::Unchecked
-    }
-
-    pub(crate) fn check_state(&self, path: Option<&str>) -> CheckboxState {
+impl RootFileTree {
+    fn check_state(&self, path: Option<&str>) -> CheckboxState {
         if self.visibility.hides(path.unwrap_or_default()) {
             return CheckboxState::Unchecked;
         }
@@ -82,16 +74,79 @@ impl FileTree {
     }
 }
 
+impl FileTree {
+    pub(crate) fn has_hidden_paths(&self) -> bool {
+        self.roots
+            .iter()
+            .any(|root| root.check_state(None) != CheckboxState::Checked)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_path_hidden(&self, path: &str) -> bool {
+        self.roots
+            .first()
+            .is_some_and(|root| root.check_state(Some(path)) == CheckboxState::Unchecked)
+    }
+
+    pub(crate) fn is_root_path_hidden(&self, id: codeview_model::RootId, path: &str) -> bool {
+        self.check_root_state(id, Some(path)) == CheckboxState::Unchecked
+    }
+
+    pub(crate) fn check_state(&self, path: Option<&str>) -> CheckboxState {
+        self.roots
+            .first()
+            .map_or(CheckboxState::Checked, |root| root.check_state(path))
+    }
+
+    pub(crate) fn check_root_state(
+        &self,
+        id: codeview_model::RootId,
+        path: Option<&str>,
+    ) -> CheckboxState {
+        self.roots
+            .iter()
+            .find(|root| root.id == id)
+            .map_or(CheckboxState::Checked, |root| root.check_state(path))
+    }
+}
+
 impl CodeView {
+    #[cfg(test)]
     pub(crate) fn hide_tree_path(&mut self, path: &str, cx: &mut Context<'_, Self>) {
-        if self.files.tree.by_path.contains_key(path) && !self.files.is_path_hidden(path) {
-            let state = self.files.set_visible(Some(path), false);
-            self.apply_visibility(state, cx);
+        let Some(id) = self.files.roots.first().map(|root| root.id) else {
+            return;
+        };
+        self.hide_root_tree_path((id, path), cx);
+    }
+
+    pub(crate) fn hide_root_tree_path(
+        &mut self,
+        (id, path): (codeview_model::RootId, &str),
+        cx: &mut Context<'_, Self>,
+    ) {
+        let should_hide = self
+            .files
+            .roots
+            .iter()
+            .find(|root| root.id == id)
+            .is_some_and(|root| {
+                root.tree.by_path.contains_key(path) && !self.files.is_root_path_hidden(id, path)
+            });
+        if should_hide {
+            let state = self.files.set_root_visible((id, Some(path), false));
+            self.apply_root_visibility((id, state), cx);
         }
     }
 
     pub(crate) fn show_all_tree_paths(&mut self, cx: &mut Context<'_, Self>) {
-        let state = self.files.set_visible(None, true);
-        self.apply_visibility(state, cx);
+        let states: Vec<_> = self
+            .files
+            .roots
+            .iter()
+            .map(|root| (root.id, root.set_visible(None, true)))
+            .collect();
+        for (id, state) in states {
+            self.apply_root_visibility((id, state), cx);
+        }
     }
 }

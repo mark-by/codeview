@@ -9,6 +9,7 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use super::{CodeView, Target};
+use crate::searching::result_key;
 
 impl CodeView {
     pub(crate) fn render_path_results(&self, cx: &mut Context<'_, Self>) -> Div {
@@ -75,6 +76,7 @@ impl CodeView {
 
     fn quick_row(&self, ix: usize, cx: &Context<'_, Self>) -> Option<Button> {
         let target = self.quick.target(ix)?.clone();
+        let index = self.search_index.as_ref()?;
         let (icon, id, label, detail) = match &target {
             Target::Path(path) => {
                 let icon = match path {
@@ -82,31 +84,35 @@ impl CodeView {
                     PathId::Folder(_) => IconName::FolderOpen,
                     _ => return None,
                 };
+                let key = result_key(index, path.root(), path.path());
+                let root = index.root_name(path.root())?;
                 let path = path.path().as_str();
                 let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-                (icon, format!("search-path:{path}"), name, parent.to_owned())
+                (
+                    icon,
+                    format!("search-path:{key}"),
+                    name,
+                    target_context(root, parent),
+                )
             }
             Target::Symbol {
                 name,
                 location,
                 line,
             } => {
-                let path = location.file().path().as_str();
+                let file = location.file();
+                let key = result_key(index, file.root(), file.path());
+                let root = index.root_name(file.root())?;
+                let path = target_context(root, file.path().as_str());
                 let start = location.range().start().get();
                 (
                     IconName::Braces,
-                    format!("quick-symbol:{path}:{start}"),
+                    format!("quick-symbol:{key}:{start}"),
                     name.as_str(),
                     format!("{path}:{line}"),
                 )
             }
         };
-        let path = self.snapshot.as_ref()?.root().path();
-        let root = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy();
-        let context = target_context(&root, &detail);
         let row = h_flex()
             .w_full()
             .min_w_0()
@@ -120,7 +126,7 @@ impl CodeView {
                     .truncate()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(context.clone()),
+                    .child(detail.clone()),
             );
         Some(
             Button::new(SharedString::from(id))
@@ -130,7 +136,7 @@ impl CodeView {
                 .selected(self.quick.selected == ix)
                 .w_full()
                 .h_8()
-                .accessibility_label(format!("{label} · {context}"))
+                .accessibility_label(format!("{label} · {detail}"))
                 .child(row)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     if view.quick.is_open() && view.quick.target(ix) == Some(&target) {

@@ -4,76 +4,78 @@ use gpui_kit::component::{ActiveTheme, Icon, Selectable as _, Sizable as _, h_fl
 use gpui_kit::*;
 
 use super::{CodeSearch, GroupRow, SearchRow};
+use crate::searching::result_key;
 use crate::shell::CodeView;
 
 impl CodeSearch {
     pub(super) fn render_row(&self, row: usize, cx: &mut Context<'_, CodeView>) -> Option<Button> {
         let row = self.rows.get(row)?;
         match row {
-            SearchRow::Group(group) => Some(self.render_group(group, cx)),
+            SearchRow::Group(group) => self.render_group(group, cx),
             SearchRow::Match(hit) => self.render_match(*hit, cx),
         }
     }
 
-    fn render_group(&self, group: &GroupRow, cx: &mut Context<'_, CodeView>) -> Button {
+    fn render_group(&self, group: &GroupRow, cx: &mut Context<'_, CodeView>) -> Option<Button> {
         let GroupRow { file, matches } = group;
-        let path = file.path().as_str();
-        let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let index = self.source.as_ref()?;
+        let path = index.display_path(file);
+        let key = result_key(index, file.root(), file.path());
+        let (directory, name) = path.rsplit_once('/').unwrap_or(("", &path));
         let collapsed = self.collapsed.contains(file);
         let file = file.clone();
-        Button::new(SharedString::from(format!("search-code-group:{path}")))
-            .ghost()
-            .xsmall()
-            .w_full()
-            .h_8()
-            .aria_expanded(!collapsed)
-            .accessibility_label(format!("{path}, {matches} matches"))
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .child(Icon::new(if collapsed {
-                        IconName::ChevronRight
-                    } else {
-                        IconName::ChevronDown
-                    }))
-                    .child(Icon::new(IconName::FileCode).text_color(cx.theme().info))
-                    .child(div().text_sm().child(name.to_owned()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(directory.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(matches.to_string()),
-                    ),
-            )
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.toggle_code_group(&file, cx);
-            }))
+        Some(
+            Button::new(SharedString::from(format!("search-code-group:{key}")))
+                .ghost()
+                .xsmall()
+                .w_full()
+                .h_8()
+                .aria_expanded(!collapsed)
+                .accessibility_label(format!("{path}, {matches} matches"))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_2()
+                        .child(Icon::new(if collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        }))
+                        .child(Icon::new(IconName::FileCode).text_color(cx.theme().info))
+                        .child(div().text_sm().child(name.to_owned()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(directory.to_owned()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(matches.to_string()),
+                        ),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.toggle_code_group(&file, cx);
+                })),
+        )
     }
 
     fn render_match(&self, hit: usize, cx: &mut Context<'_, CodeView>) -> Option<Button> {
         let found = self.results.as_ref()?.hits().get(hit)?;
         let location = found.location();
-        let path = location.file().path().as_str();
+        let index = self.source.as_ref()?;
+        let file = location.file();
+        let key = result_key(index, file.root(), file.path());
         let offset = location.range().start().get();
-        let snippet = self
-            .source
-            .as_ref()
-            .and_then(|index| index.snippet(found))
-            .map(str::trim)
-            .unwrap_or_default();
-        let label = format!("{}:{}", path, found.line().get());
+        let snippet = index.snippet(found).map(str::trim).unwrap_or_default();
+        let label = format!("{}:{}", index.display_path(file), found.line().get());
         Some(
-            Button::new(SharedString::from(format!("search-code:{path}:{offset}")))
+            Button::new(SharedString::from(format!("search-code:{key}:{offset}")))
                 .ghost()
                 .xsmall()
                 .selected(self.selected == Some(hit))

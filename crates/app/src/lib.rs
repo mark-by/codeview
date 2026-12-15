@@ -11,6 +11,7 @@ mod lsp_workspace;
 mod navigation;
 mod palette;
 mod render;
+mod roots;
 mod runtime;
 mod searching;
 mod settings;
@@ -27,6 +28,7 @@ mod symbols;
 mod theme;
 mod title_bar;
 mod view_state;
+mod welcome;
 mod workspace;
 mod workspace_trace;
 

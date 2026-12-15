@@ -28,6 +28,8 @@ mod status;
 mod surface;
 mod symbol_blocks;
 mod view;
+mod visibility;
+pub use visibility::WorkspaceVisibility;
 
 pub use camera::{Camera, CanvasDelta};
 pub use card_source::CodeRow;

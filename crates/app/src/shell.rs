@@ -26,6 +26,7 @@ actions!(
         OpenSettings,
         TogglePanels,
         ShowLocalFiles,
+        ShowWorkspace,
         ShowSymbols,
         ShowFindInCode,
         ShowFindInFile
@@ -36,6 +37,7 @@ actions!(
 pub(super) enum NavigationSection {
     #[default]
     LocalFiles,
+    Workspace,
     FindInCode,
     Symbols,
 }
@@ -56,6 +58,9 @@ pub struct CodeView {
     pub(crate) preferences_ready: bool,
     pub(crate) shortcuts: crate::shortcuts::Shortcuts,
     pub(super) coordinator: Option<Arc<WorkspaceCoordinator>>,
+    pub(crate) roots: crate::roots::RootSessions,
+    pub(crate) recent_projects: Vec<crate::welcome::RecentProject>,
+    pub(crate) server_selection: Option<codeview_model::RootId>,
     pub(super) snapshot: Option<Arc<RevisionSnapshot>>,
     pub(super) search_index: Option<Arc<SearchIndex>>,
     pub(super) prepared_revision:
@@ -191,6 +196,9 @@ impl CodeView {
             preferences_ready: false,
             shortcuts: Default::default(),
             coordinator: None,
+            roots: Default::default(),
+            recent_projects: Vec::new(),
+            server_selection: None,
             snapshot: None,
             search_index: None,
             prepared_revision: None,
@@ -221,8 +229,10 @@ impl CodeView {
             _snapshot_task: None,
         };
         view.apply_shortcuts(window, cx);
+        view.focus_handle.focus(window, cx);
         let preferences = view.runtime.load_preferences();
         view.open_root(startup_root, cx);
+        view.refresh_recent(cx);
         match preferences {
             Ok(loaded) => view.restore_preferences(loaded, window, cx),
             Err(error) => view.error = Some(error.into()),

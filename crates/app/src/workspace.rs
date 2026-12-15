@@ -44,20 +44,7 @@ impl CodeView {
     }
 
     pub(super) fn open_root(&mut self, root: Option<PathBuf>, cx: &mut Context<'_, Self>) {
-        self._snapshot_task = None;
-        if let Some(coordinator) = self.coordinator.take() {
-            coordinator.cancel_current();
-            if let Ok(coordinator) = Arc::try_unwrap(coordinator) {
-                let worker = self.runtime.spawn(async move {
-                    if let Err(error) = coordinator.shutdown().await {
-                        tracing::warn!(%error, "previous workspace shutdown failed");
-                    }
-                });
-                if let Err(error) = worker {
-                    self.error = Some(error.into());
-                }
-            }
-        }
+        self.clear_roots();
         self.opening = true;
         self.lsp = None;
         self.symbols.clear();
@@ -109,8 +96,10 @@ impl CodeView {
         cx.notify();
     }
 
-    fn attach(&mut self, opened: OpenedWorkspace, cx: &mut Context<'_, Self>) {
+    pub(crate) fn attach(&mut self, opened: OpenedWorkspace, cx: &mut Context<'_, Self>) {
+        self.clear_roots();
         let OpenedWorkspace {
+            additional,
             coordinator,
             settings,
             previously_saved,
@@ -125,8 +114,15 @@ impl CodeView {
         self.restore_view = true;
         self.opening = false;
         self.restore_panels(&settings);
-        let mut snapshots = coordinator.subscribe();
         self.coordinator = Some(coordinator);
+        self.attach_roots(additional, cx);
+    }
+
+    pub(crate) fn subscribe_primary(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(coordinator) = &self.coordinator else {
+            return;
+        };
+        let mut snapshots = coordinator.subscribe();
         self._snapshot_task = Some(cx.spawn(async move |view, cx| {
             let mut last_terminal = None;
             loop {

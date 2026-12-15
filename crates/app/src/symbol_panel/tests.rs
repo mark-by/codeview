@@ -5,6 +5,39 @@ use codeview_symbols::{QueryRevisions, SelectedSymbol, SelectionMode};
 use crate::symbols::{SymbolClass, SymbolController};
 
 #[test]
+fn answer_locations_distinguish_the_same_path_in_two_roots() {
+    use std::path::Path;
+
+    use codeview_model::{Location, SourceLocation, TextRange};
+    use codeview_search::SearchIndex;
+
+    // Arrange: оба сервера вернули определение по одному пути и смещению.
+    let first = RootId::new();
+    let second = RootId::new();
+    let roots = [(first, Path::new("/alpha")), (second, Path::new("/beta"))];
+    let index = SearchIndex::from_roots(&Default::default(), roots);
+    let range = TextRange::new(ByteOffset::new(3), ByteOffset::new(6)).unwrap();
+    let button = |root| {
+        let file = FileId::new(root, "lib.rs".parse().unwrap());
+        let source = SourceLocation::Workspace(Location::new(file, range));
+        super::labels::location_button(
+            Some(&index),
+            format_args!("symbol-card:Definition"),
+            &source,
+        )
+    };
+
+    // Act: получаем подписи до появления номеров строк в индексе.
+    let (first_id, first_label) = button(first);
+    let (second_id, second_label) = button(second);
+
+    // Assert: и подпись, и переход различают корни.
+    assert_eq!(first_label, "alpha/lib.rs");
+    assert_eq!(second_label, "beta/lib.rs");
+    assert_ne!(first_id, second_id);
+}
+
+#[test]
 fn only_successful_empty_answers_report_zero_locations() {
     use codeview_lsp::Capability;
     use codeview_symbols::AnswerState;

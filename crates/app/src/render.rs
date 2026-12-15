@@ -15,6 +15,11 @@ impl Render for CodeView {
         div()
             .track_focus(&self.focus_handle)
             .key_context(SHELL_KEY_CONTEXT)
+            .on_action(
+                cx.listener(|view, _: &super::shell::ShowWorkspace, window, cx| {
+                    view.action(AppCommand::ShowWorkspace, window, cx);
+                }),
+            )
             .on_key_down(cx.listener(|view, event, window, cx| {
                 view.handle_shortcut(event, (window, cx));
             }))
@@ -57,37 +62,56 @@ impl Render for CodeView {
                     .as_ref()
                     .map(crate::context_menu::CanvasMenu::element),
             )
-            .child(
-                h_flex()
-                    .items_stretch()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .when(self.left_visible, |element| {
-                        element.child(self.render_navigation(cx))
-                    })
-                    .child(
+            .map(|root| {
+                if self.settings.is_none()
+                    && self.left_visible
+                    && self.canvas.read(cx).status() != codeview_canvas::CanvasStatus::Ready
+                    && self.navigation == super::shell::NavigationSection::LocalFiles
+                    && self.error.is_none()
+                {
+                    root.child(
                         div()
                             .id("workspace-viewport")
                             .test_support()
-                            .v_flex()
                             .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.render_welcome(cx)),
+                    )
+                } else {
+                    root.child(
+                        h_flex()
+                            .items_stretch()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .overflow_hidden()
-                            .child(self.canvas.clone())
-                            .children(self.render_map_symbol_targets(cx))
-                            .children(self.render_symbol_layer(window, cx))
-                            .children(self.render_symbol_card(cx))
-                            .when(!self.left_visible, |canvas| {
-                                canvas.children(self.render_status(cx))
+                            .when(self.left_visible, |element| {
+                                element.child(self.render_navigation(cx))
                             })
-                            .when(self.symbols.is_loading(), |canvas| {
-                                canvas.child(symbol_progress(cx))
-                            }),
-                    ),
-            )
+                            .child(
+                                div()
+                                    .id("workspace-viewport")
+                                    .test_support()
+                                    .v_flex()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .overflow_hidden()
+                                    .child(self.canvas.clone())
+                                    .children(self.render_map_symbol_targets(cx))
+                                    .children(self.render_symbol_layer(window, cx))
+                                    .children(self.render_symbol_card(cx))
+                                    .when(!self.left_visible, |canvas| {
+                                        canvas.children(self.render_status(cx))
+                                    })
+                                    .when(self.symbols.is_loading(), |canvas| {
+                                        canvas.child(symbol_progress(cx))
+                                    }),
+                            ),
+                    )
+                }
+            })
             .when(self.quick.is_open(), |root| {
                 root.child(self.render_path_results(cx))
             })

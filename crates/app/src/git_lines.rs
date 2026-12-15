@@ -21,17 +21,21 @@ pub(super) fn collect(snapshot: &RevisionSnapshot) -> Changes {
     if snapshot.source().is_empty() {
         return Changes::new();
     }
-    match collect_worktree(snapshot) {
-        Ok(changes) => changes,
-        Err(error) => {
-            tracing::debug!(%error, "не удалось прочитать изменения Git");
-            Changes::new()
+    let mut changes = Changes::new();
+    for root in snapshot.roots() {
+        match collect_worktree(snapshot, root) {
+            Ok(rows) => changes.extend(rows),
+            Err(error) => tracing::debug!(%error, "не удалось прочитать изменения Git"),
         }
     }
+    changes
 }
 
-fn collect_worktree(snapshot: &RevisionSnapshot) -> anyhow::Result<Changes> {
-    let root = snapshot.root().path();
+fn collect_worktree(
+    snapshot: &RevisionSnapshot,
+    folder: &codeview_persistence::WorkspaceRoot,
+) -> anyhow::Result<Changes> {
+    let root = folder.path();
     let worktree = git(root)
         .args(["rev-parse", "--is-inside-work-tree"])
         .output()?;
@@ -41,10 +45,10 @@ fn collect_worktree(snapshot: &RevisionSnapshot) -> anyhow::Result<Changes> {
     let tree = head_tree(root)?;
     let files = tree_entries(&tree)?;
     if files.is_empty() {
-        return compare_snapshot(snapshot, |_, _| Ok(()));
+        return compare_snapshot(snapshot, folder.id(), |_, _| Ok(()));
     }
     with_blob_reader(root, |reader| {
-        compare_snapshot(snapshot, |path, blob| {
+        compare_snapshot(snapshot, folder.id(), |path, blob| {
             if let Some(oid) = files.get(path) {
                 reader.read_blob(oid, blob)?;
             }
@@ -163,11 +167,15 @@ impl BlobReader {
 
 fn compare_snapshot(
     snapshot: &RevisionSnapshot,
+    root: codeview_model::RootId,
     mut load: impl FnMut(&[u8], &mut Vec<u8>) -> anyhow::Result<()>,
 ) -> anyhow::Result<Changes> {
     let mut changes = Changes::new();
     let mut blob = Vec::new();
     for source in snapshot.source().files() {
+        if source.metadata().id().root() != root {
+            continue;
+        }
         let Ok(current) = std::str::from_utf8(source.content()) else {
             continue;
         };

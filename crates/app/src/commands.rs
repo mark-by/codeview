@@ -20,6 +20,10 @@ pub(crate) use contextual::{ContextAction, ContextCommand};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AppCommand {
     OpenFolder,
+    AddFolder,
+    OpenWorkspace,
+    SaveWorkspace,
+    ShowWorkspace,
     Rescan,
     Cancel,
     FocusSearch,
@@ -41,6 +45,10 @@ impl AppCommand {
     pub(crate) const fn id(self) -> &'static str {
         match self {
             Self::OpenFolder => "workspace.open_folder",
+            Self::AddFolder => "workspace.add_folder",
+            Self::OpenWorkspace => "workspace.open",
+            Self::SaveWorkspace => "workspace.save",
+            Self::ShowWorkspace => "panel.workspace",
             Self::Rescan => "workspace.rescan",
             Self::Cancel => "workspace.cancel",
             Self::FocusSearch => "search.paths",
@@ -71,6 +79,10 @@ impl AppCommand {
         let (title, capability) = match self {
             Self::Context(command) => return command.descriptor(),
             Self::OpenFolder => ("Open folder…", Capability::MutateWorkspace),
+            Self::OpenWorkspace => ("Open workspace…", Capability::MutateWorkspace),
+            Self::SaveWorkspace => ("Save workspace…", Capability::MutateWorkspace),
+            Self::AddFolder => ("Add folder…", Capability::MutateWorkspace),
+            Self::ShowWorkspace => ("Workspace", Capability::MutateView),
             Self::Rescan => ("Rescan", Capability::MutateWorkspace),
             Self::Cancel => ("Cancel scan", Capability::MutateWorkspace),
             Self::FocusSearch => ("Go to file…", Capability::ReadWorkspace),
@@ -103,6 +115,7 @@ impl AppCommand {
         let descriptor = CommandDescriptor::new(CommandId::new(self.id())?, title, capability);
         Ok(match self {
             Self::Rescan
+            | Self::SaveWorkspace
             | Self::Cancel
             | Self::ToggleGitignore
             | Self::Canvas(_)
@@ -137,6 +150,10 @@ impl AppCommand {
 pub(super) fn app_commands() -> impl Iterator<Item = AppCommand> {
     [
         AppCommand::OpenFolder,
+        AppCommand::AddFolder,
+        AppCommand::OpenWorkspace,
+        AppCommand::SaveWorkspace,
+        AppCommand::ShowWorkspace,
         AppCommand::Rescan,
         AppCommand::Cancel,
         AppCommand::FocusSearch,
@@ -325,6 +342,10 @@ impl CodeView {
         match command {
             AppCommand::Context(command) => self.execute_context(command, (target, window, cx)),
             AppCommand::OpenFolder => self.pick_root(window, cx),
+            AppCommand::AddFolder => self.choose_workspace_path(true, cx),
+            AppCommand::OpenWorkspace => self.choose_workspace_path(false, cx),
+            AppCommand::SaveWorkspace => self.choose_save_path(cx),
+            AppCommand::ShowWorkspace => self.set_navigation(NavigationSection::Workspace, cx),
             AppCommand::Rescan => {
                 self.error = None;
                 self.rescan(cx);

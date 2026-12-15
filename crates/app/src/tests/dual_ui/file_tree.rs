@@ -1,9 +1,12 @@
-use std::fs;
+use std::{collections::BTreeSet, fs, path::PathBuf, sync::Arc};
 
 use codeview_canvas::CanvasStatus;
-use codeview_persistence::AppDirectories;
-use gpui_kit::MouseButton;
+use codeview_model::{RelativePath, RootId};
+use codeview_persistence::{AppDirectories, FileTreeState, WorkspaceRoot};
+
+use crate::file_tree::{FileTree, Tree};
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+use gpui_kit::{MouseButton, SharedString};
 
 use super::Ui;
 
@@ -307,5 +310,163 @@ fn hiding_a_folder_removes_its_cards_and_edges_and_survives_restart() -> anyhow:
             .is_some_and(|s| !s.edges().is_empty())
     });
     assert!(root.join("src/lib.js").exists());
+    Ok(())
+}
+
+fn multi_root_fixture() -> (WorkspaceRoot, WorkspaceRoot, Arc<Tree>) {
+    let first = WorkspaceRoot::new(RootId::new(), PathBuf::from("/tmp/first")).expect("корень");
+    let second = WorkspaceRoot::new(RootId::new(), PathBuf::from("/tmp/second")).expect("корень");
+    let tree = Arc::new(Tree::new(
+        ["src/lib.rs", "src/main.rs"]
+            .into_iter()
+            .map(|path| RelativePath::new(path).expect("путь")),
+    ));
+    (first, second, tree)
+}
+
+#[test]
+fn identical_paths_have_independent_visibility_and_qualified_rows() {
+    let (first, second, tree) = multi_root_fixture();
+    let hidden = [RelativePath::new("src/lib.rs").expect("путь")].into();
+    let first_state = FileTreeState::new(hidden, BTreeSet::default(), (false, false));
+    let mut files = FileTree::default();
+    let visibility = files.load_roots([
+        (first.clone(), Arc::clone(&tree), first_state),
+        (second.clone(), Arc::clone(&tree), FileTreeState::default()),
+    ]);
+    files.rebuild_rows("");
+
+    assert!(visibility.hides(first.id(), "src/lib.rs"));
+    assert!(!visibility.hides(second.id(), "src/lib.rs"));
+    assert!(files.is_root_path_hidden(first.id(), "src/lib.rs"));
+    assert!(!files.is_root_path_hidden(second.id(), "src/lib.rs"));
+    assert_eq!(
+        files.row_keys(),
+        [
+            format!("{}:", first.id().as_uuid()),
+            format!("{}:src", first.id().as_uuid()),
+            format!("{}:src/lib.rs", first.id().as_uuid()),
+            format!("{}:src/main.rs", first.id().as_uuid()),
+            format!("{}:", second.id().as_uuid()),
+            format!("{}:src", second.id().as_uuid()),
+            format!("{}:src/lib.rs", second.id().as_uuid()),
+            format!("{}:src/main.rs", second.id().as_uuid()),
+        ]
+    );
+}
+
+#[test]
+fn collapsing_one_root_does_not_collapse_the_other() {
+    let (first, second, tree) = multi_root_fixture();
+    let mut files = FileTree::default();
+    files.load_roots([
+        (first.clone(), Arc::clone(&tree), FileTreeState::default()),
+        (second.clone(), Arc::clone(&tree), FileTreeState::default()),
+    ]);
+    let first_state = files.fold(first.id(), None);
+    let second_state = files.state_for(second.id()).expect("состояние").clone();
+    assert!(first_state.root_collapsed());
+    assert!(!second_state.root_collapsed());
+
+    files.load_roots([
+        (first.clone(), Arc::clone(&tree), first_state),
+        (second.clone(), tree, second_state),
+    ]);
+    files.rebuild_rows("");
+
+    assert_eq!(
+        files.row_keys(),
+        [
+            format!("{}:", first.id().as_uuid()),
+            format!("{}:", second.id().as_uuid()),
+            format!("{}:src", second.id().as_uuid()),
+            format!("{}:src/lib.rs", second.id().as_uuid()),
+            format!("{}:src/main.rs", second.id().as_uuid()),
+        ]
+    );
+}
+
+#[test]
+fn workspace_ui_toggles_only_the_selected_root() -> anyhow::Result<()> {
+    let storage = tempfile::tempdir()?;
+    let first = storage.path().join("first");
+    let second = storage.path().join("second");
+    for root in [&first, &second] {
+        fs::create_dir_all(root.join("src"))?;
+        fs::write(root.join("src/lib.rs"), "pub fn same() {}")?;
+    }
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let mut ui = Ui::start(dirs, Some(&first));
+    ui.wait_for(|view, _| view.documents.len() == 1);
+    ui.cx.update(|cx| {
+        ui.view
+            .update(cx, |view, cx| view.add_folder(second.clone(), cx));
+    });
+    ui.wait_for(|view, _| view.files.is_multi_root() && view.files.row_count() == 6);
+    let (first_id, second_id) = ui.frame(|view, _, _| {
+        let roots = &view.settings.as_ref().expect("настройки").roots();
+        let mut roots = roots.iter();
+        (
+            roots.next().expect("первый корень").id(),
+            roots.next().expect("второй корень").id(),
+        )
+    });
+    let key = |root: RootId, path: &str| format!("{}:{path}", root.as_uuid());
+
+    ui.click(&format!("tree-check:{}", key(first_id, "src/lib.rs")));
+    ui.frame(|_, window, _| {
+        assert_eq!(
+            window
+                .find(SharedString::from(format!(
+                    "tree-check:{}",
+                    key(first_id, "src/lib.rs")
+                )))
+                .checked(),
+            Some(false)
+        );
+        assert_eq!(
+            window
+                .find(SharedString::from(format!(
+                    "tree-check:{}",
+                    key(second_id, "src/lib.rs")
+                )))
+                .checked(),
+            Some(true)
+        );
+    });
+
+    ui.click(&format!("tree-fold:{}", key(first_id, "")));
+    ui.wait_for(|view, _| view.files.row_count() == 4);
+    ui.frame(|_, window, _| {
+        assert!(
+            window
+                .find(SharedString::from(format!(
+                    "tree-name:{}",
+                    key(second_id, "src/lib.rs")
+                )))
+                .visible()
+        );
+    });
+
+    ui.click(&format!("workspace-root-menu:{}", second_id.as_uuid()));
+    choose_menu_item(&mut ui, "Sync changes")?;
+    ui.frame(|view, _, _| {
+        let settings = view.settings.as_ref().expect("настройки");
+        assert!(
+            settings
+                .options_for(first_id)
+                .expect("первый")
+                .sync_changes()
+        );
+        assert!(
+            !settings
+                .options_for(second_id)
+                .expect("второй")
+                .sync_changes()
+        );
+    });
     Ok(())
 }

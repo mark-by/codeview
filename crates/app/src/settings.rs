@@ -67,6 +67,19 @@ impl CodeView {
     }
 
     pub(super) fn open_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.show_settings(false, (window, cx));
+    }
+
+    pub(crate) fn open_root_servers(
+        &mut self,
+        (root, window): (codeview_model::RootId, &mut Window),
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.root_action((root, crate::roots::RootAction::Servers), cx);
+        self.show_settings(true, (window, cx));
+    }
+
+    fn show_settings(&self, servers: bool, (window, cx): (&mut Window, &mut Context<'_, Self>)) {
         if window.has_active_dialog(cx) {
             return;
         }
@@ -75,7 +88,13 @@ impl CodeView {
         }
         let owner = cx.entity();
         let canvas = self.canvas.clone();
-        let settings = cx.new(|cx| view::SettingsView::new(owner, canvas, cx));
+        let settings = cx.new(|cx| {
+            let mut view = view::SettingsView::new(owner, canvas, cx);
+            if servers {
+                view.show_servers();
+            }
+            view
+        });
         let rem_size = window.rem_size();
         let panel_width = rems(46.)
             .to_pixels(rem_size)

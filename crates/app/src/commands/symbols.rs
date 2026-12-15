@@ -57,10 +57,13 @@ impl CodeView {
         let Some(language) = language_for(file) else {
             return Some("No language server for this file type");
         };
-        if self.lsp.is_none() {
+        if self.lsp_for(file.root()).is_none() {
             return Some("Language server unavailable");
         }
-        match self.servers.get(&language) {
+        match self
+            .servers_for(file.root())
+            .and_then(|servers| servers.get(&language))
+        {
             Some(ServerState::NotInstalled) => Some("Language server not installed"),
             Some(ServerState::Failed { .. }) => Some("Language server failed"),
             _ => None,

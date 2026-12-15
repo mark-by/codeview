@@ -37,7 +37,7 @@ impl CodeView {
 
     fn file_reason(&self, file: &FileId, operation: Operation) -> Option<&'static str> {
         let available = self.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot.root().id() == file.root()
+            snapshot.roots().iter().any(|root| root.id() == file.root())
                 && (snapshot.inventory().contains_key(file)
                     || self.source_graph.files().contains_key(file))
         });
@@ -47,23 +47,39 @@ impl CodeView {
         if operation == Operation::FileOutline && !self.documents.contains_key(file) {
             return Some("Select a code file");
         }
+        if operation == Operation::FileOutline
+            && self
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.options_for(file.root()))
+                .is_some_and(|options| !options.symbol_outline())
+        {
+            return Some("Enable Symbol outline for this folder");
+        }
         let needs_visible = matches!(
             operation,
             Operation::FocusFile | Operation::HideFile | Operation::FileOutline
         );
-        (needs_visible && self.files.is_path_hidden(file.path().as_str()))
-            .then_some("File is hidden")
+        (needs_visible
+            && self
+                .files
+                .is_root_path_hidden(file.root(), file.path().as_str()))
+        .then_some("File is hidden")
     }
 
     fn folder_reason(&self, folder: &FolderId, operation: Operation) -> Option<&'static str> {
-        if self
-            .snapshot
-            .as_ref()
-            .is_none_or(|snapshot| snapshot.root().id() != folder.root())
-        {
+        if self.snapshot.as_ref().is_none_or(|snapshot| {
+            !snapshot
+                .roots()
+                .iter()
+                .any(|root| root.id() == folder.root())
+        }) {
             return Some("Folder no longer available");
         }
-        if self.files.is_path_hidden(folder.path().as_str()) {
+        if self
+            .files
+            .is_root_path_hidden(folder.root(), folder.path().as_str())
+        {
             return Some("Folder is hidden");
         }
         if operation == Operation::ToggleFolder
@@ -125,8 +141,8 @@ impl CodeView {
             Operation::CopyPath => {
                 cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()))
             }
-            Operation::HideFile => self.hide_tree_path(path, cx),
-            Operation::OpenEditor => self.open_editor(path, cx),
+            Operation::HideFile => self.hide_root_tree_path((file.root(), path), cx),
+            Operation::OpenEditor => self.open_editor(file, cx),
             _ => self.error = Some("Expected a file command".into()),
         }
     }
@@ -141,16 +157,18 @@ impl CodeView {
             Operation::ToggleFolder => self
                 .canvas
                 .update(cx, |canvas, cx| canvas.toggle_folder(folder.clone(), cx)),
-            Operation::HideFolder => self.hide_tree_path(folder.path().as_str(), cx),
+            Operation::HideFolder => {
+                self.hide_root_tree_path((folder.root(), folder.path().as_str()), cx)
+            }
             _ => self.error = Some("Expected a folder command".into()),
         }
     }
 
-    fn open_editor(&mut self, path: &str, cx: &mut Context<'_, Self>) {
-        let Some(snapshot) = &self.snapshot else {
+    fn open_editor(&mut self, file: &FileId, cx: &mut Context<'_, Self>) {
+        let Some(snapshot) = self.snapshot_for(file.root()) else {
             return;
         };
-        let absolute = snapshot.root().path().join(path);
+        let absolute = snapshot.root().path().join(file.path().as_str());
         cx.spawn(async move |owner, cx| {
             let result = cx
                 .background_spawn(async move { launch_editor(&absolute) })

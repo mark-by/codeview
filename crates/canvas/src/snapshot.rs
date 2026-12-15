@@ -24,6 +24,8 @@ pub(crate) struct Prepare<'a> {
     pub spatial: &'a RTree<IndexedNode>,
     pub edges: &'a Arc<IndexedEdges>,
     pub sources: &'a BTreeMap<FileId, Arc<SourceExcerpt>>,
+    pub hidden_code: &'a BTreeSet<codeview_model::RootId>,
+    pub root_names: &'a BTreeMap<codeview_model::RootId, Arc<str>>,
     pub dirty_folders: &'a BTreeSet<FolderId>,
     pub selection: &'a Selection,
     pub hovered_file: Option<&'a FileId>,
@@ -191,6 +193,12 @@ pub(crate) fn spatial_nodes(
 
 fn make_node(id: NodeId, bounds: CanvasRect, input: &Prepare<'_>) -> RenderNode {
     let label = input.folder_frames.graph_label(&id).unwrap_or_else(|| {
+        if let NodeId::File(file) = &id
+            && let Some(root) = input.root_names.get(&file.root())
+        {
+            let name = file.path().as_str().rsplit('/').next().unwrap_or_default();
+            return Arc::from(format!("{root}/{name}"));
+        }
         Arc::from(
             match &id {
                 NodeId::File(file) => file.path().as_str(),
@@ -208,7 +216,10 @@ fn make_node(id: NodeId, bounds: CanvasRect, input: &Prepare<'_>) -> RenderNode 
         CanvasMode::TreeMap => None,
     };
     let source = match &id {
-        NodeId::File(file) if graph_zoom.is_some() || detail == NodeDetail::Code => {
+        NodeId::File(file)
+            if !input.hidden_code.contains(&file.root())
+                && (graph_zoom.is_some() || detail == NodeDetail::Code) =>
+        {
             input.sources.get(file).cloned()
         }
         _ => None,

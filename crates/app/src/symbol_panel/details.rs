@@ -8,7 +8,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use super::{Group, answer_filter_id, kind_label, location_button_id};
+use super::{Group, answer_filter_id, kind_label};
 use crate::shell::CodeView;
 
 impl CodeView {
@@ -29,7 +29,7 @@ impl CodeView {
                             .min_w_0()
                             .text_sm()
                             .font_semibold()
-                            .child(symbol.id().path().join("::")),
+                            .child(self.symbol_label(symbol.id())),
                     )
                     .child(
                         Button::new(remove_button_id(symbol.id()))
@@ -83,10 +83,15 @@ impl CodeView {
         section
             .children(answer.locations().iter().map(|location| {
                 let source = location.location().clone();
-                Button::new(location_button_id(query_id, &source))
+                let (id, label) = super::labels::location_button(
+                    self.search_index.as_deref(),
+                    format_args!("symbol-location:{}", query_id.as_uuid()),
+                    &source,
+                );
+                Button::new(id)
                     .ghost()
                     .xsmall()
-                    .label(self.location_label(&source))
+                    .label(label)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.navigate_answer_location((query_id, &source), cx);
                     }))
@@ -98,8 +103,33 @@ impl CodeView {
 
 fn remove_button_id(id: &SymbolId) -> SharedString {
     SharedString::from(format!(
-        "remove-symbol:{}:{}",
+        "remove-symbol:{}:{}:{}",
+        id.file().root().as_uuid(),
         id.file().path().as_str(),
         id.path().join("::")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remove_button_id;
+    use codeview_model::{FileId, RootId, SymbolId};
+
+    #[test]
+    fn remove_buttons_distinguish_identical_symbols_in_different_roots() {
+        // Arrange: оба проекта объявляют run в одном и том же относительном пути.
+        let symbol = |root| {
+            let file = FileId::new(root, "src/lib.rs".parse().unwrap());
+            SymbolId::new(file, vec!["run".to_owned()]).unwrap()
+        };
+        let first = symbol(RootId::new());
+        let second = symbol(RootId::new());
+
+        // Act: панель создаёт кнопку для каждого символа.
+        let first_button = remove_button_id(&first);
+        let second_button = remove_button_id(&second);
+
+        // Assert: пользователь может удалить любой из двух символов отдельно.
+        assert_ne!(first_button, second_button);
+    }
 }
