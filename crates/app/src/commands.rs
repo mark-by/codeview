@@ -273,8 +273,7 @@ impl CodeView {
             }
             AppCommand::Cancel => self.cancel(cx),
             AppCommand::FocusSearch => {
-                self.set_navigation(NavigationSection::LocalFiles, cx);
-                self.focus_input(&self.search.clone(), window, cx);
+                self.open_paths(window, cx);
             }
             AppCommand::TogglePanels => self.toggle_panels(cx),
             AppCommand::Settings => self.open_settings(window, cx),

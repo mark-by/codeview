@@ -36,6 +36,9 @@ impl CodeView {
                     .children(self.navigation_tabs(cx)),
             );
         let sidebar = match self.navigation {
+            NavigationSection::LocalFiles if self.outline.is_some() => {
+                sidebar.children(self.outline.clone())
+            }
             NavigationSection::LocalFiles => sidebar.child(self.local_files(cx)),
             NavigationSection::FindInCode => sidebar.child(self.find_controls(cx)),
             NavigationSection::Symbols => sidebar.child(self.render_selected_symbols(cx)),
@@ -90,15 +93,9 @@ impl CodeView {
     fn local_files(&self, cx: &mut Context<'_, Self>) -> Div {
         let content = v_flex().flex_1().min_h_0().gap_2();
         if self.snapshot.is_some() {
-            let files = if self.search.read(cx).value().is_empty() {
-                self.file_tree_panel(cx)
-            } else {
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_path_results(cx))
-            };
-            return content.child(files).child(self.gitignore_control(cx));
+            return content
+                .child(self.file_tree_panel(cx))
+                .child(self.gitignore_control(cx));
         }
         content.child(
             Button::new("navigation-open-folder")
@@ -137,13 +134,7 @@ impl CodeView {
             .flex_1()
             .min_h_0()
             .gap_2()
-            .child(
-                Input::new(&self.code_query)
-                    .id("find-in-code")
-                    .small()
-                    .disabled(!ready),
-            )
-            .child(self.render_code_results(cx))
+            .child(self.render_code_search(cx))
             .child(
                 div()
                     .pt_2()

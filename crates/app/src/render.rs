@@ -83,6 +83,9 @@ impl Render for CodeView {
                             }),
                     ),
             )
+            .when(self.quick.is_open(), |root| {
+                root.child(self.render_path_results(cx))
+            })
     }
 }
 

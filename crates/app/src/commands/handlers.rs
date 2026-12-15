@@ -37,7 +37,13 @@ impl CodeView {
         if !available {
             return Some("File no longer available");
         }
-        let needs_visible = matches!(operation, Operation::FocusFile | Operation::HideFile);
+        if operation == Operation::FileOutline && !self.documents.contains_key(file) {
+            return Some("Select a code file");
+        }
+        let needs_visible = matches!(
+            operation,
+            Operation::FocusFile | Operation::HideFile | Operation::FileOutline
+        );
         (needs_visible && self.files.is_path_hidden(file.path().as_str()))
             .then_some("File is hidden")
     }
@@ -71,7 +77,7 @@ impl CodeView {
     ) {
         let operation = command.operation;
         match target {
-            Some(ContextTarget::File(file)) => self.execute_file((file, operation), cx),
+            Some(ContextTarget::File(file)) => self.execute_file((file, operation), (window, cx)),
             Some(ContextTarget::Folder(folder)) => self.execute_folder((folder, operation), cx),
             Some(ContextTarget::Background) => self.execute_background(operation, (window, cx)),
             Some(ContextTarget::Symbol { file, offset }) => {
@@ -97,11 +103,12 @@ impl CodeView {
     fn execute_file(
         &mut self,
         (file, operation): (&FileId, Operation),
-        cx: &mut Context<'_, Self>,
+        (window, cx): (&mut Window, &mut Context<'_, Self>),
     ) {
         let path = file.path().as_str();
         match operation {
             Operation::FocusFile => self.navigate_path(&PathId::File(file.clone()), cx),
+            Operation::FileOutline => self.open_file_outline((file, window), cx),
             Operation::CopyPath => {
                 cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()))
             }

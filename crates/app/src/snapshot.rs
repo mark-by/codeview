@@ -26,6 +26,10 @@ impl CodeView {
                     || current.status().is_terminal() != snapshot.status().is_terminal()
             });
         self.snapshot = Some(snapshot.clone());
+        if changed_source {
+            self.quick.clear_recent();
+            self.outline = None;
+        }
         if let Some(lsp) = self.lsp.clone().filter(|_| changed_source) {
             let snapshot = snapshot.clone();
             match self
@@ -148,6 +152,7 @@ impl CodeView {
             );
             let content =
                 CanvasContent::new(prepared.graph, prepared.sources, prepared.dirty_folders)
+                    .with_revision(prepared.revision)
                     .with_inventory(prepared.inventory)
                     .with_visibility(visibility);
             // Обновление инвентаря не должно отменять запросы LSP из той же ревизии.
@@ -163,7 +168,7 @@ impl CodeView {
                 if let Some(camera) = saved_camera {
                     Self::restore_camera(canvas.state_mut().camera_mut(), camera);
                 }
-            } else if !keep_fit {
+            } else if !keep_fit && !canvas.has_navigation_highlight() {
                 *canvas.state_mut().camera_mut() = previous;
             }
             let dependencies = canvas.state().filters().display().dependencies_visible();

@@ -1,11 +1,12 @@
-use std::collections::BTreeSet;
+pub(super) mod code;
+pub(crate) mod quick;
 
 use codeview_graph::NodeId;
 use codeview_model::FileId;
-use codeview_search::{CodeMatch, PathId, SearchOutcome};
+use codeview_search::{CodeMatch, SearchOutcome};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::{Scrollable, ScrollableElement as _};
-use gpui_kit::component::{ActiveTheme, Sizable as _, StyledExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable as _, v_flex};
 use gpui_kit::*;
 
 use super::shell::CodeView;
@@ -19,25 +20,22 @@ struct MatchResults<'a> {
 
 impl CodeView {
     pub(super) fn refresh_search(&mut self, cx: &mut Context<'_, Self>) {
+        self.refresh_quick(cx);
+        self.refresh_code(cx);
+        self.refresh_file(cx);
+    }
+
+    pub(crate) fn refresh_file(&mut self, cx: &mut Context<'_, Self>) {
+        self.searched_file = self.selected_file(cx);
+        self.search_message = None;
         let Some(index) = self.search_index.clone() else {
-            self.path_results.clear();
-            self.code_results.clear();
             self.file_results.clear();
             cx.notify();
             return;
         };
-        let path_query = self.search.read(cx).value().to_string();
-        let code_query = self.code_query.read(cx).value().to_string();
         let file_query = self.file_query.read(cx).value().to_string();
-        let (mut paths, _) = results(index.find_paths(&path_query));
-        paths.sort_by_key(|path| index.tree_only(path));
-        let displayed = self.displayed_files(cx);
-        let (code, _) = results(index.find_in_code(&code_query, &displayed));
-        self.path_results = paths;
-        self.code_results = code;
-        self.search_message = None;
-        if let Some(file) = self.selected_file(cx) {
-            match index.find_in_file(&file_query, &file) {
+        if let Some(file) = &self.searched_file {
+            match index.find_in_file(&file_query, file) {
                 Ok(outcome) => {
                     let (matches, _) = results(outcome);
                     self.file_results = matches;
@@ -53,19 +51,6 @@ impl CodeView {
         cx.notify();
     }
 
-    fn displayed_files(&self, cx: &App) -> BTreeSet<FileId> {
-        self.canvas
-            .read(cx)
-            .snapshot()
-            .into_iter()
-            .flat_map(|snapshot| snapshot.nodes())
-            .filter_map(|node| match node.id() {
-                NodeId::File(file) => Some(file.clone()),
-                NodeId::Folder(_) => None,
-            })
-            .collect()
-    }
-
     pub(super) fn selected_file(&self, cx: &App) -> Option<FileId> {
         self.canvas
             .read(cx)
@@ -76,30 +61,30 @@ impl CodeView {
             .cloned()
     }
 
-    pub(super) fn navigate_path(&mut self, path: &PathId, cx: &mut Context<'_, Self>) {
+    pub(super) fn navigate_match(&mut self, found: &CodeMatch, cx: &mut Context<'_, Self>) {
         if self
             .search_index
             .as_ref()
-            .is_some_and(|index| index.tree_only(path))
+            .and_then(|index| index.line_number(found.location()))
+            .is_some()
         {
-            self.set_mode(codeview_canvas::CanvasMode::TreeMap, cx);
+            self.navigate_location(found.location(), cx);
         }
-        let node = match path {
-            PathId::File(file) => NodeId::File(file.clone()),
-            PathId::Folder(folder) => NodeId::Folder(codeview_graph::FolderId::new(
-                folder.root(),
-                folder.path().clone(),
-            )),
-            _ => {
-                tracing::warn!("unknown path search result variant");
-                return;
-            }
-        };
-        self.navigate_node(node, cx);
     }
 
-    pub(super) fn navigate_match(&mut self, found: &CodeMatch, cx: &mut Context<'_, Self>) {
-        self.navigate_node(NodeId::File(found.location().file().clone()), cx);
+    pub(super) fn navigate_location(
+        &mut self,
+        location: &codeview_model::Location,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.canvas.read(cx).mode() == codeview_canvas::CanvasMode::TreeMap {
+            self.set_mode(codeview_canvas::CanvasMode::Graph, cx);
+        }
+        self.canvas.update(cx, |canvas, cx| {
+            canvas.reveal_location(location, cx);
+        });
+        self.view_state_changed(cx);
+        cx.notify();
     }
 
     pub(super) fn navigate_node(&mut self, node: NodeId, cx: &mut Context<'_, Self>) {
@@ -107,59 +92,8 @@ impl CodeView {
             expand_ancestors(canvas, &node);
             canvas.reveal(&node, cx);
         });
-        self.refresh_search(cx);
         self.view_state_changed(cx);
         cx.notify();
-    }
-
-    pub(super) fn render_path_results(&self, cx: &mut Context<'_, Self>) -> Scrollable<Div> {
-        let mut list = result_list();
-        if self.path_results.is_empty() && !self.search.read(cx).value().is_empty() {
-            return list.child(empty_message("No matching files or folders", cx));
-        }
-        let Some(index) = &self.search_index else {
-            return list;
-        };
-        for group in self
-            .path_results
-            .chunk_by(|a, b| index.tree_only(a) == index.tree_only(b))
-        {
-            let [first, ..] = group else {
-                continue;
-            };
-            let label = if index.tree_only(first) {
-                "Other files and folders"
-            } else {
-                "Shown as code"
-            };
-            list = list.child(div().text_xs().font_semibold().child(label));
-            for path in group {
-                let path = path.clone();
-                list = list.child(
-                    Button::new(SharedString::from(format!(
-                        "search-path:{}",
-                        path.path().as_str()
-                    )))
-                    .ghost()
-                    .xsmall()
-                    .label(path.path().as_str().to_owned())
-                    .on_click(cx.listener(move |view, _, _, cx| view.navigate_path(&path, cx))),
-                );
-            }
-        }
-        list
-    }
-
-    pub(super) fn render_code_results(&self, cx: &mut Context<'_, Self>) -> Scrollable<Div> {
-        self.render_matches(
-            MatchResults {
-                matches: &self.code_results,
-                query_empty: self.code_query.read(cx).value().is_empty(),
-                empty: "No code matches",
-                kind: "code",
-            },
-            cx,
-        )
     }
 
     pub(super) fn render_file_results(&self, cx: &mut Context<'_, Self>) -> Scrollable<Div> {

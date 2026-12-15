@@ -10,6 +10,7 @@ use gpui_kit::App;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Operation {
     FocusFile,
+    FileOutline,
     OpenEditor,
     CopyPath,
     HideFile,
@@ -25,9 +26,11 @@ pub(super) enum Operation {
 impl Operation {
     const fn scope(self) -> CommandScope {
         match self {
-            Self::FocusFile | Self::OpenEditor | Self::CopyPath | Self::HideFile => {
-                CommandScope::File
-            }
+            Self::FocusFile
+            | Self::FileOutline
+            | Self::OpenEditor
+            | Self::CopyPath
+            | Self::HideFile => CommandScope::File,
             Self::FocusFolder | Self::ToggleFolder | Self::HideFolder => CommandScope::Folder,
             Self::Fit | Self::ShowAll | Self::GraphSettings => CommandScope::Background,
             Self::Symbol(_) => CommandScope::Symbol,
@@ -54,6 +57,7 @@ pub(super) const CONTEXT_COMMANDS: &[ContextCommand] = {
     use Operation::*;
     &[
         command("file.focus", "Focus file", FocusFile),
+        command("file.outline", "File structure", FileOutline),
         command("file.open_in_editor", "Open in editor", OpenEditor),
         command("file.copy_relative_path", "Copy relative path", CopyPath),
         command("file.hide", "Hide file", HideFile),

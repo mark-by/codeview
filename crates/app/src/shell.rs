@@ -6,7 +6,7 @@ use codeview_canvas::{BlockPressed, CanvasView};
 use codeview_commands::CommandRegistry;
 use codeview_lsp::{Language, ServerState};
 use codeview_persistence::{AppDirectories, WorkspaceSettings};
-use codeview_search::{CodeMatch, PathId, SearchIndex};
+use codeview_search::{CodeMatch, SearchIndex};
 use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -44,9 +44,11 @@ pub(super) enum NavigationSection {
 pub struct CodeView {
     pub(super) search: Entity<InputState>,
     pub(super) code_query: Entity<InputState>,
+    pub(super) code_mask: Entity<InputState>,
     pub(super) file_query: Entity<InputState>,
     pub(super) tree_query: Entity<InputState>,
     pub(super) files: super::file_tree::FileTree,
+    pub(crate) outline: Option<Entity<crate::file_outline::FileOutlineView>>,
     pub(super) canvas: Entity<CanvasView>,
     pub(super) canvas_menu: Option<crate::context_menu::CanvasMenu>,
     pub(super) runtime: WorkspaceRuntime,
@@ -67,8 +69,9 @@ pub struct CodeView {
     pub(super) error: Option<SharedString>,
     pub(super) opening: bool,
     pub(super) restore_view: bool,
-    pub(super) path_results: Vec<PathId>,
-    pub(super) code_results: Vec<CodeMatch>,
+    pub(crate) quick: crate::searching::quick::QuickOpen,
+    pub(super) code_search: crate::searching::code::CodeSearch,
+    pub(super) searched_file: Option<codeview_model::FileId>,
     pub(super) file_results: Vec<CodeMatch>,
     pub(super) search_message: Option<SharedString>,
     pub(super) commands: Option<CommandRegistry>,
@@ -101,6 +104,7 @@ impl CodeView {
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Go to file…"));
         let code_query = cx.new(|cx| InputState::new(window, cx).placeholder("Find in code"));
+        let code_mask = cx.new(|cx| InputState::new(window, cx).placeholder("File mask: *.rs"));
         let tree_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name, *.rs, src/, a|b"));
         let file_query =
@@ -129,23 +133,31 @@ impl CodeView {
                     view.filter_tree(cx);
                 }
             }),
-            cx.subscribe(&search, |view, _, event: &InputEvent, cx| match event {
-                InputEvent::Change => view.refresh_search(cx),
-                InputEvent::PressEnter { .. } => {
-                    if let Some(path) = view.path_results.first().cloned() {
-                        view.navigate_path(&path, cx);
+            cx.subscribe_in(
+                &search,
+                window,
+                |view, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Focus => view.open_paths(window, cx),
+                    InputEvent::Blur => view.close_quick(cx),
+                    InputEvent::Change => view.refresh_quick(cx),
+                    InputEvent::PressEnter { .. } => {
+                        view.accept_quick(window, cx);
                     }
-                }
-                _ => {}
-            }),
+                },
+            ),
             cx.subscribe(&code_query, |view, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    view.refresh_search(cx);
+                    view.refresh_code(cx);
+                }
+            }),
+            cx.subscribe(&code_mask, |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.refresh_code(cx);
                 }
             }),
             cx.subscribe(&file_query, |view, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    view.refresh_search(cx);
+                    view.refresh_file(cx);
                 }
             }),
             cx.subscribe(&canvas, |view, _, event: &BlockPressed, cx| {
@@ -153,15 +165,22 @@ impl CodeView {
             }),
             cx.observe(&canvas, |view, _, cx| {
                 view.synchronize_symbol_selection(cx);
+                if !view.file_query.read(cx).value().is_empty()
+                    && view.searched_file != view.selected_file(cx)
+                {
+                    view.refresh_file(cx);
+                }
                 view.view_state_changed(cx);
             }),
         ];
         let mut view = Self {
             search,
             code_query,
+            code_mask,
             file_query,
             tree_query,
             files: super::file_tree::FileTree::default(),
+            outline: None,
             canvas,
             canvas_menu: None,
             runtime: WorkspaceRuntime::new(directories),
@@ -181,8 +200,9 @@ impl CodeView {
             error: command_error,
             opening: false,
             restore_view: false,
-            path_results: Vec::new(),
-            code_results: Vec::new(),
+            quick: Default::default(),
+            code_search: Default::default(),
+            searched_file: None,
             file_results: Vec::new(),
             search_message: None,
             commands,
@@ -204,6 +224,7 @@ impl CodeView {
         cx: &mut Context<'_, Self>,
     ) {
         self.navigation = navigation;
+        self.outline = None;
         self.left_visible = true;
         self.view_state_changed(cx);
         cx.notify();

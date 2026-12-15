@@ -69,8 +69,11 @@ impl CodeView {
         self.search_index = None;
         self.prepared_revision = None;
         self.settings = None;
-        self.path_results.clear();
-        self.code_results.clear();
+        self.quick = Default::default();
+        self.outline = None;
+        self.code_search.reset();
+        self.searched_file = None;
+        self.search_message = None;
         self.file_results.clear();
         self.error = None;
         self.canvas.update(cx, |canvas, cx| {

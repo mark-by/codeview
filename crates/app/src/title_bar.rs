@@ -3,7 +3,7 @@ mod panels;
 use codeview_commands::HumanOrigin;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Escape, Input, MoveDown, MoveUp};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Icon, Sizable as _, StyledExt as _, TitleBar, h_flex,
@@ -66,15 +66,38 @@ impl CodeView {
                 )
                 .child(
                     div().flex_1().min_w_0().flex().justify_center().child(
-                        div().w(rems(24.5)).max_w_full().min_w_0().child(
-                            Input::new(&self.search)
-                                .id("workspace-search")
-                                .small()
-                                .aria_label("Go to file")
-                                .prefix(Icon::new(IconName::Search).small())
-                                .suffix(Kbd::label("⌘P").appearance(false))
-                                .cleanable(true),
-                        ),
+                        div()
+                            .w(rems(24.5))
+                            .max_w_full()
+                            .min_w_0()
+                            .capture_any_mouse_down(cx.listener(
+                                |view, event: &MouseDownEvent, window, cx| {
+                                    if event.button == MouseButton::Left {
+                                        view.open_paths(window, cx);
+                                    }
+                                },
+                            ))
+                            .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
+                                view.move_quick(1, cx);
+                            }))
+                            .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
+                                view.move_quick(-1, cx);
+                            }))
+                            .capture_action(cx.listener(|view, _: &Escape, window, cx| {
+                                if view.quick.is_open() {
+                                    view.dismiss_quick(window, cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .child(
+                                Input::new(&self.search)
+                                    .id("workspace-search")
+                                    .small()
+                                    .aria_label("Go to file, folder or symbol")
+                                    .prefix(Icon::new(IconName::Search).small())
+                                    .suffix(Kbd::label("⌘P").appearance(false))
+                                    .cleanable(true),
+                            ),
                     ),
                 )
                 .child(

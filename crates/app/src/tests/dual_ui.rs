@@ -20,9 +20,12 @@ use gpui_kit::{
 
 use crate::{CodeView, bind_keys, install_theme};
 
+mod code_search;
 mod context_actions;
 mod context_menu;
 mod file_tree;
+#[path = "../searching/quick_ui.rs"]
+mod quick_ui;
 mod symbol_click;
 mod title_bar;
 
@@ -586,6 +589,7 @@ fn gitignore_checkbox_updates_search_and_canvas_and_restores_after_restart() -> 
     });
     ui.enter();
     ui.canvas("enter-top-code", CanvasMode::Graph, CODE, 0);
+    ui.query("value.js");
     ui.click(&format!("search-path:{IGNORED}"));
     ui.canvas("select-tree-only", CanvasMode::TreeMap, IGNORED, 0);
 

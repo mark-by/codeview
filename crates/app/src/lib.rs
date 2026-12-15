@@ -4,6 +4,7 @@
 
 mod commands;
 mod context_menu;
+mod file_outline;
 mod file_tree;
 mod git_lines;
 mod lsp_workspace;

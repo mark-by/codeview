@@ -1,4 +1,3 @@
-use codeview_graph::NodeId;
 use codeview_lsp::QueryKind;
 use codeview_model::{QueryId, SourceLocation};
 use codeview_symbols::{AnswerState, SymbolAnswer};
@@ -118,7 +117,7 @@ impl CodeView {
     fn navigate_answer_location(&mut self, location: &SourceLocation, cx: &mut Context<'_, Self>) {
         match location {
             SourceLocation::Workspace(location) => {
-                self.navigate_node(NodeId::File(location.file().clone()), cx);
+                self.navigate_location(location, cx);
             }
             SourceLocation::External(location) => cx.open_url(location.url().as_str()),
         }
