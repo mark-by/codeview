@@ -87,13 +87,29 @@ impl AnswerOverlay {
 
     /// Применяет реальный ответ `codeview-lsp` после проверки его lineage.
     pub fn apply(&mut self, outcome: &QueryOutcome) -> AnswerReceipt {
-        self.apply_parts(outcome.context().into(), outcome.status())
+        self.apply_with_sites(
+            outcome.context().into(),
+            (outcome.status(), outcome.call_sites()),
+        )
     }
 
+    pub(crate) fn abandon_query(&mut self, id: QueryId) {
+        self.pending.remove(&id);
+    }
+
+    #[cfg(test)]
     pub(crate) fn apply_parts(
         &mut self,
         context: OutcomeContext,
         status: &QueryStatus,
+    ) -> AnswerReceipt {
+        self.apply_with_sites(context, (status, &[]))
+    }
+
+    pub(crate) fn apply_with_sites(
+        &mut self,
+        context: OutcomeContext,
+        (status, call_sites): (&QueryStatus, &[Vec<SourceLocation>]),
     ) -> AnswerReceipt {
         let Some(request) = self.pending.remove(&context.query_id) else {
             return AnswerReceipt::Rejected(RejectReason::UnknownQuery);
@@ -112,7 +128,7 @@ impl AnswerOverlay {
         if !document_matches {
             return AnswerReceipt::Rejected(RejectReason::DocumentRevision);
         }
-        let Some(answer) = make_answer(context, request, status) else {
+        let Some(answer) = make_answer(context, request, (status, call_sites)) else {
             return AnswerReceipt::Rejected(RejectReason::Stale);
         };
         self.answers.insert(0, answer);
@@ -197,14 +213,18 @@ impl AnswerOverlay {
 fn make_answer(
     context: OutcomeContext,
     request: AnswerRequest,
-    status: &QueryStatus,
+    (status, call_sites): (&QueryStatus, &[Vec<SourceLocation>]),
 ) -> Option<SymbolAnswer> {
     let answer = match status {
         QueryStatus::Success(locations) => {
             SymbolAnswer::new(context.query_id, request, AnswerState::Success).with_locations(
                 locations
                     .iter()
-                    .map(|location| AnswerLocation::new(location.clone()))
+                    .enumerate()
+                    .map(|(index, location)| {
+                        let sites = call_sites.get(index).cloned().unwrap_or_default();
+                        AnswerLocation::new(location.clone(), sites)
+                    })
                     .collect(),
             )
         }

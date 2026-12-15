@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
-use codeview_lsp::{QueryKind, QueryOutcome, QueryStatus, SymbolQuery};
+use codeview_lsp::{QueryKind, QueryOutcome, SymbolQuery};
 use codeview_model::{FileId, QueryId, SymbolId};
 
 use crate::{
-    AnswerOverlay, AnswerReceipt, AnswerRequest, OutcomeContext, SelectedSymbol, SelectionChange,
-    SelectionMode, SymbolSelection,
+    AnswerOverlay, AnswerReceipt, AnswerRequest, SelectedSymbol, SelectionChange, SelectionMode,
+    SymbolSelection,
 };
 
 /// Согласованное состояние выбора, LSP-ответов и их display filters.
@@ -55,13 +55,19 @@ impl SymbolsState {
 
     /// Применяет ответ language server к независимому overlay.
     pub fn apply(&mut self, outcome: &QueryOutcome) -> AnswerReceipt {
-        self.apply_parts(outcome.context().into(), outcome.status())
+        self.overlay.apply(outcome)
     }
 
+    /// Снимает запрос, если фоновая задача завершилась без ответа LSP.
+    pub fn abandon_query(&mut self, id: QueryId) {
+        self.overlay.abandon_query(id);
+    }
+
+    #[cfg(test)]
     pub(crate) fn apply_parts(
         &mut self,
-        context: OutcomeContext,
-        status: &QueryStatus,
+        context: crate::OutcomeContext,
+        status: &codeview_lsp::QueryStatus,
     ) -> AnswerReceipt {
         self.overlay.apply_parts(context, status)
     }

@@ -112,9 +112,6 @@ pub(super) fn graph_symbol_targets(
         return Vec::new();
     };
     let view = owner_entity.read(cx);
-    if view.canvas.read(cx).state().tool() != CanvasTool::Select {
-        return Vec::new();
-    }
     let Some(document) = view.documents.get(file) else {
         return Vec::new();
     };
@@ -134,6 +131,10 @@ pub(super) fn graph_symbol_targets(
     let Some(text) = line.get(fragment..fragment + byte_len) else {
         return Vec::new();
     };
+    view.symbol_anchors.measure(file, (&row, text));
+    if view.canvas.read(cx).state().tool() != CanvasTool::Select {
+        return Vec::new();
+    }
     line_tokens(file, row.source(), text, line_offset + fragment)
         .into_iter()
         .filter_map(|token| {
@@ -299,7 +300,8 @@ pub(super) fn answer_color(kind: QueryKind, cx: &App) -> Hsla {
         QueryKind::Definition => cx.theme().primary,
         QueryKind::References => cx.theme().info,
         QueryKind::Implementation | QueryKind::TypeDefinition => cx.theme().success,
-        QueryKind::Callers | QueryKind::Callees => cx.theme().warning,
+        QueryKind::Callers => cx.theme().info,
+        QueryKind::Callees => cx.theme().warning,
         QueryKind::Ancestors | QueryKind::Descendants => cx.theme().muted_foreground,
         _ => {
             tracing::warn!("unknown answer kind");

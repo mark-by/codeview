@@ -5,6 +5,49 @@ use codeview_symbols::{QueryRevisions, SelectedSymbol, SelectionChange, Selectio
 use crate::symbols::{SymbolClass, SymbolController, query_kinds};
 
 #[test]
+fn loading_tracks_only_current_preparations_and_unanswered_queries() {
+    let mut controller = SymbolController::default();
+    let first = selected("first");
+    let second = selected("second");
+    controller.select(first.clone(), SymbolClass::Function, SelectionMode::Replace);
+    let old = controller.generation();
+    controller.set_preparing(old, true);
+    controller.select(second.clone(), SymbolClass::Type, SelectionMode::Additive);
+    let current = controller.generation();
+    controller.set_preparing(current, true);
+
+    controller.remove(first.id());
+    assert!(!controller.set_preparing(old, false));
+    assert!(controller.is_loading());
+    controller.set_preparing(current, false);
+    let mut queries = controller.begin_queries(&second, revisions());
+    let last = queries.pop().expect("ожидается запрос");
+    for request in queries {
+        assert!(controller.abandon_query(request.query.query_id()));
+    }
+    assert!(controller.is_loading());
+    assert!(controller.abandon_query(last.query.query_id()));
+    assert!(!controller.is_loading());
+}
+
+#[test]
+fn clearing_during_preparation_hides_progress_even_if_the_worker_finishes_later() {
+    let mut controller = SymbolController::default();
+    controller.select(
+        selected("edit"),
+        SymbolClass::Function,
+        SelectionMode::Replace,
+    );
+    let generation = controller.generation();
+    controller.set_preparing(generation, true);
+    assert!(controller.is_loading());
+
+    controller.clear();
+    assert!(!controller.is_loading());
+    assert!(!controller.set_preparing(generation, false));
+}
+
+#[test]
 fn replacement_cancels_pending_and_additive_preserves_it() {
     let mut controller = SymbolController::default();
     let first = selected("first");

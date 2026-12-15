@@ -206,6 +206,7 @@ impl QueryContext {
 pub struct QueryOutcome {
     pub(crate) context: QueryContext,
     pub(crate) status: QueryStatus,
+    pub(crate) call_sites: Vec<Vec<SourceLocation>>,
 }
 
 impl QueryOutcome {
@@ -217,6 +218,12 @@ impl QueryOutcome {
     /// Возвращает типизированный результат запроса.
     pub const fn status(&self) -> &QueryStatus {
         &self.status
+    }
+
+    /// Возвращает места вызовов в порядке целей `QueryStatus::Success`.
+    /// Для остальных запросов и неуспешных ответов список пуст.
+    pub fn call_sites(&self) -> &[Vec<SourceLocation>] {
+        &self.call_sites
     }
 }
 

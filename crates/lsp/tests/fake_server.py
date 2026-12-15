@@ -180,13 +180,23 @@ class Server:
         elif method == "textDocument/typeDefinition":
             result(message, [link(self.external_uri)])
         elif method == "textDocument/prepareCallHierarchy":
-            result(message, [hierarchy_item(uri)])
-        elif method == "callHierarchy/incomingCalls":
+            prepared = uri + ".caller" if self.mode == "utf16" else uri
+            result(message, [hierarchy_item(prepared)])
+        elif method in ("callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"):
             if message["params"]["item"]["data"] != {"token": "prepared"}:
                 raise ValueError("call hierarchy data")
-            result(message, [{"from": hierarchy_item(self.external_uri), "fromRanges": []}])
-        elif method == "callHierarchy/outgoingCalls":
-            result(message, [{"to": hierarchy_item(uri), "fromRanges": []}])
+            incoming = method == "callHierarchy/incomingCalls"
+            target = hierarchy_item(self.external_uri if incoming else uri)
+            ranges = []
+            if self.mode == "utf16":
+                ranges = [location(uri, start, start + 3)["range"] for start in (13, 20)]
+            elif self.mode == "nested-calls" and not incoming:
+                ranges = [
+                    {"start": {"line": 3, "character": start},
+                     "end": {"line": 3, "character": start + 3}}
+                    for start in (8, 15)
+                ]
+            result(message, [{"from" if incoming else "to": target, "fromRanges": ranges}])
         elif method == "textDocument/prepareTypeHierarchy":
             result(message, [hierarchy_item(uri)])
         elif method == "typeHierarchy/supertypes":

@@ -80,6 +80,33 @@ fn locations_are_categorized_and_connected_files_include_workspace_targets() {
 }
 
 #[test]
+fn navigation_keeps_each_destinations_own_call_sites() {
+    let root = codeview_model::RootId::new();
+    let mut overlay = AnswerOverlay::new();
+    let selected = symbol(root, "src/main.rs", "main");
+    let query = overlay.begin_query(request(selected, QueryKind::Callers));
+    let caller = file(root, "src/caller.rs");
+    let destination = workspace_location(caller.clone());
+    let other = workspace_location(file(root, "src/other.rs"));
+    let sites = [12, 21].map(|start| {
+        let range = TextRange::new(ByteOffset::new(start), ByteOffset::new(start + 4)).unwrap();
+        SourceLocation::Workspace(codeview_model::Location::new(caller.clone(), range))
+    });
+    let status = QueryStatus::Success(vec![other.clone(), destination.clone()]);
+
+    overlay.apply_with_sites(context(&query), (&status, &[Vec::new(), sites.to_vec()]));
+
+    let mut targets = overlay.navigation_targets();
+    let first = targets.next().unwrap().location();
+    assert_eq!(first.location(), &other);
+    assert!(first.call_sites().is_empty());
+    let second = targets.next().unwrap().location();
+    assert_eq!(second.location(), &destination);
+    assert_eq!(second.call_sites(), sites);
+    assert!(targets.next().is_none());
+}
+
+#[test]
 fn unknown_query_is_rejected_without_disturbing_pending_query() {
     let root = codeview_model::RootId::new();
     let selected = symbol(root, "src/main.rs", "main");

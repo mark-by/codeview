@@ -1,6 +1,9 @@
 use crate::support::{Fixture, assert_success_locations};
 use codeview_lsp::{Language, LspError, OpenDocument, PositionEncoding, QueryKind, QueryStatus};
-use codeview_model::{RootRevision, SourceLocation};
+use codeview_model::{
+    ByteOffset, ExternalLocation, FileId, Location, RelativePath, RootRevision, SourceLocation,
+    TextRange,
+};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
@@ -37,6 +40,7 @@ async fn navigation_and_hierarchy_methods_map_to_locations() {
             .await;
         assert_eq!(outcome.context().query_id(), query.query_id());
         let locations = assert_success_locations(&outcome);
+        assert!(outcome.call_sites().iter().all(Vec::is_empty));
         assert_eq!(locations.len(), expected_len, "query kind {kind:?}");
         let target = if external {
             locations.last()
@@ -60,6 +64,86 @@ async fn navigation_and_hierarchy_methods_map_to_locations() {
         .shutdown(fixture.root_id, Language::Rust)
         .await
         .expect("shutdown");
+}
+
+#[tokio::test]
+async fn incoming_call_sites_use_the_callers_external_document() {
+    let fixture = Fixture::new("utf16").await;
+    let external = fixture.external_url.to_file_path().unwrap();
+    tokio::fs::write(external, CALLER).await.unwrap();
+
+    let outcome = call_query(&fixture, QueryKind::Callers).await;
+
+    let location = |start| {
+        SourceLocation::External(ExternalLocation::new(
+            fixture.external_url.clone(),
+            name(start),
+        ))
+    };
+    assert_eq!(assert_success_locations(&outcome), &[location(3)]);
+    assert_eq!(outcome.call_sites(), &[vec![location(15), location(22)]]);
+}
+
+#[tokio::test]
+async fn outgoing_call_sites_use_the_prepared_item_not_the_query_or_callee() {
+    let fixture = Fixture::new("utf16").await;
+    let caller_path = "src/lib.rs.caller";
+    let caller = FileId::new(fixture.root_id, RelativePath::new(caller_path).unwrap());
+    tokio::fs::create_dir(fixture.root.join("src"))
+        .await
+        .unwrap();
+    tokio::fs::write(fixture.root.join(caller_path), CALLER)
+        .await
+        .unwrap();
+
+    let outcome = call_query(&fixture, QueryKind::Callees).await;
+
+    let destination = SourceLocation::Workspace(Location::new(fixture.file, name(3)));
+    let site = |start| SourceLocation::Workspace(Location::new(caller.clone(), name(start)));
+    assert_eq!(assert_success_locations(&outcome), &[destination]);
+    assert_eq!(outcome.call_sites(), &[vec![site(15), site(22)]]);
+}
+
+const CALLER: &str = "fn two() {😀 one(); one(); }";
+
+fn name(start: u32) -> TextRange {
+    TextRange::new(ByteOffset::new(start), ByteOffset::new(start + 3)).unwrap()
+}
+
+#[tokio::test]
+async fn invalid_incoming_call_site_fails_instead_of_returning_partial_success() {
+    let fixture = Fixture::new("utf16").await;
+    let outcome = call_query(&fixture, QueryKind::Callers).await;
+    assert!(
+        matches!(outcome.status(), QueryStatus::Failed(LspError::Position(_))),
+        "{outcome:?}"
+    );
+}
+
+async fn call_query(fixture: &Fixture, kind: QueryKind) -> codeview_lsp::QueryOutcome {
+    let session = fixture
+        .client
+        .connect(fixture.root_id, Language::Rust)
+        .await
+        .expect("connect");
+    session
+        .open(OpenDocument::new(
+            fixture.file.clone(),
+            "fn one() {}\n".into(),
+            RootRevision::new(1),
+        ))
+        .await
+        .expect("didOpen");
+    let outcome = session
+        .query(fixture.query(kind, 1), &CancellationToken::new())
+        .await;
+    session.close(&fixture.file).await.expect("didClose");
+    fixture
+        .client
+        .shutdown(fixture.root_id, Language::Rust)
+        .await
+        .expect("shutdown");
+    outcome
 }
 
 #[tokio::test]

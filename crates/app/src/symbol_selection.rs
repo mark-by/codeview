@@ -1,5 +1,5 @@
 use codeview_lsp::{Language, QueryOutcome, ServerSession, ServerState};
-use codeview_model::RootRevision;
+use codeview_model::{QueryId, RootRevision};
 use codeview_symbols::{QueryRevisions, SelectedSymbol, SelectionChange, SelectionMode};
 use gpui_kit::{Context, SharedString};
 
@@ -84,7 +84,7 @@ impl CodeView {
             }
         });
         match worker {
-            Ok(worker) => self.await_preparation(worker, cx),
+            Ok(worker) => self.await_preparation((generation, worker), cx),
             Err(error) => self.fail_symbol(error, cx),
         }
         cx.notify();
@@ -92,9 +92,10 @@ impl CodeView {
 
     fn await_preparation(
         &mut self,
-        worker: tokio::task::JoinHandle<SelectionPreparation>,
+        (generation, worker): (u64, tokio::task::JoinHandle<SelectionPreparation>),
         cx: &mut Context<'_, Self>,
     ) {
+        self.symbols.set_preparing(generation, true);
         cx.spawn(async move |view, cx| {
             match worker.await {
                 Ok(preparation) => {
@@ -106,7 +107,9 @@ impl CodeView {
                 }
                 Err(error) => {
                     if let Err(update_error) = view.update(cx, |view, cx| {
-                        view.fail_symbol(error.to_string(), cx);
+                        if view.symbols.set_preparing(generation, false) {
+                            view.fail_symbol(error.to_string(), cx);
+                        }
                     }) {
                         tracing::debug!(%update_error, "symbol preparation error belongs to a closed view");
                     }
@@ -135,6 +138,7 @@ impl CodeView {
             cx.notify();
             return;
         }
+        self.symbols.set_preparing(preparation.generation, false);
         let prepared = match preparation.prepared {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -162,22 +166,24 @@ impl CodeView {
             query,
             cancellation,
         } = started;
+        let id = query.query_id();
         let worker = self
             .runtime
             .spawn(async move { session.query(query, cancellation.as_ref()).await });
         let worker = match worker {
             Ok(worker) => worker,
             Err(error) => {
+                self.symbols.abandon_query(id);
                 self.fail_symbol(error, cx);
                 return;
             }
         };
-        self.await_query(worker, cx);
+        self.await_query((id, worker), cx);
     }
 
     fn await_query(
         &mut self,
-        worker: tokio::task::JoinHandle<QueryOutcome>,
+        (id, worker): (QueryId, tokio::task::JoinHandle<QueryOutcome>),
         cx: &mut Context<'_, Self>,
     ) {
         cx.spawn(async move |view, cx| match worker.await {
@@ -195,7 +201,9 @@ impl CodeView {
             }
             Err(error) => {
                 if let Err(update_error) = view.update(cx, |view, cx| {
-                    view.fail_symbol(error.to_string(), cx);
+                    if view.symbols.abandon_query(id) {
+                        view.fail_symbol(error.to_string(), cx);
+                    }
                 }) {
                     tracing::debug!(%update_error, "query error belongs to a closed view");
                 }

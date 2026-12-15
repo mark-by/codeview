@@ -5,7 +5,7 @@ use codeview_model::{ByteOffset, FileId, TextRange};
 use gpui_kit::{App, EventEmitter, Window, component::ActiveTheme, font};
 
 use crate::{
-    CanvasMode, CanvasPoint, CanvasRect, CanvasView, SourceExcerpt,
+    CanvasMode, CanvasPoint, CanvasRect, CanvasView, SourceExcerpt, SourceLine,
     card_source::{EDIT_ROW, column_advance, edit_row_center},
     source::TEXT_CELLS,
 };
@@ -166,6 +166,29 @@ impl<'a> CodeCard<'a> {
         Some(self.line(self.source.reference_row(range)?))
     }
 
+    /// Положение имени на миниатюре или за экраном, где нет сформированных глифов.
+    pub fn token(self, range: TextRange, column: f32) -> Option<CanvasRect> {
+        let index = self.source.reference_row(range)?;
+        let start = self.source.line_offset(index)?;
+        let bytes = (range.start().get() as usize).checked_sub(start)?
+            ..(range.end().get() as usize).checked_sub(start)?;
+        let line = self.source.lines().get(index)?;
+        let columns = token_columns(line, bytes)?;
+        let row = self.line(index);
+        let x = self.code_left(column) + columns.start as f32 * column;
+        let width = columns.len() as f32 * column;
+        Some(CanvasRect::new(
+            CanvasPoint::new(x, row.origin.y),
+            width,
+            row.height,
+        ))
+    }
+
+    fn code_left(self, column: f32) -> f32 {
+        let gutter = (self.source.lines().len().max(1).ilog10() + 1) as f32;
+        self.bounds.origin.x + 28.0 * self.zoom + gutter * column
+    }
+
     pub(crate) fn line(self, row: usize) -> CanvasRect {
         let height = EDIT_ROW as f32 * self.zoom;
         let y = self.bounds.origin.y + edit_row_center(row) * self.zoom - height * 0.5;
@@ -180,8 +203,7 @@ impl<'a> CodeCard<'a> {
     pub fn outline(self, block: &CodeBlock, (column, miniature): (f32, bool)) -> CanvasRect {
         let first = self.line(block.rows.start);
         let last = self.line(block.rows.end.saturating_sub(1));
-        let gutter = (self.source.lines().len().max(1).ilog10() + 1) as f32;
-        let x = first.origin.x + 28.0 * self.zoom + gutter * column;
+        let x = self.code_left(column);
         let left = x + block.indent as f32 * column;
         let right = first.right() - 8.0 * self.zoom;
         let right = if miniature {
@@ -207,6 +229,23 @@ impl<'a> CodeCard<'a> {
             .ancestors(block)
             .find(|b| self.outline(b, metrics).contains(point))
     }
+}
+
+fn token_columns(line: &SourceLine, bytes: Range<usize>) -> Option<Range<usize>> {
+    let mut byte = 0;
+    let mut col = 0;
+    let mut first = None;
+    for ch in line.spans().iter().flat_map(|span| span.text().chars()) {
+        if byte >= bytes.end || col >= TEXT_CELLS {
+            break;
+        }
+        if byte == bytes.start {
+            first = Some(col);
+        }
+        byte += ch.len_utf8();
+        col += column_advance(ch, col);
+    }
+    Some(first?..col)
 }
 
 /// Выбор тела объявления, когда под указателем нет отдельного токена.

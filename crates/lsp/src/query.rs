@@ -35,6 +35,20 @@ pub(crate) struct QueryExecution<'a> {
     pub(crate) cancellation: &'a CancellationToken,
 }
 
+pub(crate) struct QueryLocations {
+    pub(crate) destinations: Vec<SourceLocation>,
+    pub(crate) call_sites: Vec<Vec<SourceLocation>>,
+}
+
+impl From<Vec<SourceLocation>> for QueryLocations {
+    fn from(destinations: Vec<SourceLocation>) -> Self {
+        Self {
+            destinations,
+            call_sites: Vec::new(),
+        }
+    }
+}
+
 impl ServerSession {
     /// Выполняет capability-aware запрос и сохраняет query/revision lineage.
     pub async fn query(
@@ -45,14 +59,14 @@ impl ServerSession {
         let prepared = match prepare(&self.inner, &query).await {
             Ok(prepared) => prepared,
             Err(error) => {
-                return QueryOutcome {
-                    context: QueryContext {
+                return outcome(
+                    QueryContext {
                         query_id: query.query_id(),
                         root_revision: query.root_revision(),
                         document_revision: None,
                     },
-                    status: QueryStatus::Failed(error),
-                };
+                    QueryStatus::Failed(error),
+                );
             }
         };
         let context = prepared.context;
@@ -73,19 +87,29 @@ impl ServerSession {
         }
         match execution.execute().await {
             Ok(_) if execution.is_stale().await => outcome(context, QueryStatus::Stale),
-            Ok(locations) => outcome(context, QueryStatus::Success(locations)),
+            Ok(locations) => QueryOutcome {
+                context,
+                status: QueryStatus::Success(locations.destinations),
+                call_sites: locations.call_sites,
+            },
             Err(error) => outcome(context, failure_status(error)),
         }
     }
 }
 
 impl QueryExecution<'_> {
-    async fn execute(&self) -> Result<Vec<SourceLocation>, Failure> {
+    async fn execute(&self) -> Result<QueryLocations, Failure> {
         match self.prepared.kind {
-            QueryKind::Definition => self.goto("textDocument/definition").await,
-            QueryKind::References => self.references().await,
-            QueryKind::Implementation => self.goto("textDocument/implementation").await,
-            QueryKind::TypeDefinition => self.goto("textDocument/typeDefinition").await,
+            QueryKind::Definition => self.goto("textDocument/definition").await.map(Into::into),
+            QueryKind::References => self.references().await.map(Into::into),
+            QueryKind::Implementation => self
+                .goto("textDocument/implementation")
+                .await
+                .map(Into::into),
+            QueryKind::TypeDefinition => self
+                .goto("textDocument/typeDefinition")
+                .await
+                .map(Into::into),
             QueryKind::Callers => {
                 self.hierarchy(HierarchyDirection::Calls(CallDirection::Incoming))
                     .await
@@ -236,6 +260,10 @@ async fn map_locations(
     Ok(mapped)
 }
 
-fn outcome(context: QueryContext, status: QueryStatus) -> QueryOutcome {
-    QueryOutcome { context, status }
+const fn outcome(context: QueryContext, status: QueryStatus) -> QueryOutcome {
+    QueryOutcome {
+        context,
+        status,
+        call_sites: Vec::new(),
+    }
 }

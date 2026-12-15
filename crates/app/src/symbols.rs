@@ -45,6 +45,7 @@ pub(crate) struct StartedQuery {
 struct ActiveSelection {
     class: SymbolClass,
     generation: u64,
+    preparing: bool,
 }
 
 #[derive(Debug, Default)]
@@ -75,6 +76,7 @@ impl SymbolController {
                     ActiveSelection {
                         class,
                         generation: self.generation,
+                        preparing: false,
                     },
                 );
             }
@@ -124,6 +126,30 @@ impl SymbolController {
     pub(crate) fn complete(&mut self, outcome: &QueryOutcome) -> AnswerReceipt {
         self.pending.remove(&outcome.context().query_id());
         self.state.apply(outcome)
+    }
+
+    pub(crate) fn abandon_query(&mut self, id: QueryId) -> bool {
+        if self.pending.remove(&id).is_none() {
+            return false;
+        }
+        self.state.abandon_query(id);
+        true
+    }
+
+    pub(crate) fn set_preparing(&mut self, generation: u64, preparing: bool) -> bool {
+        let Some(selection) = self
+            .active
+            .values_mut()
+            .find(|s| s.generation == generation)
+        else {
+            return false;
+        };
+        selection.preparing = preparing;
+        true
+    }
+
+    pub(crate) fn is_loading(&self) -> bool {
+        !self.pending.is_empty() || self.active.values().any(|s| s.preparing)
     }
 
     pub(crate) fn remove(&mut self, id: &SymbolId) -> bool {

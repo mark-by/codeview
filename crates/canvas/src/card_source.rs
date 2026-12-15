@@ -29,9 +29,17 @@ pub struct CodeRow<'a> {
     source: &'a SourceLine,
     line_offset: Option<usize>,
     fragment_offset: usize,
+    shaped: &'a LineLayout,
+    code: Bounds<Pixels>,
+    tabs: &'a [(usize, usize)],
 }
 
 impl<'a> CodeRow<'a> {
+    /// Границы глифов в окне. Диапазон задан в байтах видимого фрагмента до расширения табуляции.
+    pub fn glyph_bounds(&self, bytes: Range<usize>) -> Option<Bounds<Pixels>> {
+        target_bounds(self.shaped, self.code, self.code, self.tabs, bytes)
+    }
+
     /// Исходник с диапазонами объявлений той же ревизии.
     pub const fn excerpt(&self) -> &'a SourceExcerpt {
         self.excerpt
@@ -292,6 +300,9 @@ impl CardSource {
                             source: line,
                             line_offset: self.source.line_offset(index),
                             fragment_offset: offset,
+                            shaped: &shaped,
+                            code,
+                            tabs: &tabs,
                         },
                         cx,
                     ) {

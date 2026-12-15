@@ -1,16 +1,19 @@
-use std::collections::HashSet;
-
 use codeview_canvas::{CanvasMode, CanvasPoint, CanvasRect, CanvasTool, CanvasView, CodeBlock};
 use codeview_lsp::QueryKind;
-use codeview_model::{FileId, Location, SourceLocation};
+use codeview_model::{FileId, SourceLocation};
 use codeview_symbols::SelectedSymbol;
 use gpui_kit::{component::ActiveTheme, *};
 
 use super::{shell::CodeView, symbol_overlay::answer_color};
 
+mod anchors;
+pub(super) use anchors::Anchors;
+use anchors::{Endpoint, Routes};
+
 impl CodeView {
     pub(super) fn render_symbol_layer(&self, window: &Window, cx: &App) -> Vec<AnyElement> {
         let view = self.canvas.read(cx);
+        self.symbol_anchors.reset();
         if view.mode() == CanvasMode::TreeMap {
             return self.render_map_answers(cx);
         }
@@ -67,8 +70,6 @@ impl SymbolLayer<'_> {
         };
         if let Some(block) = card.source().declaration(symbol.offset()) {
             self.block((file, block), true);
-        } else if let Some(row) = card.at(symbol.offset()) {
-            self.mark(row, self.cx.theme().foreground);
         }
     }
 
@@ -152,86 +153,57 @@ impl SymbolLayer<'_> {
     }
 
     fn connections(&mut self) {
-        let mut links = Vec::new();
-        let mut seen = HashSet::new();
+        let mut routes = Routes::new(self.view, self.metrics);
         let overlay = self.owner.symbols.state().overlay();
-        // References может включать само определение. Его цвет не должен зависеть от порядка ответов.
-        let definitions = overlay
-            .visible_answers()
-            .filter(|a| a.kind() == QueryKind::Definition);
-        let others = overlay
-            .visible_answers()
-            .filter(|a| a.kind() != QueryKind::Definition);
-        for answer in definitions.chain(others) {
-            let symbol = answer.symbol();
-            let file = symbol.id().file();
-            let Some(origin) = self
-                .view
-                .code_card(file)
-                .and_then(|c| c.at(symbol.offset()))
-            else {
+        // Определение и точные вызовы имеют приоритет над повторными References.
+        let mut answers: Vec<_> = overlay.visible_answers().collect();
+        answers.sort_by_key(|answer| match answer.kind() {
+            QueryKind::Definition => 0,
+            QueryKind::References => 2,
+            _ => 1,
+        });
+        for answer in answers {
+            let Some(selected) = Endpoint::selected(answer.symbol()) else {
                 continue;
             };
-            let color = answer_color(answer.kind(), self.cx);
+            let kind = answer.kind();
+            let color = answer_color(kind, self.cx);
             for entry in answer.locations() {
-                let SourceLocation::Workspace(location) = entry.location() else {
-                    continue;
-                };
-                let offset = location.range().start();
-                if !seen.insert((symbol.id(), location.file(), offset)) {
-                    continue;
+                if kind == QueryKind::Definition {
+                    self.definition((selected, entry.location()), color);
                 }
-                if let Some(link) = self.connection((origin, location), (answer.kind(), color)) {
-                    links.push(link);
-                }
+                routes.add((selected, entry), (kind, color));
             }
         }
-        if !links.is_empty() {
-            let paths = canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| {
-                    for link in links {
-                        link.paint(bounds.origin, window);
-                    }
-                },
-            )
-            .absolute()
-            .size_full();
-            self.elements.push(paths.into_any_element());
+        if let Some(paths) = routes.layer(&self.owner.symbol_anchors) {
+            self.elements.push(paths);
         }
     }
 
-    fn connection(
-        &mut self,
-        (origin, location): (CanvasRect, &Location),
-        (kind, color): (QueryKind, Hsla),
-    ) -> Option<Link> {
+    fn definition(&mut self, (selected, target): (Endpoint<'_>, &SourceLocation), color: Hsla) {
+        let SourceLocation::Workspace(location) = target else {
+            return;
+        };
         let offset = location.range().start();
-        let card = self.view.code_card(location.file())?;
-        let target = card.at(offset)?;
-        if origin == target || !origin.union(target).intersects(self.view.visible_bounds()) {
-            return None;
+        if (location.file(), offset) == (selected.file, selected.range.start()) {
+            return;
         }
-        self.mark(target, color);
-        if kind == QueryKind::Definition
-            && let Some(block) = card.source().declaration(offset)
-        {
-            let bounds = card.outline(block, self.metrics);
-            if bounds.intersects(self.view.visible_bounds()) {
-                self.elements.push(
-                    rect(bounds)
-                        .border_1()
-                        .border_color(color.opacity(0.7))
-                        .bg(color.opacity(0.06))
-                        .into_any_element(),
-                );
-            }
+        let Some(card) = self.view.code_card(location.file()) else {
+            return;
+        };
+        let Some(block) = card.source().declaration(offset) else {
+            return;
+        };
+        let bounds = card.outline(block, self.metrics);
+        if bounds.intersects(self.view.visible_bounds()) {
+            self.elements.push(
+                rect(bounds)
+                    .border_1()
+                    .border_color(color.opacity(0.7))
+                    .bg(color.opacity(0.06))
+                    .into_any_element(),
+            );
         }
-        Some(Link {
-            origin,
-            target,
-            color,
-        })
     }
 }
 
@@ -242,39 +214,4 @@ fn rect(bounds: CanvasRect) -> Div {
         .top(px(bounds.origin().y()))
         .w(px(bounds.width()))
         .h(px(bounds.height().max(1.0)))
-}
-
-struct Link {
-    origin: CanvasRect,
-    target: CanvasRect,
-    color: Hsla,
-}
-
-impl Link {
-    fn paint(&self, offset: Point<Pixels>, window: &mut Window) {
-        let (start, end, bend) = if self.origin.right() <= self.target.origin().x() {
-            (self.origin.right(), self.target.origin().x(), 1.)
-        } else if self.target.right() <= self.origin.origin().x() {
-            (self.origin.origin().x(), self.target.right(), -1.)
-        } else {
-            (self.origin.origin().x(), self.target.origin().x(), -1.)
-        };
-        let distance = (end - start).abs();
-        let dx = px(bend * (distance * 0.5).max(28.));
-        let from = offset + point(px(start), px(self.origin.center().y()));
-        let to = offset + point(px(end), px(self.target.center().y()));
-        let first = from + point(dx, px(0.));
-        let last = to + point(if distance < 1. { dx } else { -dx }, px(0.));
-        let mut path = PathBuilder::stroke(px(1.75));
-        path.move_to(from);
-        path.cubic_bezier_to(to, first, last);
-        match path.build() {
-            Ok(path) => window.paint_path(path, self.color.opacity(0.9)),
-            Err(error) => tracing::warn!(%error, "не удалось нарисовать связь LSP"),
-        }
-        for center in [from, to] {
-            let dot = Bounds::new(center - point(px(3.), px(3.)), size(px(6.), px(6.)));
-            window.paint_quad(fill(dot, self.color).corner_radii(px(3.)));
-        }
-    }
 }

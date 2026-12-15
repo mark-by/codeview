@@ -1,4 +1,4 @@
-use gpui_kit::component::{ActiveTheme, StyledExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme, Sizable as _, StyledExt as _, h_flex, spinner::Spinner};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
 use super::{
@@ -63,7 +63,10 @@ impl Render for CodeView {
                             .overflow_hidden()
                             .child(self.canvas.clone())
                             .children(self.render_map_symbol_targets(cx))
-                            .children(self.render_symbol_layer(window, cx)),
+                            .children(self.render_symbol_layer(window, cx))
+                            .when(self.symbols.is_loading(), |canvas| {
+                                canvas.child(symbol_progress(cx))
+                            }),
                     )
                     .when(self.right_visible, |element| {
                         element.child(self.render_inspector(cx))
@@ -71,4 +74,27 @@ impl Render for CodeView {
             )
             .child(self.render_status(cx))
     }
+}
+
+fn symbol_progress(cx: &App) -> impl IntoElement {
+    let label = "Finding symbol connections…";
+    h_flex()
+        .id("symbol-search-progress")
+        .role(Role::Status)
+        .aria_label(label)
+        .test_support()
+        .absolute()
+        .left_4()
+        .bottom_16()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().popover)
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_sm()
+        .child(Spinner::new().small().color(cx.theme().primary))
+        .child(label)
 }

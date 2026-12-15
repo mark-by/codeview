@@ -67,11 +67,15 @@ pub enum LocationCategory {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnswerLocation {
     location: SourceLocation,
+    call_sites: Vec<SourceLocation>,
 }
 
 impl AnswerLocation {
-    pub(crate) const fn new(location: SourceLocation) -> Self {
-        Self { location }
+    pub(crate) const fn new(location: SourceLocation, call_sites: Vec<SourceLocation>) -> Self {
+        Self {
+            location,
+            call_sites,
+        }
     }
 
     /// Различает workspace и external locations без разбора URI представлением.
@@ -85,6 +89,12 @@ impl AnswerLocation {
     /// Возвращает исходную типизированную location для навигации.
     pub const fn location(&self) -> &SourceLocation {
         &self.location
+    }
+
+    /// Возвращает места вызова в документе вызывающей функции в порядке ответа сервера.
+    /// Если сервер не указал места вызова, срез пуст.
+    pub fn call_sites(&self) -> &[SourceLocation] {
+        &self.call_sites
     }
 }
 

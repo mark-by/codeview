@@ -10,6 +10,28 @@ fn range(text: &str, part: &str) -> TextRange {
 }
 
 #[test]
+fn calls_on_one_line_have_distinct_anchors_after_a_tab_and_utf8() {
+    let text = "// код\r\n\t猫.first(); second();";
+    let source = SourceExcerpt::new(text);
+    for zoom in [0.25, 1.5] {
+        let bounds = CanvasRect::new(CanvasPoint::new(-83., 20.), 999. * zoom, 150. * zoom);
+        let card = CodeCard::new(&source, bounds, zoom);
+        let column = 8. * zoom;
+        let first = card
+            .token(range(text, "first"), column)
+            .expect("первый вызов");
+        let second = card
+            .token(range(text, "second"), column)
+            .expect("второй вызов");
+        assert_eq!(first.origin().y(), second.origin().y());
+        assert_eq!(first.width(), 5. * column);
+        assert_eq!(second.width(), 6. * column);
+        assert_eq!(second.origin().x() - first.origin().x(), 9. * column);
+        assert_eq!(first.origin().x(), -83. + 28. * zoom + 7. * column);
+    }
+}
+
+#[test]
 fn nested_hit_returns_to_parent_after_method_at_both_scales() {
     // В префиксе есть многобайтный текст, а перед методом — табуляция.
     let method = "fn edit() {\r\n\t\tcall();\r\n\t}";
