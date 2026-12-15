@@ -23,19 +23,25 @@ impl CodeView {
             .p_3()
             .border_r_1()
             .border_color(cx.theme().border)
-            .bg(cx.theme().sidebar)
-            .child(
-                Tabs::new("navigation-tabs")
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .h_8()
-                    .px_1()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().tab_bar_segmented)
-                    .children(self.navigation_tabs(cx)),
-            );
+            .bg(cx.theme().sidebar);
+        let sidebar = sidebar.when(
+            self.navigation != NavigationSection::SavedViews,
+            |sidebar| {
+                sidebar.child(
+                    Tabs::new("navigation-tabs")
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .h_8()
+                        .px_1()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().tab_bar_segmented)
+                        .children(self.navigation_tabs(cx)),
+                )
+            },
+        );
         let sidebar = match self.navigation {
+            NavigationSection::SavedViews => sidebar.child(self.saved_views_panel(cx)),
             NavigationSection::Workspace => sidebar.child(self.workspace_panel(cx)),
             NavigationSection::LocalFiles if self.outline.is_some() => {
                 sidebar.children(self.outline.clone())

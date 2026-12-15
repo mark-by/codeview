@@ -14,6 +14,7 @@ mod palette;
 mod render;
 mod roots;
 mod runtime;
+mod saved_views;
 mod searching;
 mod settings;
 mod shell;

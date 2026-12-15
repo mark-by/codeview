@@ -27,6 +27,7 @@ actions!(
         TogglePanels,
         ShowLocalFiles,
         ShowWorkspace,
+        ShowSavedViews,
         ShowSymbols,
         ShowFindInCode,
         ShowFindInFile
@@ -38,6 +39,7 @@ pub(super) enum NavigationSection {
     #[default]
     LocalFiles,
     Workspace,
+    SavedViews,
     FindInCode,
     Symbols,
 }
@@ -61,6 +63,7 @@ pub struct CodeView {
     pub(crate) roots: crate::roots::RootSessions,
     pub(crate) recent_projects: Vec<crate::welcome::RecentProject>,
     pub(crate) server_selection: Option<codeview_model::RootId>,
+    pub(crate) active_view: Option<codeview_persistence::SavedViewId>,
     pub(super) snapshot: Option<Arc<RevisionSnapshot>>,
     pub(super) search_index: Option<Arc<SearchIndex>>,
     pub(super) prepared_revision:
@@ -199,6 +202,7 @@ impl CodeView {
             roots: Default::default(),
             recent_projects: Vec::new(),
             server_selection: None,
+            active_view: None,
             snapshot: None,
             search_index: None,
             prepared_revision: None,

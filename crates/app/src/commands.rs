@@ -24,6 +24,7 @@ pub(crate) enum AppCommand {
     OpenWorkspace,
     SaveWorkspace,
     ShowWorkspace,
+    ShowSavedViews,
     Rescan,
     Cancel,
     FocusSearch,
@@ -49,6 +50,7 @@ impl AppCommand {
             Self::OpenWorkspace => "workspace.open",
             Self::SaveWorkspace => "workspace.save",
             Self::ShowWorkspace => "panel.workspace",
+            Self::ShowSavedViews => "panel.saved_views",
             Self::Rescan => "workspace.rescan",
             Self::Cancel => "workspace.cancel",
             Self::FocusSearch => "search.paths",
@@ -83,6 +85,7 @@ impl AppCommand {
             Self::SaveWorkspace => ("Save workspace…", Capability::MutateWorkspace),
             Self::AddFolder => ("Add folder…", Capability::MutateWorkspace),
             Self::ShowWorkspace => ("Workspace", Capability::MutateView),
+            Self::ShowSavedViews => ("Saved views", Capability::MutateView),
             Self::Rescan => ("Rescan", Capability::MutateWorkspace),
             Self::Cancel => ("Cancel scan", Capability::MutateWorkspace),
             Self::FocusSearch => ("Go to file…", Capability::ReadWorkspace),
@@ -154,6 +157,7 @@ pub(super) fn app_commands() -> impl Iterator<Item = AppCommand> {
         AppCommand::OpenWorkspace,
         AppCommand::SaveWorkspace,
         AppCommand::ShowWorkspace,
+        AppCommand::ShowSavedViews,
         AppCommand::Rescan,
         AppCommand::Cancel,
         AppCommand::FocusSearch,
@@ -346,6 +350,7 @@ impl CodeView {
             AppCommand::OpenWorkspace => self.choose_workspace_path(false, cx),
             AppCommand::SaveWorkspace => self.choose_save_path(cx),
             AppCommand::ShowWorkspace => self.set_navigation(NavigationSection::Workspace, cx),
+            AppCommand::ShowSavedViews => self.set_navigation(NavigationSection::SavedViews, cx),
             AppCommand::Rescan => {
                 self.error = None;
                 self.rescan(cx);
@@ -411,6 +416,22 @@ impl CodeView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_lists_saved_views() {
+        let (registry, receiver) = registry().unwrap();
+        let origin = CommandOrigin::Human(HumanOrigin::Palette);
+        let saved_views = registry
+            .descriptors_for(origin)
+            .find(|command| command.title() == "Saved views")
+            .expect("В палитре есть Saved Views");
+
+        registry
+            .dispatch(saved_views.id(), &DispatchContext::new(origin))
+            .unwrap();
+
+        assert_eq!(receiver.try_recv().unwrap().id(), "panel.saved_views");
+    }
 
     #[test]
     fn palette_opens_via_the_shortcut_registry_without_a_workspace() {

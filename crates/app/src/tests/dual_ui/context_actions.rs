@@ -229,6 +229,39 @@ fn command_from_previous_root_cannot_hide_the_same_relative_path() -> anyhow::Re
 }
 
 #[test]
+fn save_view_is_available_on_the_canvas_and_in_the_palette() -> anyhow::Result<()> {
+    let mut project = Project::open()?;
+    let action = project.action(ContextTarget::Background, "Save view…");
+    let id = CommandId::new("canvas.save_view")?;
+
+    assert_eq!(action.disabled_reason(), None);
+    project.ui.frame(|view, _, cx| {
+        let human = view.command_context(HumanOrigin::Palette);
+        assert!(view.command_enabled(&id, &human, cx));
+    });
+    Ok(())
+}
+
+#[test]
+fn mcp_cannot_save_a_view_with_a_workspace() -> anyhow::Result<()> {
+    let mut project = Project::open()?;
+    let id = CommandId::new("canvas.save_view")?;
+
+    project.ui.frame(|view, _, _| {
+        let human = view.command_context(HumanOrigin::Palette);
+        let mcp = DispatchContext::new(CommandOrigin::Mcp)
+            .with_workspace(*human.workspace().unwrap())
+            .with_scope(CommandScope::Background);
+        let registry = view.commands.as_ref().unwrap();
+        assert!(matches!(
+            registry.dispatch(&id, &mcp),
+            Err(codeview_commands::DispatchError::OriginDenied { .. })
+        ));
+    });
+    Ok(())
+}
+
+#[test]
 fn command_hide_is_human_only_even_with_a_valid_file() -> anyhow::Result<()> {
     // Arrange: файл выделен, область и ревизия соответствуют вызову человека.
     let mut project = Project::open()?;

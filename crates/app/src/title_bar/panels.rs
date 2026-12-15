@@ -5,7 +5,8 @@ use gpui_kit::component::{Selectable as _, Sizable as _};
 use gpui_kit::{Context, IntoElement};
 
 use crate::shell::{
-    CodeView, NavigationSection, ShowFindInCode, ShowLocalFiles, ShowSymbols, ShowWorkspace,
+    CodeView, NavigationSection, ShowFindInCode, ShowLocalFiles, ShowSavedViews, ShowSymbols,
+    ShowWorkspace,
 };
 
 pub(super) fn panels_menu(view: &CodeView, cx: &mut Context<'_, CodeView>) -> impl IntoElement {
@@ -49,6 +50,11 @@ pub(super) fn panels_menu(view: &CodeView, cx: &mut Context<'_, CodeView>) -> im
                     "Symbols",
                     navigation == NavigationSection::Symbols,
                     Box::new(ShowSymbols),
+                )
+                .menu_with_check(
+                    "Saved views",
+                    navigation == NavigationSection::SavedViews,
+                    Box::new(ShowSavedViews),
                 )
                 .separator()
                 .item(

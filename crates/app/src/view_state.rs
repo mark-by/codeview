@@ -93,32 +93,16 @@ impl CodeView {
 
     pub(super) fn view_state_changed(&mut self, cx: &mut Context<'_, Self>) {
         let canvas = self.canvas.read(cx);
-        if self.restore_view || canvas.status() != CanvasStatus::Ready {
+        if self.restore_view || self.settings.is_none() || canvas.status() != CanvasStatus::Ready {
             return;
         }
-        let Some(mut settings) = self.settings.clone() else {
-            return;
-        };
-        settings.set_mode(match canvas.mode() {
-            CanvasMode::Graph => WorkspaceMode::CodeGraph,
-            CanvasMode::TreeMap => WorkspaceMode::TreeMap,
-        });
-        let camera = canvas.state().camera();
-        let camera = match codeview_persistence::Camera::new(
-            f64::from(camera.offset().x()),
-            f64::from(camera.offset().y()),
-            f64::from(camera.zoom()),
-        ) {
-            Ok(camera) => camera,
+        let settings = match self.current_view_settings(canvas) {
+            Ok(settings) => settings,
             Err(error) => {
-                self.error = Some(error.to_string().into());
+                self.error = Some(error.into());
                 return;
             }
         };
-        settings.set_camera(camera);
-        save_expansion(&mut settings, canvas.state().expansion());
-        save_filters(settings.filters_mut(), canvas);
-        save_panels(settings.panels_mut(), self.left_visible);
         if self.last_persisted.as_ref() == Some(&settings) {
             return;
         }
@@ -129,6 +113,29 @@ impl CodeView {
         }
         self.settings = Some(settings);
         cx.notify();
+    }
+
+    pub(crate) fn current_view_settings(
+        &self,
+        canvas: &CanvasView,
+    ) -> Result<WorkspaceSettings, String> {
+        let mut settings = self.settings.clone().ok_or("Open a folder first")?;
+        settings.set_mode(match canvas.mode() {
+            CanvasMode::Graph => WorkspaceMode::CodeGraph,
+            CanvasMode::TreeMap => WorkspaceMode::TreeMap,
+        });
+        let camera = canvas.state().camera();
+        let camera = codeview_persistence::Camera::new(
+            f64::from(camera.offset().x()),
+            f64::from(camera.offset().y()),
+            f64::from(camera.zoom()),
+        )
+        .map_err(|error| error.to_string())?;
+        settings.set_camera(camera);
+        save_expansion(&mut settings, canvas.state().expansion());
+        save_filters(settings.filters_mut(), canvas);
+        save_panels(settings.panels_mut(), self.left_visible);
+        Ok(settings)
     }
 }
 

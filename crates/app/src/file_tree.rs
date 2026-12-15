@@ -112,7 +112,13 @@ impl FileTree {
         }
     }
 
-    fn install_root_visibility(&mut self, id: RootId, state: FileTreeState) {
+    pub(crate) fn contains_folder(&self, id: RootId, path: &RelativePath) -> bool {
+        self.roots
+            .iter()
+            .any(|root| root.id == id && root.tree.folders.contains(path))
+    }
+
+    pub(crate) fn install_root_visibility(&mut self, id: RootId, state: FileTreeState) {
         if let Some(root) = self.roots.iter_mut().find(|root| root.id == id) {
             root.install_visibility(state);
         }

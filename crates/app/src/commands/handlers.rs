@@ -127,6 +127,7 @@ impl CodeView {
         match operation {
             Operation::Fit => self.canvas.update(cx, |canvas, cx| canvas.fit_all(cx)),
             Operation::ShowAll => self.show_all_tree_paths(cx),
+            Operation::SaveView => self.prompt_save_view(window, cx),
             Operation::GraphSettings => self.open_settings(window, cx),
             _ => self.error = Some("Expected a canvas command".into()),
         }

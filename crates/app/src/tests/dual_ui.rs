@@ -30,6 +30,7 @@ mod preferences;
 #[path = "../searching/quick_ui.rs"]
 mod quick_ui;
 mod roots;
+mod saved_views;
 mod shortcut_confirmation;
 mod symbol_click;
 mod title_bar;

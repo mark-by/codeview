@@ -20,6 +20,7 @@ pub(super) enum Operation {
     ExcludeFolder,
     Fit,
     ShowAll,
+    SaveView,
     GraphSettings,
     Symbol(QueryKind),
     ClearSymbols,
@@ -36,7 +37,9 @@ impl Operation {
             Self::FocusFolder | Self::ToggleFolder | Self::HideFolder | Self::ExcludeFolder => {
                 CommandScope::Folder
             }
-            Self::Fit | Self::ShowAll | Self::GraphSettings => CommandScope::Background,
+            Self::Fit | Self::ShowAll | Self::SaveView | Self::GraphSettings => {
+                CommandScope::Background
+            }
             Self::Symbol(_) | Self::ClearSymbols => CommandScope::Symbol,
         }
     }
@@ -71,6 +74,7 @@ pub(super) const CONTEXT_COMMANDS: &[ContextCommand] = {
         command("folder.exclude", "Exclude from index…", ExcludeFolder),
         command("canvas.fit", "Fit project", Fit),
         command("canvas.show_all", "Show all files", ShowAll),
+        command("canvas.save_view", "Save view…", SaveView),
         command("canvas.settings", "Graph settings…", GraphSettings),
         command(
             "symbol.definition",
@@ -124,7 +128,7 @@ impl ContextCommand {
         });
         let capability = match self.operation {
             Operation::OpenEditor | Operation::CopyPath => Capability::ReadWorkspace,
-            Operation::ExcludeFolder => Capability::MutateWorkspace,
+            Operation::ExcludeFolder | Operation::SaveView => Capability::MutateWorkspace,
             _ => Capability::MutateView,
         };
         Ok(

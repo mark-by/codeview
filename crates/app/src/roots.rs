@@ -281,6 +281,7 @@ impl CodeView {
         self.roots.revision = None;
         self.roots.expand_new.clear();
         self.server_selection = None;
+        self.active_view = None;
         for (_, session) in std::mem::take(&mut self.roots.additional) {
             self.stop_root(session.coordinator);
         }

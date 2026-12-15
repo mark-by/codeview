@@ -20,6 +20,11 @@ impl Render for CodeView {
                     view.action(AppCommand::ShowWorkspace, window, cx);
                 }),
             )
+            .on_action(
+                cx.listener(|view, _: &super::shell::ShowSavedViews, window, cx| {
+                    view.action(AppCommand::ShowSavedViews, window, cx);
+                }),
+            )
             .on_key_down(cx.listener(|view, event, window, cx| {
                 view.handle_shortcut(event, (window, cx));
             }))
