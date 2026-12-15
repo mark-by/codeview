@@ -13,6 +13,7 @@ use super::{
 };
 
 struct SelectionPreparation {
+    server_generation: u64,
     generation: u64,
     target: SymbolTarget,
     language: Language,
@@ -67,6 +68,13 @@ impl CodeView {
             return;
         };
         let root = target.id().file().root();
+        let key = (root, language);
+        if let Some(reason) = self.selection_server_error(key) {
+            self.symbols.set_preparing(generation, false);
+            self.fail_symbol(reason.into(), cx);
+            return;
+        }
+        let server_generation = self.roots.controls.generation(key);
         let (Some(lsp), Some(snapshot), Some(text)) = (
             self.lsp_for(root),
             self.snapshot.clone(),
@@ -88,6 +96,7 @@ impl CodeView {
                 .await;
             let server = lsp.state(language).await;
             SelectionPreparation {
+                server_generation,
                 generation,
                 target,
                 language,
@@ -139,6 +148,12 @@ impl CodeView {
     ) {
         let root = preparation.target.id().file().root();
         self.symbols.set_preparing(preparation.generation, false);
+        if self.roots.controls.generation((root, preparation.language))
+            != preparation.server_generation
+        {
+            cx.notify();
+            return;
+        }
         if !self
             .lsp_for(root)
             .is_some_and(|lsp| Arc::ptr_eq(&lsp, &preparation.lsp))

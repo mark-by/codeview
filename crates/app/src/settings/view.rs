@@ -10,6 +10,7 @@ use gpui_kit::{assets::IconName as AssetIconName, prelude::FluentBuilder as _, *
 
 use super::super::shell::CodeView;
 use super::indexing::IndexingEditor;
+use super::language_servers::ServerEditor;
 use super::shortcuts::ShortcutEditor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,6 +59,7 @@ pub(super) struct SettingsView {
     section: Section,
     shortcuts: Option<Entity<ShortcutEditor>>,
     indexing: Option<Entity<IndexingEditor>>,
+    servers: Option<Entity<ServerEditor>>,
     exclusion: Option<(codeview_model::RootId, String)>,
     _owner_subscription: Subscription,
     _canvas_subscription: Subscription,
@@ -98,6 +100,7 @@ impl SettingsView {
             section: Section::Graph,
             shortcuts: None,
             indexing: None,
+            servers: None,
             exclusion: None,
             _owner_subscription: owner_subscription,
             _canvas_subscription: canvas_subscription,
@@ -181,7 +184,9 @@ impl SettingsView {
             let view = owner.read(cx);
             match self.section {
                 Section::Graph => view.graph_controls(&owner, cx),
-                Section::LanguageServers => view.language_servers_controls(cx),
+                Section::LanguageServers => {
+                    v_flex().flex_1().min_h_0().children(self.servers.clone())
+                }
                 Section::Indexing => v_flex().flex_1().min_h_0().children(self.indexing.clone()),
                 Section::Appearance => view.appearance_controls(&owner, cx),
                 Section::Shortcuts => v_flex()
@@ -230,6 +235,10 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         if self.section == Section::Indexing && self.indexing.is_none() {
             self.create_indexing(window, cx);
+        }
+        if self.section == Section::LanguageServers && self.servers.is_none() {
+            let owner = self.owner.clone();
+            self.servers = Some(cx.new(|cx| ServerEditor::new(owner, window, cx)));
         }
         let narrow = window.viewport_size().width < rems(36.).to_pixels(window.rem_size());
         let navigation = self.navigation(narrow, cx);

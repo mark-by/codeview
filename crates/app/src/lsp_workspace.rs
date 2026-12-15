@@ -1,14 +1,14 @@
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use codeview_graph::StaticGraph;
-use codeview_lsp::{ChangeDocument, Language, LspClient, OpenDocument, ServerSession, ServerState};
+use codeview_lsp::{ChangeDocument, Language, LspClient, OpenDocument, ServerSession};
 use codeview_model::{DocumentRevision, FileId, RootId, RootRevision};
 use codeview_workspace::RevisionSnapshot;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
+
+mod lifecycle;
+#[cfg(all(test, unix))]
+mod tests;
 
 struct DocumentInput<'a> {
     file: &'a FileId,
@@ -33,46 +33,27 @@ impl PreparedDocument {
     }
 }
 
+type Documents = BTreeMap<FileId, PreparedDocument>;
+
 /// Связывает live workspace revisions с ленивыми per-root LSP-сессиями.
 #[derive(Debug)]
 pub(crate) struct LspWorkspace {
     root: RootId,
-    client: Arc<LspClient>,
-    documents: Mutex<BTreeMap<(Language, FileId), PreparedDocument>>,
+    client: LspClient,
+    // Одна блокировка на язык охватывает запуск, привязку файла и его импортёров.
+    documents: BTreeMap<Language, Mutex<Documents>>,
 }
 
 impl LspWorkspace {
-    pub(crate) async fn open(
-        root: RootId,
-        path: PathBuf,
-        cache_dir: &Path,
-    ) -> anyhow::Result<Self> {
-        Self::with_client(
-            root,
-            path,
-            LspClient::new().with_cache_dir(cache_dir.to_owned()),
-        )
-        .await
-    }
-
-    pub(crate) async fn with_client(
-        root: RootId,
-        path: PathBuf,
-        client: LspClient,
-    ) -> anyhow::Result<Self> {
-        client.register_root(root, path).await?;
-        Ok(Self {
-            root,
-            client: Arc::new(client),
-            documents: Mutex::new(BTreeMap::new()),
-        })
-    }
-
-    pub(crate) async fn state(
+    async fn bindings(
         &self,
         language: Language,
-    ) -> Result<ServerState, codeview_lsp::LspError> {
-        self.client.state(self.root, language).await
+    ) -> Result<MutexGuard<'_, Documents>, codeview_lsp::LspError> {
+        let documents = self
+            .documents
+            .get(&language)
+            .ok_or(codeview_lsp::LspError::NotInstalled(language))?;
+        Ok(documents.lock().await)
     }
 
     pub(crate) fn update_revision(&self, revision: RootRevision) -> anyhow::Result<()> {
@@ -92,13 +73,17 @@ impl LspWorkspace {
         (snapshot, graph): (&RevisionSnapshot, &StaticGraph),
     ) -> anyhow::Result<(PreparedDocument, RootRevision)> {
         let revision = self.revision_for(snapshot)?;
-        let prepared = self.prepare_document(file.clone(), text, revision).await?;
+        let (prepared, mut documents) = self.prepare((file, &text), revision).await?;
         if matches!(
             prepared.session.language(),
             Language::Python | Language::JavaScript | Language::TypeScript
         ) {
-            self.open_importers((&prepared.session, file), (snapshot, graph, revision))
-                .await?;
+            Self::open_importers(
+                &mut documents,
+                (&prepared.session, file),
+                (snapshot, graph, revision),
+            )
+            .await?;
         }
         Ok((prepared, revision))
     }
@@ -106,7 +91,7 @@ impl LspWorkspace {
     // До первого запроса сервер должен видеть файлы, которые импортируют модуль.
     // Места вызовов определяет только LSP.
     async fn open_importers(
-        &self,
+        documents: &mut Documents,
         (session, file): (&ServerSession, &FileId),
         (snapshot, graph, revision): (&RevisionSnapshot, &StaticGraph, RootRevision),
     ) -> anyhow::Result<()> {
@@ -116,7 +101,7 @@ impl LspWorkspace {
                 Language::Python => language_for(caller) == Some(Language::Python),
                 _ => Language::ecma(caller.path().as_str()).is_some(),
             };
-            if caller.root() != self.root || !compatible {
+            if caller.root() != session.root_id() || !compatible {
                 continue;
             }
             let Some(source) = snapshot.source().get_file(caller) else {
@@ -128,43 +113,55 @@ impl LspWorkspace {
                 revision: source.revision(),
                 root: revision,
             };
-            self.bind(session, input).await?;
+            Self::bind(documents, session, input).await?;
         }
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) async fn prepare_document(
         &self,
         file: FileId,
         text: Arc<str>,
         root_revision: RootRevision,
     ) -> anyhow::Result<PreparedDocument> {
+        Ok(self.prepare((&file, &text), root_revision).await?.0)
+    }
+
+    async fn prepare(
+        &self,
+        (file, text): (&FileId, &str),
+        root_revision: RootRevision,
+    ) -> anyhow::Result<(PreparedDocument, MutexGuard<'_, Documents>)> {
         anyhow::ensure!(file.root() == self.root, "Файл принадлежит другому корню");
-        let language = language_for(&file)
+        let language = language_for(file)
             .ok_or_else(|| anyhow::anyhow!("No language server for {}", file.path().as_str()))?;
+        let mut documents = self.bindings(language).await?;
         self.update_revision(root_revision)?;
         let session = self.client.connect(self.root, language).await?;
         let revision = DocumentRevision::from_content(text.as_bytes());
         let input = DocumentInput {
-            file: &file,
+            file,
             bytes: text.as_bytes(),
             revision,
             root: root_revision,
         };
-        self.bind(&session, input).await?;
-        Ok(PreparedDocument { session, revision })
+        Self::bind(&mut documents, &session, input).await?;
+        Ok((PreparedDocument { session, revision }, documents))
     }
 
-    async fn bind(&self, session: &ServerSession, input: DocumentInput<'_>) -> anyhow::Result<()> {
+    async fn bind(
+        documents: &mut Documents,
+        session: &ServerSession,
+        input: DocumentInput<'_>,
+    ) -> anyhow::Result<()> {
         let DocumentInput {
             file,
             bytes,
             revision,
             root,
         } = input;
-        let mut documents = self.documents.lock().await;
-        let key = (session.language(), file.clone());
-        let current = documents.get(&key);
+        let current = documents.get(file);
         if current.is_some_and(|binding| binding.revision == revision) {
             return Ok(());
         }
@@ -180,7 +177,7 @@ impl LspWorkspace {
         };
         debug_assert_eq!(confirmed.revision(), revision);
         documents.insert(
-            key,
+            file.clone(),
             PreparedDocument {
                 session: session.clone(),
                 revision,
@@ -192,16 +189,26 @@ impl LspWorkspace {
     pub(crate) async fn synchronize(&self, snapshot: &RevisionSnapshot) -> anyhow::Result<()> {
         let revision = self.revision_for(snapshot)?;
         self.update_revision(revision)?;
-        let mut documents = self.documents.lock().await;
+        for bindings in self.documents.values() {
+            let mut documents = bindings.lock().await;
+            Self::sync_documents(&mut documents, snapshot, revision).await?;
+        }
+        Ok(())
+    }
+
+    async fn sync_documents(
+        documents: &mut Documents,
+        snapshot: &RevisionSnapshot,
+        revision: RootRevision,
+    ) -> anyhow::Result<()> {
         let open_files: Vec<_> = documents.keys().cloned().collect();
-        for key in open_files {
-            let file = &key.1;
-            let Some(binding) = documents.get_mut(&key) else {
+        for file in &open_files {
+            let Some(binding) = documents.get_mut(file) else {
                 continue;
             };
             let Some(source) = snapshot.source().get_file(file) else {
                 binding.session.close(file).await?;
-                documents.remove(&key);
+                documents.remove(file);
                 continue;
             };
             if source.revision() == binding.revision {
@@ -217,9 +224,6 @@ impl LspWorkspace {
             binding.revision = confirmed.revision();
         }
         Ok(())
-    }
-    pub(crate) async fn shutdown(&self, language: Language) -> Result<(), codeview_lsp::LspError> {
-        self.client.shutdown(self.root, language).await
     }
 }
 

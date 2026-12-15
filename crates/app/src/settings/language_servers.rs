@@ -1,113 +1,266 @@
+use std::path::PathBuf;
+
 use codeview_lsp::{Language, ServerState};
-use gpui_kit::component::{ActiveTheme, StyledExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use codeview_model::RootId;
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, IntoElement, PathPromptOptions, Render, Subscription,
+    WeakEntity, Window,
+    component::input::{InputEvent, InputState},
+    div,
+};
 
 use super::super::shell::CodeView;
+use crate::{
+    managed_server::Package,
+    server_control::{ServerAction, ServerInfo},
+};
 
-impl CodeView {
-    pub(super) fn language_servers_controls(&self, cx: &App) -> Div {
-        let root = self.server_root();
-        let servers = match root {
-            Some(root) => self.servers_for(root),
-            None => Some(&self.servers),
-        };
-        let name = self
-            .search_index
-            .as_ref()
-            .filter(|index| index.has_multiple_roots())
-            .and_then(|index| index.root_name(root?));
-        let content = v_flex()
-            .gap_0()
-            .children(name.map(|name| div().text_sm().font_semibold().child(name.to_owned())))
-            .children(
-                servers
-                    .into_iter()
-                    .flatten()
-                    .map(|(language, state)| server_row(*language, state, cx)),
-            );
-        content.when(
-            servers.is_none_or(|servers| servers.is_empty()),
-            |content| {
-                content.child(
-                    div()
-                        .py_4()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Open a workspace to discover language servers."),
-                )
-            },
-        )
-    }
+mod detail;
+mod install;
+mod list;
+#[cfg(test)]
+mod tests;
+
+type Server = (RootId, Language);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    Package(Package),
+    Local,
 }
 
-fn server_row(language: Language, state: &ServerState, cx: &App) -> Div {
-    let failure = match state {
-        ServerState::Failed { reason } => Some(reason),
-        _ => None,
-    };
-    let (status, color) = server_status(state, cx);
-    let language_name = language_name(language);
-    let name_id = format!("language-server-name:{}", language.lsp_id());
-    let status_id = format!("language-server-status:{}", language.lsp_id());
-    let failure_id = format!("language-server-failure:{}", language.lsp_id());
-    v_flex()
-        .gap_1()
-        .py_3()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .id(name_id)
-                        .test_support()
-                        .text_sm()
-                        .aria_label(language_name.clone())
-                        .child(language_name),
-                )
-                .child(
-                    div()
-                        .id(status_id)
-                        .test_support()
-                        .text_sm()
-                        .aria_label(status)
-                        .text_color(color)
-                        .child(status),
-                ),
-        )
-        .children(failure.map(|reason| {
-            div()
-                .id(failure_id)
-                .test_support()
-                .text_xs()
-                .aria_label(reason.clone())
-                .text_color(cx.theme().danger)
-                .child(reason.clone())
-        }))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Status,
+    Choose,
+    Retry(Package),
+    Diagnostics,
+    Log,
 }
 
-fn server_status(state: &ServerState, cx: &App) -> (&'static str, Hsla) {
-    match state {
-        ServerState::NotInstalled => ("Not installed", cx.theme().warning),
-        ServerState::Ready { .. } => ("Ready", cx.theme().muted_foreground),
-        ServerState::Starting => ("Starting", cx.theme().info),
-        ServerState::Running => ("Running", cx.theme().success),
-        ServerState::Failed { .. } => ("Failed", cx.theme().danger),
-        _ => {
-            tracing::warn!("unknown language-server state");
-            ("Unavailable", cx.theme().muted_foreground)
+struct Detail {
+    server: Server,
+    page: Page,
+    choice: Choice,
+    installation: bool,
+    pending: Option<Attempt>,
+}
+
+#[derive(Clone, Copy)]
+struct Attempt {
+    generation: u64,
+    choice: Choice,
+}
+
+pub(super) struct ServerEditor {
+    owner: WeakEntity<CodeView>,
+    project: Option<RootId>,
+    detail: Option<Detail>,
+    input: Entity<InputState>,
+    selected_file: Option<PathBuf>,
+    picker_error: bool,
+    _owner_subscription: Option<Subscription>,
+    _input_subscription: Subscription,
+}
+
+impl ServerEditor {
+    pub(super) fn new(
+        owner: WeakEntity<CodeView>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let project = owner
+            .upgrade()
+            .and_then(|owner| owner.read(cx).server_root());
+        let owner_subscription = owner.upgrade().map(|owner| {
+            cx.observe(&owner, |editor, owner, cx| {
+                editor.owner_changed(&owner, cx);
+                cx.notify();
+            })
+        });
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Command or file path"));
+        let input_subscription = cx.subscribe_in(&input, window, |editor, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                editor.picker_error = false;
+                cx.notify();
+            }
+        });
+        Self {
+            owner,
+            project,
+            detail: None,
+            input,
+            selected_file: None,
+            picker_error: false,
+            _owner_subscription: owner_subscription,
+            _input_subscription: input_subscription,
         }
     }
+
+    fn project(&self, owner: &CodeView) -> Option<RootId> {
+        self.project
+            .filter(|id| {
+                owner
+                    .settings
+                    .as_ref()
+                    .is_some_and(|settings| settings.roots().iter().any(|root| root.id() == *id))
+            })
+            .or_else(|| owner.server_root())
+    }
+
+    fn owner_changed(&mut self, owner: &Entity<CodeView>, cx: &App) {
+        let owner = owner.read(cx);
+        let project = self.project(owner);
+        let Some(detail) = &mut self.detail else {
+            return;
+        };
+        if project != Some(detail.server.0) {
+            self.detail = None;
+            return;
+        }
+        let Some(attempt) = detail.pending else {
+            return;
+        };
+        let info = owner.server_info(detail.server.0, detail.server.1);
+        if info.busy || info.generation == attempt.generation {
+            return;
+        }
+        detail.pending = None;
+        if info.cancelled {
+            detail.page = Page::Choose;
+        } else if info.error.is_none() {
+            detail.page = Page::Status;
+        } else if let Choice::Package(package) = attempt.choice {
+            detail.page = Page::Retry(package);
+            detail.installation = false;
+        }
+    }
+
+    fn open(&mut self, server: Server, (window, cx): (&mut Window, &mut Context<'_, Self>)) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let info = owner.read(cx).server_info(server.0, server.1);
+        let choice = if server.1 == Language::Python {
+            Choice::Package(Package::Pyright)
+        } else {
+            Choice::Local
+        };
+        let page = if matches!(info.state, ServerState::NotInstalled) {
+            Page::Choose
+        } else {
+            Page::Status
+        };
+        self.set_path(None, (window, cx));
+        self.detail = Some(Detail {
+            server,
+            page,
+            choice,
+            installation: false,
+            pending: None,
+        });
+        cx.notify();
+    }
+
+    fn set_path(
+        &mut self,
+        path: Option<PathBuf>,
+        (window, cx): (&mut Window, &mut Context<'_, Self>),
+    ) {
+        let value = path.as_deref().map(|path| path.to_string_lossy());
+        self.input.update(cx, |input, cx| {
+            input.set_value(value.as_deref().unwrap_or_default(), window, cx);
+        });
+        self.selected_file = path;
+        self.picker_error = false;
+    }
+
+    fn browse(&self, window: &Window, cx: &Context<'_, Self>) {
+        let server = self.detail.as_ref().map(|detail| detail.server);
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            directories: false,
+            files: true,
+            multiple: false,
+            prompt: Some("Choose a language server executable".into()),
+        });
+        cx.spawn_in(window, async move |editor, cx| {
+            let result = paths
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result);
+            if let Err(error) = editor.update_in(cx, |editor, window, cx| {
+                if editor.detail.as_ref().map(|detail| detail.server) != server {
+                    return;
+                }
+                match result {
+                    Ok(Some(paths)) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            editor.set_path(Some(path), (window, cx));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => editor.picker_error = true,
+                }
+                cx.notify();
+            }) {
+                tracing::debug!(%error, "Окно закрыто до выбора исполняемого файла");
+            }
+        })
+        .detach();
+    }
+
+    fn verify(&mut self, cx: &mut Context<'_, Self>) {
+        let value = self.input.read(cx).value();
+        let path = self
+            .selected_file
+            .as_ref()
+            .filter(|path| path.to_string_lossy() == value.as_ref())
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from(value.trim()));
+        if !path.as_os_str().is_empty() {
+            self.dispatch(ServerAction::Verify(path), cx);
+        }
+    }
+
+    fn dispatch(&mut self, action: ServerAction, cx: &mut Context<'_, Self>) {
+        let (Some(detail), Some(owner)) = (&mut self.detail, self.owner.upgrade()) else {
+            return;
+        };
+        let server = detail.server;
+        let info = owner.read(cx).server_info(server.0, server.1);
+        let choice = match &action {
+            ServerAction::Verify(_) => Some(Choice::Local),
+            ServerAction::Install(package) => Some(Choice::Package(*package)),
+            _ => None,
+        };
+        if let Some(choice) = choice {
+            detail.pending = Some(Attempt {
+                generation: info.generation,
+                choice,
+            });
+        }
+        owner.update(cx, |owner, cx| owner.server_action((server, action), cx));
+        self.owner_changed(&owner, cx);
+        cx.notify();
+    }
+
+    fn set_page(&mut self, page: Page, cx: &mut Context<'_, Self>) {
+        if let Some(detail) = &mut self.detail {
+            detail.page = page;
+        }
+        cx.notify();
+    }
 }
 
-fn language_name(language: Language) -> String {
-    match language {
-        Language::CSharp => "C#".to_owned(),
-        _ => format!("{language:?}"),
+impl Render for ServerEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let Some(owner) = self.owner.upgrade() else {
+            return div();
+        };
+        let owner = owner.read(cx);
+        self.detail.as_ref().map_or_else(
+            || self.list(owner, cx),
+            |detail| self.detail((detail, owner), cx),
+        )
     }
 }

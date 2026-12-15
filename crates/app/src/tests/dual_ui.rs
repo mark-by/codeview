@@ -31,6 +31,7 @@ mod preferences;
 mod quick_ui;
 mod roots;
 mod saved_views;
+mod server_control;
 mod shortcut_confirmation;
 mod symbol_click;
 mod title_bar;

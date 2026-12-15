@@ -66,7 +66,7 @@ impl CodeView {
         {
             Some(ServerState::NotInstalled) => Some("Language server not installed"),
             Some(ServerState::Failed { .. }) => Some("Language server failed"),
-            _ => None,
+            _ => self.selection_server_error((file.root(), language)),
         }
     }
 

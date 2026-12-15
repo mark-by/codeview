@@ -27,6 +27,7 @@ pub(crate) enum RootAction {
 
 #[derive(Default)]
 pub(crate) struct RootSessions {
+    pub(crate) controls: crate::server_control::ServerControls,
     pub(crate) pending_rules:
         BTreeMap<RootId, (codeview_model::OperationId, crate::indexing::Rules)>,
     additional: BTreeMap<RootId, RootSession>,
@@ -118,8 +119,9 @@ impl CodeView {
             if let Err(error) = owner.update(cx, |view, cx| {
                 view.opening = false;
                 match result {
-                    Ok((settings, session)) => {
+                    Ok((settings, mut session)) => {
                         let id = session.coordinator.root().id();
+                        view.roots.controls.attach(&mut session);
                         view.roots.additional.insert(id, session);
                         view.roots.expand_new.insert(id);
                         view.settings = Some(settings);
@@ -199,6 +201,7 @@ impl CodeView {
             self.server_selection = None;
         }
         self.roots.snapshots.remove(&id);
+        self.roots.controls.remove(id);
         self.roots.pending_rules.remove(&id);
         let old = if let Some(session) = self.roots.additional.remove(&id) {
             Some(session.coordinator)
@@ -277,6 +280,7 @@ impl CodeView {
         self._snapshot_task = None;
         self.roots.subscriptions.clear();
         self.roots.snapshots.clear();
+        self.roots.controls = Default::default();
         self.roots.pending_rules.clear();
         self.roots.revision = None;
         self.roots.expand_new.clear();

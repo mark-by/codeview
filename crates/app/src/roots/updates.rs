@@ -15,7 +15,8 @@ impl CodeView {
         additional: Vec<RootSession>,
         cx: &mut Context<'_, Self>,
     ) {
-        for session in additional {
+        for mut session in additional {
+            self.roots.controls.attach(&mut session);
             self.roots
                 .additional
                 .insert(session.coordinator.root().id(), session);

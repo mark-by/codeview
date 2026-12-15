@@ -9,7 +9,9 @@ use codeview_canvas::SourceExcerpt;
 use codeview_graph::{FolderId, StaticGraph};
 use codeview_lsp::{Language, ServerState};
 use codeview_model::{FileId, GraphRevision, RootRevision};
-use codeview_persistence::{AppDirectories, AppPreferences, WorkspaceSettings, WorkspaceStore};
+use codeview_persistence::{
+    AppDirectories, AppPreferences, ServerPreference, WorkspaceSettings, WorkspaceStore,
+};
 use codeview_search::SearchIndex;
 use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator};
 use tokio::sync::oneshot;
@@ -26,6 +28,7 @@ const LANGUAGES: [Language; 6] = [
 ];
 
 pub(crate) struct OpenedWorkspace {
+    pub(crate) profiles: BTreeMap<Language, ServerPreference>,
     pub(crate) additional: Vec<RootSession>,
     pub(crate) coordinator: Arc<WorkspaceCoordinator>,
     pub(crate) settings: WorkspaceSettings,
@@ -35,6 +38,7 @@ pub(crate) struct OpenedWorkspace {
 }
 
 pub(crate) struct RootSession {
+    pub(crate) profiles: BTreeMap<Language, ServerPreference>,
     pub(crate) coordinator: Arc<WorkspaceCoordinator>,
     pub(crate) servers: BTreeMap<Language, ServerState>,
     pub(crate) lsp: Arc<LspWorkspace>,
@@ -256,6 +260,7 @@ pub(crate) async fn start_workspace(
         additional.push(start_root(root, directories, &settings).await?);
     }
     Ok(OpenedWorkspace {
+        profiles: primary.profiles,
         coordinator: primary.coordinator,
         settings,
         previously_saved,
@@ -274,16 +279,25 @@ pub(crate) async fn start_root(
     let indexing = (rules.respect_gitignore, rules.patterns);
     let coordinator =
         WorkspaceCoordinator::open_root_with_indexing(root, directories, indexing).await?;
-    let lsp = Arc::new(
-        LspWorkspace::open(
-            coordinator.root().id(),
-            coordinator.root().path().to_owned(),
-            directories.cache_dir(),
-        )
-        .await?,
-    );
+    let path = coordinator.root().path().to_owned();
+    let saved = WorkspaceStore::open(directories)?.load_servers(&path)?;
+    let profiles: BTreeMap<_, _> = LANGUAGES
+        .into_iter()
+        .map(|language| {
+            let profile = saved.get(language.lsp_id()).cloned().unwrap_or_default();
+            (language, profile)
+        })
+        .collect();
+    let executables = profiles
+        .iter()
+        .filter_map(|(&language, profile)| Some((language, profile.executable.clone()?)))
+        .collect();
+    let project = (coordinator.root().id(), path);
+    let cache = directories.cache_dir();
+    let lsp = Arc::new(LspWorkspace::open_configured(project, cache, executables).await?);
     let servers = discover_servers(&lsp).await?;
     Ok(RootSession {
+        profiles,
         coordinator: Arc::new(coordinator),
         servers,
         lsp,

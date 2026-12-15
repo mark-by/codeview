@@ -99,6 +99,7 @@ impl CodeView {
     pub(crate) fn attach(&mut self, opened: OpenedWorkspace, cx: &mut Context<'_, Self>) {
         self.clear_roots();
         let OpenedWorkspace {
+            profiles,
             additional,
             coordinator,
             settings,
@@ -107,6 +108,9 @@ impl CodeView {
             lsp,
         } = opened;
         self.snapshot = Some(coordinator.snapshot());
+        self.roots
+            .controls
+            .load((coordinator.root().id(), profiles), &servers);
         self.settings = Some(settings.clone());
         self.last_persisted = previously_saved.then(|| settings.clone());
         self.servers = servers;
