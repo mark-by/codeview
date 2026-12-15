@@ -1,14 +1,21 @@
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use codeview_graph::NodeId;
 use codeview_model::FileId;
 use gpui_kit::component::{ActiveTheme, StyledExt as _, ThemeStyled as _};
-use gpui_kit::{prelude::FluentBuilder as _, *};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
 
+use crate::card_source::CodeTargets;
+use crate::edge::EdgeView;
+use crate::interaction::DragState;
+use crate::node::render_node;
+use crate::surface::CanvasSurface;
 use crate::{
     CanvasContent, CanvasMode, CanvasPoint, CanvasScene, CanvasState, CanvasTool, CodeRow,
-    Selection, Viewport, card_source::CodeTargets, edge::EdgeView, graph_labels,
-    interaction::DragState, node::render_node, surface::CanvasSurface,
+    Selection, Viewport, graph_labels,
 };
 
 pub(super) const CANVAS_KEY_CONTEXT: &str = "CodeViewCanvas";
@@ -21,7 +28,9 @@ actions!(
         FitAll,
         ClearSelection,
         ZoomIn,
-        ZoomOut
+        ZoomOut,
+        /// Просит родительский view открыть quick settings.
+        OpenQuickSettings
     ]
 );
 

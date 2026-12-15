@@ -1,12 +1,13 @@
-use gpui_kit::component::{ActiveTheme, Sizable as _, StyledExt as _, h_flex, spinner::Spinner};
-use gpui_kit::{prelude::FluentBuilder as _, *};
+use codeview_commands::HumanOrigin;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme, Sizable as _, StyledExt as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
 
-use super::{
-    commands::AppCommand,
-    shell::{
-        CodeView, FocusSearch, OpenCommandPalette, OpenSettings, SHELL_KEY_CONTEXT, ShowFindInCode,
-        ShowFindInFile, ShowLocalFiles, ShowTreeMap, TogglePanels,
-    },
+use super::commands::AppCommand;
+use super::shell::{
+    CodeView, FocusSearch, OpenCommandPalette, OpenSettings, SHELL_KEY_CONTEXT, ShowFindInCode,
+    ShowFindInFile, ShowLocalFiles, TogglePanels,
 };
 
 impl Render for CodeView {
@@ -21,6 +22,11 @@ impl Render for CodeView {
             .on_action(cx.listener(|view, _: &OpenSettings, window, cx| {
                 view.action(AppCommand::Settings, window, cx);
             }))
+            .on_action(
+                cx.listener(|view, _: &codeview_canvas::OpenQuickSettings, window, cx| {
+                    view.dispatch(AppCommand::Settings, HumanOrigin::Panel, window, cx);
+                }),
+            )
             .on_action(cx.listener(|view, _: &FocusSearch, window, cx| {
                 view.action(AppCommand::FocusSearch, window, cx);
             }))
@@ -29,9 +35,6 @@ impl Render for CodeView {
             }))
             .on_action(cx.listener(|view, _: &ShowLocalFiles, window, cx| {
                 view.action(AppCommand::ShowLocalFiles, window, cx);
-            }))
-            .on_action(cx.listener(|view, _: &ShowTreeMap, window, cx| {
-                view.action(AppCommand::ShowTreeMap, window, cx);
             }))
             .on_action(cx.listener(|view, _: &ShowFindInCode, window, cx| {
                 view.action(AppCommand::ShowFindInCode, window, cx);
@@ -64,6 +67,9 @@ impl Render for CodeView {
                             .child(self.canvas.clone())
                             .children(self.render_map_symbol_targets(cx))
                             .children(self.render_symbol_layer(window, cx))
+                            .when(!self.left_visible, |canvas| {
+                                canvas.children(self.render_status(cx))
+                            })
                             .when(self.symbols.is_loading(), |canvas| {
                                 canvas.child(symbol_progress(cx))
                             }),
@@ -72,7 +78,6 @@ impl Render for CodeView {
                         element.child(self.render_inspector(cx))
                     }),
             )
-            .child(self.render_status(cx))
     }
 }
 

@@ -1,20 +1,26 @@
+mod panels;
+
+use codeview_commands::HumanOrigin;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _, TitleBar,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    input::Input,
+    ActiveTheme, Disableable as _, Icon, Sizable as _, StyledExt as _, TitleBar, h_flex,
 };
 use gpui_kit::*;
 
-use super::{
-    commands::AppCommand,
-    shell::{CodeView, PanelSide},
-};
-use codeview_commands::HumanOrigin;
+use super::commands::AppCommand;
+use super::shell::CodeView;
 
 impl CodeView {
     pub(super) fn render_title_bar(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let trailing_width = if cfg!(target_os = "macos") {
+            // TitleBar добавляет 80 px слева под traffic lights; 5rem компенсируют смещение центра.
+            rems(21.)
+        } else {
+            rems(16.)
+        };
         TitleBar::new().bg(cx.theme().title_bar).child(
             h_flex()
                 .size_full()
@@ -29,7 +35,8 @@ impl CodeView {
                                 .ghost()
                                 .small()
                                 .icon(IconName::FolderOpen)
-                                .label("Open…")
+                                .accessibility_label("Open folder…")
+                                .tooltip("Open folder")
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     view.dispatch(
                                         AppCommand::OpenFolder,
@@ -44,9 +51,9 @@ impl CodeView {
                                 .ghost()
                                 .small()
                                 .icon(IconName::RefreshCw)
-                                .label("Rescan")
                                 .disabled(self.coordinator.is_none())
-                                .tooltip("Rescan the local workspace")
+                                .accessibility_label("Rescan workspace")
+                                .tooltip("Rescan workspace")
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     view.dispatch(
                                         AppCommand::Rescan,
@@ -58,52 +65,49 @@ impl CodeView {
                         ),
                 )
                 .child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(&self.search)
-                            .id("workspace-search")
-                            .small()
-                            .aria_label("Search files and folders")
-                            .prefix(Icon::new(IconName::Search).small())
-                            .cleanable(true),
+                    div().flex_1().min_w_0().flex().justify_center().child(
+                        div().w(rems(24.5)).max_w_full().min_w_0().child(
+                            Input::new(&self.search)
+                                .id("workspace-search")
+                                .small()
+                                .aria_label("Go to file")
+                                .prefix(Icon::new(IconName::Search).small())
+                                .suffix(Kbd::label("⌘P").appearance(false))
+                                .cleanable(true),
+                        ),
                     ),
                 )
                 .child(
                     h_flex()
-                        .w_64()
+                        .w(trailing_width)
                         .justify_end()
                         .gap_1()
                         .child(
                             Button::new("open-command-palette")
                                 .ghost()
                                 .small()
-                                .label("Commands…")
+                                .icon(IconName::Command)
+                                .accessibility_label("Command palette")
                                 .tooltip("Command palette (⌘K)")
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     view.open_command_palette(window, cx);
                                 })),
                         )
+                        .child(panels::panels_menu(self, cx))
                         .child(
-                            Button::new("toggle-left-sidebar")
+                            Button::new("open-settings")
                                 .ghost()
                                 .small()
-                                .icon(IconName::PanelLeft)
-                                .selected(self.left_visible)
-                                .accessibility_label("Toggle left sidebar")
-                                .tooltip("Toggle left sidebar")
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.toggle_panel(PanelSide::Left, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("toggle-right-sidebar")
-                                .ghost()
-                                .small()
-                                .icon(IconName::PanelRight)
-                                .selected(self.right_visible)
-                                .accessibility_label("Toggle right sidebar")
-                                .tooltip("Toggle right sidebar")
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.toggle_panel(PanelSide::Right, cx)
+                                .icon(IconName::Settings)
+                                .accessibility_label("Settings…")
+                                .tooltip("Settings (⌘,)")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.dispatch(
+                                        AppCommand::Settings,
+                                        HumanOrigin::Panel,
+                                        window,
+                                        cx,
+                                    );
                                 })),
                         ),
                 ),

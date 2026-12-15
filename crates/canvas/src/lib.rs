@@ -39,7 +39,7 @@ pub use snapshot::RenderSnapshot;
 pub use source::{LineChange, SourceExcerpt, SourceLine, SourceSpan, SyntaxRole};
 pub use state::{CanvasState, CanvasTool};
 pub use symbol_blocks::{BlockPressed, CodeBlock, CodeCard};
-pub use view::{CanvasStatus, CanvasView, bind_keys};
+pub use view::{CanvasStatus, CanvasView, OpenQuickSettings, bind_keys};
 
 #[cfg(test)]
 mod tests;

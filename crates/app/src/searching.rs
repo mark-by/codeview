@@ -3,12 +3,9 @@ use std::collections::BTreeSet;
 use codeview_graph::NodeId;
 use codeview_model::FileId;
 use codeview_search::{CodeMatch, PathId, SearchOutcome};
-use gpui_kit::component::{
-    ActiveTheme, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    scroll::{Scrollable, ScrollableElement as _},
-    v_flex,
-};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::{Scrollable, ScrollableElement as _};
+use gpui_kit::component::{ActiveTheme, Sizable as _, StyledExt as _, v_flex};
 use gpui_kit::*;
 
 use super::shell::CodeView;
@@ -131,7 +128,7 @@ impl CodeView {
                 continue;
             };
             let label = if index.tree_only(first) {
-                "On the tree map"
+                "Other files and folders"
             } else {
                 "Shown as code"
             };

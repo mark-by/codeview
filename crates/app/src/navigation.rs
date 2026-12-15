@@ -1,203 +1,138 @@
 use codeview_commands::HumanOrigin;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{Tab, Tabs};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::Input;
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
-    input::Input,
-    v_flex,
+    ActiveTheme, Disableable as _, Icon, Sizable as _, StyledExt as _, v_flex,
 };
-use gpui_kit::{prelude::FluentBuilder as _, *};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
 
-use super::{
-    commands::AppCommand,
-    shell::{CodeView, NavigationSection},
-};
+use super::commands::AppCommand;
+use super::shell::{CodeView, NavigationSection};
 
 impl CodeView {
     pub(super) fn render_navigation(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         v_flex()
-            .w_72()
+            .w(rems(17.5))
             .h_full()
             .flex_shrink_0()
-            .gap_1()
-            .p_2()
+            .gap_3()
+            .p_3()
             .border_r_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
             .child(
-                div()
-                    .p_2()
-                    .text_sm()
-                    .font_semibold()
-                    .text_color(cx.theme().sidebar_foreground)
-                    .child("Explore"),
+                Tabs::new("navigation-tabs")
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .h_8()
+                    .px_1()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().tab_bar_segmented)
+                    .child(self.navigation_tab(NavigationSection::LocalFiles, cx))
+                    .child(self.navigation_tab(NavigationSection::FindInCode, cx)),
             )
-            .child(self.navigation_button(
-                "navigation-local-files",
-                "Local files",
-                IconName::Folder,
-                NavigationSection::LocalFiles,
-                cx,
-            ))
-            .child(self.navigation_button(
-                "navigation-tree-map",
-                "Tree map",
-                IconName::Map,
-                NavigationSection::TreeMap,
-                cx,
-            ))
-            .child(self.navigation_button(
-                "navigation-find-in-code",
-                "Find in code",
-                IconName::Code,
-                NavigationSection::FindInCode,
-                cx,
-            ))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_2()
-                    .mt_3()
-                    .p_2()
-                    .pt_4()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(match self.navigation {
-                        NavigationSection::LocalFiles => self.local_files(cx).into_any_element(),
-                        NavigationSection::TreeMap => self.tree_map_controls(cx).into_any_element(),
-                        NavigationSection::FindInCode => self.find_controls(cx).into_any_element(),
-                    }),
-            )
-            .child(
-                div()
-                    .p_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Local analysis · no cloud account"),
-            )
+            .child(match self.navigation {
+                NavigationSection::LocalFiles => self.local_files(cx),
+                NavigationSection::FindInCode => self.find_controls(cx),
+            })
+            .children(self.render_status(cx))
     }
 
-    fn navigation_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        icon: IconName,
-        section: NavigationSection,
-        cx: &mut Context<'_, Self>,
-    ) -> Button {
-        let command = match section {
-            NavigationSection::LocalFiles => AppCommand::ShowLocalFiles,
-            NavigationSection::TreeMap => AppCommand::ShowTreeMap,
-            NavigationSection::FindInCode => AppCommand::ShowFindInCode,
+    fn navigation_tab(&self, section: NavigationSection, cx: &Context<'_, Self>) -> Tab {
+        let (id, label, icon, command) = match section {
+            NavigationSection::LocalFiles => (
+                "navigation-local-files",
+                "Files",
+                IconName::Files,
+                AppCommand::ShowLocalFiles,
+            ),
+            NavigationSection::FindInCode => (
+                "navigation-find-in-code",
+                "Search",
+                IconName::Search,
+                AppCommand::ShowFindInCode,
+            ),
         };
-        Button::new(id)
-            .ghost()
-            .small()
-            .icon(icon)
-            .label(label)
-            .selected(self.navigation == section)
+        let selected = self.navigation == section;
+        Tab::new(id)
+            .flex_1()
+            .h(rems(1.625))
+            .gap_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().transparent)
+            .focus_visible(|style| style.border_color(cx.theme().ring))
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .hover(|style| style.text_color(cx.theme().foreground))
+            .when(selected, |tab| {
+                tab.bg(cx.theme().sidebar_border)
+                    .text_color(cx.theme().foreground)
+            })
+            .accessibility_label(label)
+            .selected(selected)
+            .child(Icon::new(icon).small())
+            .child(label)
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.dispatch(command, HumanOrigin::Panel, window, cx);
             }))
     }
 
     fn local_files(&self, cx: &mut Context<'_, Self>) -> Div {
-        if self.snapshot.is_some() && self.search.read(cx).value().is_empty() {
-            return self.file_tree_panel(cx);
-        }
-        let content = v_flex()
-            .gap_2()
-            .child(div().text_sm().font_semibold().child("Local files"));
+        let content = v_flex().flex_1().min_h_0().gap_2();
         if self.snapshot.is_some() {
-            return content.child(self.render_path_results(cx));
+            let files = if self.search.read(cx).value().is_empty() {
+                self.file_tree_panel(cx)
+            } else {
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_path_results(cx))
+            };
+            return content.child(files).child(self.gitignore_control(cx));
         }
-        content
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Open a folder to build the graph and tree map."),
-            )
-            .child(
-                Button::new("navigation-open-folder")
-                    .small()
-                    .icon(IconName::FolderOpen)
-                    .label("Open folder…")
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.dispatch(AppCommand::OpenFolder, HumanOrigin::Panel, window, cx);
-                    })),
-            )
+        content.child(
+            Button::new("navigation-open-folder")
+                .small()
+                .icon(IconName::FolderOpen)
+                .label("Open folder…")
+                .on_click(cx.listener(|view, _, window, cx| {
+                    view.dispatch(AppCommand::OpenFolder, HumanOrigin::Panel, window, cx);
+                })),
+        )
     }
 
-    fn tree_map_controls(&self, cx: &mut Context<'_, Self>) -> Div {
-        let ready = self.search_index.is_some();
-        let mode = self.canvas.read(cx).mode();
-        v_flex()
-            .gap_2()
-            .child(div().text_sm().font_semibold().child("Tree map"))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Nested block areas represent file sizes on disk."),
+    fn gitignore_control(&self, cx: &Context<'_, Self>) -> Checkbox {
+        Checkbox::new("skip-project-gitignore")
+            .label("Skip .gitignore paths in code")
+            .checked(
+                self.settings
+                    .as_ref()
+                    .is_none_or(codeview_persistence::WorkspaceSettings::skip_gitignore),
             )
-            .child(
-                Button::new("navigation-mode-graph")
-                    .outline()
-                    .small()
-                    .label("See as code")
-                    .selected(mode == codeview_canvas::CanvasMode::Graph)
-                    .disabled(!ready)
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.dispatch(AppCommand::GraphMode, HumanOrigin::Panel, window, cx);
-                    })),
-            )
-            .child(
-                Button::new("navigation-mode-tree-map")
-                    .outline()
-                    .small()
-                    .label("See as tree map")
-                    .selected(mode == codeview_canvas::CanvasMode::TreeMap)
-                    .disabled(!ready)
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.dispatch(AppCommand::TreeMapMode, HumanOrigin::Panel, window, cx);
-                    })),
-            )
-            .child(
-                div()
-                    .mt_3()
-                    .text_sm()
-                    .font_semibold()
-                    .child("Skipped as code"),
-            )
-            .child(
-                Checkbox::new("skip-project-gitignore")
-                    .label("What .gitignore files name")
-                    .checked(
-                        self.settings
-                            .as_ref()
-                            .is_none_or(|settings| settings.skip_gitignore()),
-                    )
-                    .disabled(!ready)
-                    .on_change(cx.listener(|view, _, window, cx| {
-                        view.dispatch(AppCommand::ToggleGitignore, HumanOrigin::Panel, window, cx);
-                    })),
-            )
+            .disabled(self.search_index.is_none())
+            .on_change(cx.listener(|view, _, window, cx| {
+                view.dispatch(AppCommand::ToggleGitignore, HumanOrigin::Panel, window, cx);
+            }))
     }
 
     fn find_controls(&self, cx: &mut Context<'_, Self>) -> Div {
         let ready = self.search_index.is_some();
-        let selected = self.selected_file(cx).map_or_else(
+        let file = self.selected_file(cx);
+        let can_find_in_file = ready && file.is_some();
+        let selected = file.map_or_else(
             || "No file selected".to_owned(),
             |file| file.path().as_str().to_owned(),
         );
         v_flex()
+            .flex_1()
+            .min_h_0()
             .gap_2()
-            .child(div().text_sm().font_semibold().child("Find in code"))
             .child(
                 Input::new(&self.code_query)
                     .id("find-in-code")
@@ -224,7 +159,7 @@ impl CodeView {
                 Input::new(&self.file_query)
                     .id("find-in-file")
                     .small()
-                    .disabled(!ready),
+                    .disabled(!can_find_in_file),
             )
             .when_some(self.search_message.clone(), |element, message| {
                 element.child(div().text_xs().text_color(cx.theme().danger).child(message))

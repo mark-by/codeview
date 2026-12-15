@@ -1,15 +1,21 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use codeview_graph::{ByteSize, FileGraph, FolderId, GraphDelta, NodeId, StaticGraph};
 use codeview_model::{
     ByteOffset, DependencyRecord, DependencyTarget, FileId, GraphRevision, RelativePath, RootId,
     SymbolId, TextRange,
 };
+use gpui_kit::assets::Assets;
+use gpui_kit::prelude::*;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, HeadlessAppContext, InputEvent as _, Modifiers, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NoopTextSystem, ScrollDelta,
-    ScrollEvent, Window, WindowBounds, WindowOptions, assets::Assets, div, point, prelude::*, px,
-    size, test::TestWindowExt as _,
+    App, Bounds, HeadlessAppContext, InputEvent as _, Modifiers, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, NoopTextSystem, ScrollDelta, ScrollEvent, Window,
+    WindowBounds, WindowOptions, div, point, px, size,
 };
 
 use crate::{
@@ -1144,6 +1150,76 @@ fn canvas_controls_block_file_hover_but_keep_scroll_and_button_input() {
 }
 
 #[test]
+fn graph_toolbar_has_compact_named_controls_without_mode_switch() {
+    let Fixture { scene, state, .. } = fixture(CanvasMode::Graph, true);
+    let (mut cx, window, view) = open_canvas(scene, state);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("canvas-mode-graph").is_none());
+        assert!(window.try_find("canvas-mode-tree-map").is_none());
+        for (id, name) in [
+            ("canvas-tool-select", "Select"),
+            ("canvas-tool-move", "Move"),
+            ("canvas-display-dependencies", "Hide dependencies"),
+            ("canvas-quick-settings", "Quick settings"),
+            ("canvas-zoom-out", "Zoom out"),
+            ("canvas-zoom-in", "Zoom in"),
+            ("canvas-fit-all", "Fit all"),
+        ] {
+            let control = window.find(id);
+            assert_eq!(control.label(), Some(name), "{id}");
+            let bounds = control.bounds();
+            assert!(bounds.left() >= px(0.0), "{id} обрезан слева");
+            assert!(bounds.right() <= px(1024.0), "{id} обрезан справа");
+        }
+        assert!(window.find("canvas-zoom-value").visible());
+
+        window.click("canvas-display-dependencies", cx);
+        assert!(
+            !view
+                .read(cx)
+                .state()
+                .filters()
+                .display()
+                .dependencies_visible()
+        );
+        assert_eq!(
+            window.find("canvas-display-dependencies").label(),
+            Some("Show dependencies")
+        );
+    })
+    .expect("компактная toolbar графа");
+}
+
+#[test]
+fn tree_map_toolbar_retains_return_to_graph() {
+    let Fixture { scene, state, .. } = fixture(CanvasMode::TreeMap, true);
+    let (mut cx, window, view) = open_canvas(scene, state);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("canvas-mode-tree-map").is_none());
+        window.click("canvas-mode-graph", cx);
+        assert_eq!(view.read(cx).mode(), CanvasMode::Graph);
+        assert!(window.try_find("canvas-mode-graph").is_none());
+    })
+    .expect("возврат из legacy TreeMap в граф");
+}
+
+#[test]
+fn quick_settings_button_dispatches_action_to_parent() {
+    let Fixture { scene, state, .. } = fixture(CanvasMode::Graph, true);
+    let opened = Rc::new(Cell::new(0));
+    let (mut cx, window, _) = open_canvas_with_probe(scene, state, Some(opened.clone()));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("canvas-quick-settings", cx);
+    })
+    .expect("кнопка Quick settings принимает click");
+    cx.run_until_parked();
+    assert_eq!(opened.get(), 1);
+}
+
+#[test]
 fn scene_changes_clear_hover_even_when_a_file_remains_under_the_pointer() {
     let id = file("main.rs");
     let mut delta = GraphDelta::default();
@@ -1199,6 +1275,18 @@ fn open_canvas(
     gpui_kit::AnyWindowHandle,
     gpui_kit::Entity<CanvasView>,
 ) {
+    open_canvas_with_probe(scene, state, None)
+}
+
+fn open_canvas_with_probe(
+    scene: CanvasScene,
+    state: CanvasState,
+    quick_settings: Option<Rc<Cell<u32>>>,
+) -> (
+    HeadlessAppContext,
+    gpui_kit::AnyWindowHandle,
+    gpui_kit::Entity<CanvasView>,
+) {
     let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(Assets));
     let mut canvas = None;
     let (window, _) = cx.update(|cx| {
@@ -1223,7 +1311,7 @@ fn open_canvas(
                     view
                 });
                 canvas = Some(view.clone());
-                cx.new(|_| FittedCanvas(view))
+                cx.new(|_| FittedCanvas(view, quick_settings))
             },
         )
         .expect("headless canvas")
@@ -1231,15 +1319,21 @@ fn open_canvas(
     (cx, window, canvas.expect("canvas created"))
 }
 
-struct FittedCanvas(gpui_kit::Entity<CanvasView>);
+struct FittedCanvas(gpui_kit::Entity<CanvasView>, Option<Rc<Cell<u32>>>);
 
 impl Render for FittedCanvas {
     fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<'_, Self>) -> impl IntoElement {
         div()
+            .key_context("CanvasTestParent")
             .w(px(1024.0))
             .h(px(768.0))
             .flex()
             .flex_col()
+            .when_some(self.1.clone(), |element, opened| {
+                element.on_action(move |_: &crate::OpenQuickSettings, _, _| {
+                    opened.set(opened.get() + 1);
+                })
+            })
             .child(self.0.clone())
     }
 }

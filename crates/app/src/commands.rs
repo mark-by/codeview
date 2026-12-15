@@ -4,7 +4,8 @@ use codeview_commands::{
     Capability, CommandDescriptor, CommandExecutionError, CommandId, CommandOrigin,
     CommandRegistry, DispatchContext, EnabledPolicy, HumanOrigin, WorkspaceContext,
 };
-use gpui_kit::{App, Context, Entity, Focusable as _, Window, component::input::InputState};
+use gpui_kit::component::input::InputState;
+use gpui_kit::{App, Context, Entity, Focusable as _, Window};
 
 use super::shell::{CodeView, NavigationSection};
 
@@ -17,11 +18,9 @@ pub(crate) enum AppCommand {
     TogglePanels,
     Settings,
     ShowLocalFiles,
-    ShowTreeMap,
     ShowFindInCode,
     ShowFindInFile,
     GraphMode,
-    TreeMapMode,
     ToggleGitignore,
 }
 
@@ -35,11 +34,9 @@ impl AppCommand {
             Self::TogglePanels => "workspace.toggle_panels",
             Self::Settings => "workspace.settings",
             Self::ShowLocalFiles => "panels.local_files",
-            Self::ShowTreeMap => "panels.tree_map",
             Self::ShowFindInCode => "search.code",
             Self::ShowFindInFile => "search.file",
             Self::GraphMode => "canvas.graph",
-            Self::TreeMapMode => "canvas.tree_map",
             Self::ToggleGitignore => "workspace.toggle_gitignore",
         }
     }
@@ -49,15 +46,13 @@ impl AppCommand {
             Self::OpenFolder => ("Open folder…", Capability::MutateWorkspace),
             Self::Rescan => ("Rescan", Capability::MutateWorkspace),
             Self::Cancel => ("Cancel scan", Capability::MutateWorkspace),
-            Self::FocusSearch => ("Search files and folders", Capability::ReadWorkspace),
+            Self::FocusSearch => ("Go to file…", Capability::ReadWorkspace),
             Self::TogglePanels => ("Toggle panels", Capability::MutateView),
             Self::Settings => ("Settings…", Capability::MutateView),
-            Self::ShowLocalFiles => ("Local files", Capability::MutateView),
-            Self::ShowTreeMap => ("Tree map", Capability::MutateView),
+            Self::ShowLocalFiles => ("Files", Capability::MutateView),
             Self::ShowFindInCode => ("Find in code", Capability::ReadWorkspace),
             Self::ShowFindInFile => ("Find in file", Capability::ReadWorkspace),
             Self::GraphMode => ("Show code graph", Capability::MutateView),
-            Self::TreeMapMode => ("Show tree map", Capability::MutateView),
             Self::ToggleGitignore => (
                 "Toggle skipping .gitignore paths as code",
                 Capability::MutateWorkspace,
@@ -80,7 +75,6 @@ impl AppCommand {
             Self::TogglePanels => Some("Cmd+."),
             Self::Settings => Some("Cmd+,"),
             Self::ShowLocalFiles => Some("Cmd+Shift+E"),
-            Self::ShowTreeMap => Some("Cmd+Shift+T"),
             Self::ShowFindInCode => Some("Cmd+Shift+F"),
             Self::ShowFindInFile => Some("Cmd+F"),
             _ => None,
@@ -99,11 +93,9 @@ pub(crate) fn registry() -> anyhow::Result<(CommandRegistry, Receiver<AppCommand
         AppCommand::TogglePanels,
         AppCommand::Settings,
         AppCommand::ShowLocalFiles,
-        AppCommand::ShowTreeMap,
         AppCommand::ShowFindInCode,
         AppCommand::ShowFindInFile,
         AppCommand::GraphMode,
-        AppCommand::TreeMapMode,
         AppCommand::ToggleGitignore,
     ] {
         register(&mut registry, &sender, command)?;
@@ -212,7 +204,10 @@ impl CodeView {
     fn execute(&mut self, command: AppCommand, window: &mut Window, cx: &mut Context<'_, Self>) {
         match command {
             AppCommand::OpenFolder => self.pick_root(window, cx),
-            AppCommand::Rescan => self.rescan(cx),
+            AppCommand::Rescan => {
+                self.error = None;
+                self.rescan(cx);
+            }
             AppCommand::Cancel => self.cancel(cx),
             AppCommand::FocusSearch => {
                 self.set_navigation(NavigationSection::LocalFiles, cx);
@@ -221,7 +216,6 @@ impl CodeView {
             AppCommand::TogglePanels => self.toggle_panels(cx),
             AppCommand::Settings => self.open_settings(window, cx),
             AppCommand::ShowLocalFiles => self.set_navigation(NavigationSection::LocalFiles, cx),
-            AppCommand::ShowTreeMap => self.set_navigation(NavigationSection::TreeMap, cx),
             AppCommand::ShowFindInCode | AppCommand::ShowFindInFile => {
                 self.set_navigation(NavigationSection::FindInCode, cx);
                 let input = if command == AppCommand::ShowFindInCode {
@@ -232,7 +226,6 @@ impl CodeView {
                 self.focus_input(&input, window, cx);
             }
             AppCommand::GraphMode => self.set_mode(codeview_canvas::CanvasMode::Graph, cx),
-            AppCommand::TreeMapMode => self.set_mode(codeview_canvas::CanvasMode::TreeMap, cx),
             AppCommand::ToggleGitignore => self.toggle_gitignore(cx),
         }
     }
@@ -273,6 +266,21 @@ impl CodeView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_offers_graph_return_without_legacy_map_entry_points() {
+        let (registry, receiver) = registry().unwrap();
+        let origin = CommandOrigin::Human(HumanOrigin::Palette);
+        assert!(registry.descriptors_for(origin).all(|item| {
+            !matches!(item.id().as_str(), "panels.tree_map" | "canvas.tree_map")
+                && item.shortcut() != Some("Cmd+Shift+T")
+        }));
+        let graph = CommandId::new("canvas.graph").unwrap();
+        registry
+            .dispatch(&graph, &DispatchContext::new(origin))
+            .unwrap();
+        assert_eq!(receiver.try_recv().unwrap(), AppCommand::GraphMode);
+    }
 
     #[test]
     fn settings_can_be_dispatched_from_palette_without_a_workspace() {

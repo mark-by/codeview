@@ -28,11 +28,7 @@ impl CodeView {
             || panels.is_visible(Panel::Edges)
             || panels.is_visible(Panel::SelectedSymbols)
             || panels.is_visible(Panel::LanguageServers);
-        self.navigation = if panels.is_visible(Panel::TreeMap) {
-            NavigationSection::TreeMap
-        } else {
-            NavigationSection::LocalFiles
-        };
+        self.navigation = NavigationSection::LocalFiles;
     }
 
     pub(super) fn restore_canvas_state(canvas: &mut CanvasView, settings: &WorkspaceSettings) {
@@ -116,12 +112,7 @@ impl CodeView {
         settings.set_camera(camera);
         save_expansion(&mut settings, canvas);
         save_filters(settings.filters_mut(), canvas);
-        save_panels(
-            settings.panels_mut(),
-            self.left_visible,
-            self.right_visible,
-            self.navigation,
-        );
+        save_panels(settings.panels_mut(), self.left_visible, self.right_visible);
         if self.last_persisted.as_ref() == Some(&settings) {
             return;
         }
@@ -221,15 +212,9 @@ fn save_filters(filters: &mut WorkspaceFilters, canvas: &CanvasView) {
     }
 }
 
-fn save_panels(panels: &mut PanelStates, left: bool, right: bool, navigation: NavigationSection) {
-    panels.set_visible(
-        Panel::LocalFiles,
-        left && navigation == NavigationSection::LocalFiles,
-    );
-    panels.set_visible(
-        Panel::TreeMap,
-        left && navigation == NavigationSection::TreeMap,
-    );
+fn save_panels(panels: &mut PanelStates, left: bool, right: bool) {
+    panels.set_visible(Panel::LocalFiles, left);
+    panels.set_visible(Panel::TreeMap, false);
     panels.set_visible(Panel::Layout, right);
     panels.set_visible(Panel::Edges, right);
     panels.set_visible(Panel::SelectedSymbols, right);

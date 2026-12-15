@@ -1,4 +1,6 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use codeview_canvas::{BlockPressed, CanvasView};
 use codeview_commands::CommandRegistry;
@@ -24,7 +26,6 @@ actions!(
         OpenSettings,
         TogglePanels,
         ShowLocalFiles,
-        ShowTreeMap,
         ShowFindInCode,
         ShowFindInFile
     ]
@@ -34,7 +35,6 @@ actions!(
 pub(super) enum NavigationSection {
     #[default]
     LocalFiles,
-    TreeMap,
     FindInCode,
 }
 
@@ -104,8 +104,7 @@ impl CodeView {
         directories: AppDirectories,
         startup_root: Option<PathBuf>,
     ) -> Self {
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Files and folders in workspace"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Go to file…"));
         let code_query = cx.new(|cx| InputState::new(window, cx).placeholder("Find in code"));
         let tree_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name, *.rs, src/, a|b"));
@@ -246,7 +245,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-,", OpenSettings, Some(SHELL_KEY_CONTEXT)),
         KeyBinding::new("cmd-.", TogglePanels, Some(SHELL_KEY_CONTEXT)),
         KeyBinding::new("cmd-shift-e", ShowLocalFiles, Some(SHELL_KEY_CONTEXT)),
-        KeyBinding::new("cmd-shift-t", ShowTreeMap, Some(SHELL_KEY_CONTEXT)),
         KeyBinding::new("cmd-shift-f", ShowFindInCode, Some(SHELL_KEY_CONTEXT)),
         KeyBinding::new("cmd-f", ShowFindInFile, Some(SHELL_KEY_CONTEXT)),
     ]);

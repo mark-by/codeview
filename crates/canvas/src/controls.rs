@@ -1,20 +1,22 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Selectable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-};
-use gpui_kit::*;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme, Disableable as _, Selectable as _, Sizable as _, h_flex};
+use gpui_kit::{prelude::FluentBuilder as _, *};
 
-use crate::{CanvasMode, CanvasStatus, CanvasTool, view::CanvasView};
+use crate::view::CanvasView;
+use crate::{CanvasMode, CanvasStatus, CanvasTool};
 
 impl CanvasView {
     pub(super) fn render_controls(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let enabled = self.status() == CanvasStatus::Ready;
         let selected_tool = self.state().tool();
-        let mode = self.mode();
         let dependencies = self.state().filters().display().dependencies_visible();
-        let zoom = format!("{:.0}%", self.state().camera().zoom() * 100.0);
+        let dependency_label = if dependencies {
+            "Hide dependencies"
+        } else {
+            "Show dependencies"
+        };
+        let zoom = zoom_readout(self.state().camera().zoom());
 
         h_flex()
             .absolute()
@@ -33,47 +35,26 @@ impl CanvasView {
                     .border_color(cx.theme().border)
                     .bg(cx.theme().popover)
                     .shadow_md()
-                    .child(
-                        Button::new("canvas-mode-graph")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Code)
-                            .label("Code")
-                            .selected(mode == CanvasMode::Graph)
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.set_mode(CanvasMode::Graph, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("canvas-mode-tree-map")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Map)
-                            .label("Map")
-                            .selected(mode == CanvasMode::TreeMap)
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.set_mode(CanvasMode::TreeMap, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("canvas-display-dependencies")
-                            .ghost()
-                            .small()
-                            .label("Edges")
-                            .selected(dependencies)
-                            .disabled(!enabled)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.set_dependencies_visible(!dependencies, cx);
-                            })),
-                    )
+                    .when(self.mode() == CanvasMode::TreeMap, |controls| {
+                        controls.child(
+                            Button::new("canvas-mode-graph")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Code)
+                                .accessibility_label("Show code graph")
+                                .tooltip("Show code graph")
+                                .disabled(!enabled)
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.set_mode(CanvasMode::Graph, cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("canvas-tool-select")
                             .ghost()
                             .small()
                             .icon(IconName::MousePointer2)
-                            .label("Select")
+                            .accessibility_label("Select")
                             .tooltip("Select (V)")
                             .selected(selected_tool == CanvasTool::Select)
                             .disabled(!enabled)
@@ -86,7 +67,7 @@ impl CanvasView {
                             .ghost()
                             .small()
                             .icon(IconName::Hand)
-                            .label("Move")
+                            .accessibility_label("Move")
                             .tooltip("Move (M)")
                             .selected(selected_tool == CanvasTool::Move)
                             .disabled(!enabled)
@@ -95,22 +76,34 @@ impl CanvasView {
                             })),
                     )
                     .child(
-                        Button::new("canvas-fit-all")
+                        Button::new("canvas-display-dependencies")
                             .ghost()
                             .small()
-                            .icon(IconName::Maximize2)
-                            .accessibility_label("Fit all")
-                            .tooltip("Fit all (Shift+F)")
+                            .icon(IconName::Link2)
+                            .accessibility_label(dependency_label)
+                            .tooltip(dependency_label)
+                            .selected(dependencies)
                             .disabled(!enabled)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.fit_all(cx);
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.set_dependencies_visible(!dependencies, cx);
                             })),
+                    )
+                    .child(
+                        Button::new("canvas-quick-settings")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Settings2)
+                            .accessibility_label("Quick settings")
+                            .tooltip("Quick settings")
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::OpenQuickSettings), cx);
+                            }),
                     )
                     .child(
                         Button::new("canvas-zoom-out")
                             .ghost()
                             .small()
-                            .icon(IconName::ZoomOut)
+                            .icon(IconName::Minus)
                             .accessibility_label("Zoom out")
                             .tooltip("Zoom out (Cmd+-)")
                             .disabled(!enabled)
@@ -119,6 +112,9 @@ impl CanvasView {
                     .child(
                         div()
                             .id("canvas-zoom-value")
+                            .role(Role::Status)
+                            .aria_label(zoom.clone())
+                            .test_support()
                             .min_w_12()
                             .text_center()
                             .text_sm()
@@ -129,12 +125,45 @@ impl CanvasView {
                         Button::new("canvas-zoom-in")
                             .ghost()
                             .small()
-                            .icon(IconName::ZoomIn)
+                            .icon(IconName::Plus)
                             .accessibility_label("Zoom in")
                             .tooltip("Zoom in (Cmd+=)")
                             .disabled(!enabled)
                             .on_click(cx.listener(|view, _, _, cx| view.zoom(1.25, cx))),
+                    )
+                    .child(
+                        Button::new("canvas-fit-all")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Scan)
+                            .accessibility_label("Fit all")
+                            .tooltip("Fit all (Shift+F)")
+                            .disabled(!enabled)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.fit_all(cx);
+                            })),
                     ),
             )
+    }
+}
+
+fn zoom_readout(zoom: f32) -> String {
+    let percent = zoom * 100.0;
+    if percent > 0.0 && percent < 1.0 {
+        "<1%".to_owned()
+    } else {
+        format!("{percent:.0}%")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::zoom_readout;
+
+    #[test]
+    fn positive_zoom_below_one_percent_remains_visible() {
+        assert_eq!(zoom_readout(0.001), "<1%");
+        assert_eq!(zoom_readout(0.01), "1%");
+        assert_eq!(zoom_readout(0.0), "0%");
     }
 }
