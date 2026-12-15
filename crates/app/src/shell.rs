@@ -112,9 +112,11 @@ impl CodeView {
             cx.new(|cx| InputState::new(window, cx).placeholder("Find in selected file"));
         let owner = cx.entity().downgrade();
         let canvas = cx.new(|cx| {
-            CanvasView::new(window, cx).with_code_targets(move |file, row, cx| {
-                super::symbol_overlay::graph_symbol_targets(&owner, file, row, cx)
-            })
+            CanvasView::new(window, cx)
+                .with_workspace_file_fit(window)
+                .with_code_targets(move |file, row, cx| {
+                    super::symbol_overlay::graph_symbol_targets(&owner, file, row, cx)
+                })
         });
         let (commands, command_receiver, command_error) = match registry() {
             Ok((commands, receiver)) => (Some(commands), receiver, None),

@@ -70,11 +70,11 @@ impl Element for CanvasSurface {
         if self
             .view
             .update(cx, |canvas, cx| {
-                canvas.resize_viewport(
+                let viewport = crate::Viewport::new(
                     f32::from(bounds.size.width),
                     f32::from(bounds.size.height),
-                    cx,
                 );
+                canvas.resize_viewport(viewport, cx);
             })
             .is_err()
         {

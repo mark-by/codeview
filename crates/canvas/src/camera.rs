@@ -1,5 +1,17 @@
 use crate::{CanvasPoint, CanvasRect, Viewport};
 
+pub(super) struct FitArea {
+    viewport: Viewport,
+    width: f32,
+}
+
+impl FitArea {
+    pub(super) fn new(viewport: Viewport, width_limit: Option<f32>) -> Self {
+        let width = width_limit.map_or(viewport.width(), |limit| viewport.width().min(limit));
+        Self { viewport, width }
+    }
+}
+
 /// Двумерное смещение canvas в логических единицах.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CanvasDelta {
@@ -78,10 +90,15 @@ impl Camera {
 
     /// Вмещает переданные мировые границы в реальный viewport с полем 32 px.
     pub fn fit_to(&mut self, content: CanvasRect, viewport: Viewport) -> bool {
+        self.fit_in(content, FitArea::new(viewport, None))
+    }
+
+    pub(super) fn fit_in(&mut self, content: CanvasRect, area: FitArea) -> bool {
         if content.width() <= 0.0 || content.height() <= 0.0 {
             return false;
         }
-        let available_width = (viewport.width() - 64.0).max(1.0);
+        let viewport = area.viewport;
+        let available_width = (area.width - 64.0).max(1.0);
         let available_height = (viewport.height() - 64.0).max(1.0);
         let zoom = (available_width / content.width())
             .min(available_height / content.height())

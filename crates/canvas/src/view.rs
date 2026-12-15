@@ -8,6 +8,7 @@ use gpui_kit::component::{ActiveTheme, StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::camera::FitArea;
 use crate::card_source::CodeTargets;
 use crate::edge::EdgeView;
 use crate::interaction::DragState;
@@ -19,6 +20,15 @@ use crate::{
 };
 
 pub(super) const CANVAS_KEY_CONTEXT: &str = "CodeViewCanvas";
+
+fn workspace_file_width(window: &Window) -> f32 {
+    const PANEL_REMS: f32 = 18.0;
+    // В узком окне оставляем холсту не меньше доли исходного окна (960 из 1536).
+    const MAX_PANELS_SHARE: f32 = 3.0 / 8.0;
+    let width = f32::from(window.viewport_size().width);
+    let panels = 2.0 * PANEL_REMS * f32::from(window.rem_size());
+    width - panels.min(width * MAX_PANELS_SHARE)
+}
 
 actions!(
     codeview_canvas,
@@ -55,6 +65,7 @@ pub struct CanvasView {
     pub(crate) error: Option<SharedString>,
     pub(crate) scene: Option<CanvasScene>,
     pub(crate) viewport: Viewport,
+    workspace_file_width: Option<f32>,
     pub(crate) drag: Option<DragState>,
     pub(crate) pointer: Option<CanvasPoint>,
     pub(super) focus_handle: FocusHandle,
@@ -85,6 +96,7 @@ impl CanvasView {
             error: None,
             scene: None,
             viewport: Viewport::new(1024.0, 768.0),
+            workspace_file_width: None,
             drag: None,
             pointer: None,
             focus_handle,
@@ -93,6 +105,12 @@ impl CanvasView {
             bundle_wait: None,
             visibility_task: None,
         }
+    }
+
+    /// Сохраняет масштаб файла, который давали две прежние боковые панели.
+    pub fn with_workspace_file_fit(mut self, window: &Window) -> Self {
+        self.workspace_file_width = Some(workspace_file_width(window));
+        self
     }
 
     /// Предоставляет интерактивные элементы для диапазонов видимых строк графа.
@@ -227,10 +245,18 @@ impl CanvasView {
     pub fn reveal(&mut self, node: &NodeId, cx: &mut Context<'_, Self>) {
         self.state.selection_mut().replace_node(node.clone());
         self.refresh(cx);
+        self.fit_node(node, cx);
+    }
+
+    pub(super) fn fit_node(&mut self, node: &NodeId, cx: &mut Context<'_, Self>) {
         if let Some(bounds) = self.scene.as_ref().and_then(|scene| scene.node(node)) {
-            self.state
-                .camera_mut()
-                .fit_to(crate::CanvasRect::from_world(bounds), self.viewport);
+            let width_limit = match (self.mode(), node) {
+                (CanvasMode::Graph, NodeId::File(_)) => self.workspace_file_width,
+                (CanvasMode::TreeMap, _) | (CanvasMode::Graph, NodeId::Folder(_)) => None,
+            };
+            let content = crate::CanvasRect::from_world(bounds);
+            let area = FitArea::new(self.viewport, width_limit);
+            self.state.camera_mut().fit_in(content, area);
             self.refresh(cx);
         }
     }
@@ -276,8 +302,7 @@ impl CanvasView {
         }
     }
 
-    pub(crate) fn resize_viewport(&mut self, width: f32, height: f32, cx: &mut Context<'_, Self>) {
-        let viewport = Viewport::new(width, height);
+    pub(crate) fn resize_viewport(&mut self, viewport: Viewport, cx: &mut Context<'_, Self>) {
         if self.viewport != viewport {
             let keep_fit = self.is_fitted();
             self.viewport = viewport;
@@ -447,6 +472,9 @@ impl CanvasView {
 
 impl Render for CanvasView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        if let Some(width) = &mut self.workspace_file_width {
+            *width = workspace_file_width(window);
+        }
         let focus_handle = self.focus_handle.clone();
         let is_focused = self.focus_handle.is_focused(window);
         div()

@@ -224,25 +224,13 @@ impl CanvasView {
     fn activate(&mut self, node: NodeId, cx: &mut Context<'_, Self>) {
         match node {
             NodeId::Folder(folder) => self.toggle_folder(folder, cx),
-            NodeId::File(file) => self.fit_node(NodeId::File(file), cx),
+            NodeId::File(_) => self.fit_node(&node, cx),
         }
     }
 
     fn toggle_folder(&mut self, folder: FolderId, cx: &mut Context<'_, Self>) {
         self.state.expansion_mut().toggle(folder);
         self.refresh(cx);
-    }
-
-    fn fit_node(&mut self, node: NodeId, cx: &mut Context<'_, Self>) {
-        let content = self
-            .scene
-            .as_ref()
-            .and_then(|scene| scene.node(&node))
-            .map(|rect| CanvasRect::from_layout(rect, &Camera::default()));
-        if let Some(content) = content {
-            self.state.camera_mut().fit_to(content, self.viewport);
-            self.refresh(cx);
-        }
     }
 }
 

@@ -1,5 +1,6 @@
 use crate::{Camera, CanvasDelta, CanvasPoint, CanvasRect, CanvasState, Selection, Viewport};
 
+mod file_fit;
 mod folder_frames;
 mod gestures;
 mod layout;
