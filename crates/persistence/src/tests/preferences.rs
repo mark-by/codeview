@@ -1,0 +1,131 @@
+use std::collections::BTreeMap;
+
+use rusqlite::Connection;
+
+use super::{Fixture, sample_settings};
+use crate::{AppPreferences, Appearance, PersistenceError, WorkspaceStore};
+
+fn custom_preferences() -> AppPreferences {
+    AppPreferences {
+        appearance: Appearance {
+            light: true,
+            interface_font: Some("SF Pro".into()),
+            code_font: Some("JetBrains Mono".into()),
+            text_size: 16,
+            compact: false,
+        },
+        shortcuts: BTreeMap::from([
+            ("palette.open".into(), "cmd-shift-k".into()),
+            ("canvas.fit".into(), String::new()),
+        ]),
+    }
+}
+
+#[test]
+fn legacy_database_keeps_workspace_and_starts_with_default_preferences() {
+    // В версии 1 есть только снимок проекта.
+    let fixture = Fixture::new();
+    fixture.directories.create_application_support().unwrap();
+    let workspace = sample_settings(&fixture);
+    let connection = Connection::open(fixture.directories.workspace_database_path()).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE workspace (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                                     settings TEXT NOT NULL);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO workspace VALUES (1, ?1)",
+            [serde_json::to_string(&workspace).unwrap()],
+        )
+        .unwrap();
+
+    // Открываем старую базу новой версией приложения.
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+
+    // Приложение использует исходное оформление и сохраняет старый снимок.
+    assert_eq!(
+        store.load_preferences().unwrap(),
+        AppPreferences {
+            appearance: Appearance {
+                light: false,
+                interface_font: None,
+                code_font: None,
+                text_size: 14,
+                compact: true,
+            },
+            shortcuts: BTreeMap::new(),
+        }
+    );
+    store.save_preferences(&custom_preferences()).unwrap();
+    assert_eq!(store.load().unwrap(), Some(workspace));
+}
+
+#[test]
+fn preferences_survive_restart_and_workspace_changes() {
+    // Настройки можно сохранить до открытия первого проекта.
+    let fixture = Fixture::new();
+    let expected = custom_preferences();
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    store.save_preferences(&expected).unwrap();
+    assert_eq!(store.load().unwrap(), None);
+
+    // Сменяем проект и перезапускаем приложение.
+    store.save(&sample_settings(&fixture)).unwrap();
+    store.save(&sample_settings(&fixture)).unwrap();
+    drop(store);
+    let reopened = WorkspaceStore::open(&fixture.directories).unwrap();
+
+    // Сохранились и назначенное сочетание, и явное отключение.
+    assert_eq!(reopened.load_preferences().unwrap(), expected);
+}
+
+#[test]
+fn resetting_appearance_preserves_shortcuts() {
+    let fixture = Fixture::new();
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    let mut preferences = custom_preferences();
+    store.save_preferences(&preferences).unwrap();
+
+    // Заменяем только оформление.
+    preferences.appearance = Appearance::default();
+    store.save_preferences(&preferences).unwrap();
+
+    assert_eq!(store.load_preferences().unwrap(), preferences);
+}
+
+#[test]
+fn load_rejects_invalid_preferences_instead_of_resetting_them() {
+    let fixture = Fixture::new();
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    let connection = Connection::open(fixture.directories.workspace_database_path()).unwrap();
+    for (section, field, value) in [
+        ("appearance", "text_size", serde_json::json!(0)),
+        ("appearance", "interface_font", serde_json::json!(" ")),
+        ("appearance", "code_font", serde_json::json!("Mono\n")),
+        ("shortcuts", "", serde_json::json!("cmd-k")),
+        ("shortcuts", "palette.open", serde_json::json!(" ")),
+    ] {
+        // Меняем одно поле в записи вне приложения.
+        let mut json = serde_json::to_value(custom_preferences()).unwrap();
+        json.get_mut(section)
+            .and_then(serde_json::Value::as_object_mut)
+            .unwrap()
+            .insert(field.into(), value);
+        connection
+            .execute(
+                "INSERT OR REPLACE INTO preferences (singleton, settings) VALUES (1, ?1)",
+                [json.to_string()],
+            )
+            .unwrap();
+
+        let result = store.load_preferences();
+
+        assert!(
+            matches!(result, Err(PersistenceError::InvalidPreferences(_))),
+            "{section}.{field}: {result:?}"
+        );
+    }
+}

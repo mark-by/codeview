@@ -2,7 +2,7 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
-    AppDirectories, PersistenceError, StorageKind, WorkspaceSettings,
+    AppDirectories, AppPreferences, PersistenceError, StorageKind, WorkspaceSettings,
     database::{WORKSPACE_SCHEMA, open_with_schema},
 };
 
@@ -22,9 +22,60 @@ impl WorkspaceStore {
         directories.create_application_support()?;
         let connection =
             open_with_schema(&directories.workspace_database_path(), &WORKSPACE_SCHEMA)?;
+        // Старые базы версии 1 содержат только таблицу workspace.
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS preferences (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                settings TEXT NOT NULL
+            );",
+        )?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
+    }
+
+    /// Загружает настройки приложения. Без записи возвращает настройки по умолчанию.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку SQLite или ошибку проверки сохранённых настроек.
+    pub fn load_preferences(&self) -> Result<AppPreferences, PersistenceError> {
+        let encoded = self
+            .connection
+            .lock()
+            .query_row(
+                "SELECT settings FROM preferences WHERE singleton = 1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        let Some(json) = encoded else {
+            return Ok(AppPreferences::default());
+        };
+        let preferences: AppPreferences =
+            serde_json::from_str(&json).map_err(PersistenceError::DecodePreferences)?;
+        preferences.validate()?;
+        Ok(preferences)
+    }
+
+    /// Атомарно заменяет настройки приложения без изменения рабочей области.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку проверки, кодирования JSON или записи в SQLite.
+    pub fn save_preferences(&self, preferences: &AppPreferences) -> Result<(), PersistenceError> {
+        preferences.validate()?;
+        let encoded =
+            serde_json::to_string(preferences).map_err(|source| PersistenceError::Encode {
+                kind: StorageKind::Workspace,
+                source,
+            })?;
+        self.connection.lock().execute(
+            "INSERT INTO preferences (singleton, settings) VALUES (1, ?1)
+             ON CONFLICT(singleton) DO UPDATE SET settings = excluded.settings",
+            params![encoded],
+        )?;
+        Ok(())
     }
 
     /// Атомарно заменяет durable-снимок workspace.

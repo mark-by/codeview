@@ -4,6 +4,8 @@ use codeview_model::{ContentHash, RelativePath, RootId};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
+mod preferences;
+
 use crate::{
     AnalysisFingerprints, AppDirectories, CacheKey, CacheVerification, Camera, DerivedCache,
     FileTreeState, Panel, WorkspaceMode, WorkspaceRoot, WorkspaceSettings, WorkspaceStore,

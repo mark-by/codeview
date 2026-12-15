@@ -35,6 +35,12 @@ pub enum PersistenceError {
     /// Durable-запись повреждена и требует явного восстановления.
     #[error("failed to decode durable workspace: {0}")]
     InvalidWorkspace(#[source] serde_json::Error),
+    /// Запись настроек приложения не соответствует формату JSON.
+    #[error("Не удалось прочитать настройки приложения: {0}")]
+    DecodePreferences(#[source] serde_json::Error),
+    /// Поле настроек приложения содержит недопустимое значение.
+    #[error("Недопустимое значение настройки: {0}")]
+    InvalidPreferences(&'static str),
     /// Схема хранилища относится к другой версии приложения.
     #[error("unsupported {kind:?} schema {found}; expected {expected}")]
     UnsupportedSchema {

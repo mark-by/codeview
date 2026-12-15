@@ -8,6 +8,7 @@ mod derived_cache;
 mod directories;
 mod error;
 mod generation;
+mod preferences;
 mod settings;
 mod view_state;
 mod workspace_store;
@@ -19,6 +20,7 @@ pub use derived_cache::{CacheWriter, DerivedCache};
 pub use directories::AppDirectories;
 pub use error::{CameraError, PersistenceError, RootPathError};
 pub use generation::{CacheVerification, CachedGeneration, Generation};
+pub use preferences::{AppPreferences, Appearance};
 pub use settings::{WorkspaceMode, WorkspaceRoot, WorkspaceSettings};
 pub use view_state::{
     ExpansionState, FileTreeState, FilterSet, Panel, PanelStates, WorkspaceFilters,
