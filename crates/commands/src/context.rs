@@ -48,11 +48,25 @@ impl WorkspaceContext {
     }
 }
 
+/// Область действия команды. Объект проверяет владелец перед вызовом.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandScope {
+    /// Файл проекта.
+    File,
+    /// Папка проекта.
+    Folder,
+    /// Позиция символа в документе.
+    Symbol,
+    /// Весь холст.
+    Background,
+}
+
 /// Вход dispatcher, общий для всех поверхностей вызова.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DispatchContext {
     origin: CommandOrigin,
     workspace: Option<WorkspaceContext>,
+    scope: Option<CommandScope>,
 }
 
 impl DispatchContext {
@@ -61,7 +75,20 @@ impl DispatchContext {
         Self {
             origin,
             workspace: None,
+            scope: None,
         }
+    }
+
+    /// Указывает область явно выбранной цели.
+    #[must_use]
+    pub const fn with_scope(mut self, scope: CommandScope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    /// Возвращает область цели для проверки доступности команды.
+    pub const fn scope(&self) -> Option<CommandScope> {
+        self.scope
     }
 
     /// Добавляет типизированный контекст корня и его ревизии.
