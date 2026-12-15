@@ -43,10 +43,12 @@ fn is_overview(graph_zoom: Option<f32>, font_size: Pixels) -> bool {
 
 pub(crate) fn render_node(
     node: &RenderNode,
-    (targets, highlight, diff_visible): (
+    (targets, highlight, diff_visible, highlight_changes, comparison): (
         Option<&CodeTargets>,
         Option<crate::navigation::Highlight>,
         bool,
+        bool,
+        Option<crate::diff_paint::DiffPaint>,
     ),
     cx: &App,
 ) -> impl IntoElement + 'static {
@@ -87,6 +89,8 @@ pub(crate) fn render_node(
                 zoom,
                 file_colour,
                 diff_visible,
+                highlight_changes,
+                comparison,
             },
             card,
             cx,
@@ -104,7 +108,11 @@ pub(crate) fn render_node(
             .when_some(
                 node.source.as_ref().map(std::sync::Arc::clone),
                 |card, source| {
-                    card.child(crate::card_source::render(source, (None, diff_visible), cx))
+                    card.child(crate::card_source::render(
+                        source,
+                        (None, diff_visible, highlight_changes),
+                        cx,
+                    ))
                 },
             )
     }
@@ -142,6 +150,8 @@ struct GraphContent<'a> {
     zoom: f32,
     file_colour: Option<Hsla>,
     diff_visible: bool,
+    highlight_changes: bool,
+    comparison: Option<crate::diff_paint::DiffPaint>,
 }
 
 fn render_graph_contents(
@@ -156,6 +166,8 @@ fn render_graph_contents(
         zoom,
         file_colour,
         diff_visible,
+        highlight_changes,
+        comparison,
     } = content;
     let NodeId::File(file) = node.id() else {
         return card;
@@ -181,12 +193,17 @@ fn render_graph_contents(
                 targets,
                 dependency_rows: node.dependency_rows.as_ref().map(std::sync::Arc::clone),
             };
-            card.child(crate::card_source::render(
-                source,
-                (Some(graph), diff_visible),
-                cx,
-            ))
-            .when_some(summary, |card, summary| {
+            let card = if let Some(mut input) = comparison {
+                input.strips = strips;
+                card.child(crate::diff_paint::render(input, cx))
+            } else {
+                card.child(crate::card_source::render(
+                    source,
+                    (Some(graph), diff_visible, highlight_changes),
+                    cx,
+                ))
+            };
+            card.when_some(summary, |card, summary| {
                 card.child(
                     div()
                         .absolute()

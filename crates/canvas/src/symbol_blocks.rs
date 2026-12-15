@@ -5,10 +5,13 @@ use codeview_model::{ByteOffset, FileId, TextRange};
 use gpui_kit::{App, EventEmitter, Window, component::ActiveTheme, font};
 
 use crate::{
-    CanvasMode, CanvasPoint, CanvasRect, CanvasView, SourceExcerpt, SourceLine,
-    card_source::{EDIT_ROW, column_advance, edit_row_center},
+    CanvasMode, CanvasPoint, CanvasRect, CanvasView, DiffMode, DiffRow, DiffRows, SourceExcerpt,
+    card_source::{BODY_INSETS, EDIT_ROW, column_advance, edit_row_center},
     source::TEXT_CELLS,
 };
+
+#[cfg(test)]
+mod diff_tests;
 
 /// Объявление в исходнике. Номера строк отсчитываются от нуля.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +145,7 @@ impl SourceExcerpt {
 #[derive(Debug, Clone, Copy)]
 pub struct CodeCard<'a> {
     source: &'a SourceExcerpt,
+    diff: Option<(&'a DiffRows, DiffMode)>,
     bounds: CanvasRect,
     zoom: f32,
 }
@@ -150,9 +154,15 @@ impl<'a> CodeCard<'a> {
     pub(crate) const fn new(source: &'a SourceExcerpt, bounds: CanvasRect, zoom: f32) -> Self {
         Self {
             source,
+            diff: None,
             bounds,
             zoom,
         }
+    }
+
+    pub(crate) fn with_diff(mut self, rows: Option<&'a DiffRows>, mode: DiffMode) -> Self {
+        self.diff = rows.map(|rows| (rows, mode));
+        self
     }
 
     /// Исходник в активной сцене.
@@ -163,7 +173,12 @@ impl<'a> CodeCard<'a> {
     /// Переводит позицию LSP в строку карточки.
     pub fn at(self, offset: ByteOffset) -> Option<CanvasRect> {
         let range = TextRange::new(offset, offset).ok()?;
-        Some(self.line(self.source.reference_row(range)?))
+        let logical = self.source.reference_row(range)?;
+        let Some((rows, _)) = self.diff else {
+            return Some(self.line(logical));
+        };
+        let byte = (offset.get() as usize).checked_sub(self.source.line_offset(logical)?)?;
+        Some(self.display_line(rows.row_for_byte(logical, byte)?))
     }
 
     /// Положение имени на миниатюре или за экраном, где нет сформированных глифов.
@@ -172,9 +187,25 @@ impl<'a> CodeCard<'a> {
         let start = self.source.line_offset(index)?;
         let bytes = (range.start().get() as usize).checked_sub(start)?
             ..(range.end().get() as usize).checked_sub(start)?;
-        let line = self.source.lines().get(index)?;
-        let columns = token_columns(line, bytes)?;
-        let row = self.line(index);
+        let (row, columns) = if let Some((rows, _)) = self.diff {
+            let display = rows.row_for_byte(index, bytes.start)?;
+            let DiffRow::Code {
+                right: Some(cell), ..
+            } = rows.rows().get(display)?
+            else {
+                return None;
+            };
+            let local =
+                bytes.start.checked_sub(cell.offset)?..bytes.end.checked_sub(cell.offset)?;
+            (
+                self.display_line(display),
+                token_columns(cell.text.chars(), local)?,
+            )
+        } else {
+            let line = self.source.lines().get(index)?;
+            let chars = line.spans().iter().flat_map(|span| span.text().chars());
+            (self.line(index), token_columns(chars, bytes)?)
+        };
         let x = self.code_left(column) + columns.start as f32 * column;
         let width = columns.len() as f32 * column;
         Some(CanvasRect::new(
@@ -185,11 +216,25 @@ impl<'a> CodeCard<'a> {
     }
 
     fn code_left(self, column: f32) -> f32 {
+        if let Some((_, mode)) = self.diff {
+            let left = match mode {
+                DiffMode::Split => self.bounds.center().x,
+                DiffMode::Changes | DiffMode::Unified => self.bounds.origin.x + self.zoom.min(1.),
+            };
+            let inset = BODY_INSETS as f32 * 0.5;
+            return crate::diff_paint::gutter_columns(mode)
+                .mul_add(column, inset.mul_add(self.zoom, left));
+        }
         let gutter = (self.source.lines().len().max(1).ilog10() + 1) as f32;
         self.bounds.origin.x + 28.0 * self.zoom + gutter * column
     }
 
     pub(crate) fn line(self, row: usize) -> CanvasRect {
+        let display = self.diff.and_then(|(rows, _)| rows.display_row(row));
+        self.display_line(display.unwrap_or(row))
+    }
+
+    fn display_line(self, row: usize) -> CanvasRect {
         let height = EDIT_ROW as f32 * self.zoom;
         let y = self.bounds.origin.y + edit_row_center(row) * self.zoom - height * 0.5;
         CanvasRect::new(
@@ -202,7 +247,16 @@ impl<'a> CodeCard<'a> {
     /// Контур на уровне текста занимает ширину строки, на миниатюре — ширину кода.
     pub fn outline(self, block: &CodeBlock, (column, miniature): (f32, bool)) -> CanvasRect {
         let first = self.line(block.rows.start);
-        let last = self.line(block.rows.end.saturating_sub(1));
+        let logical = block.rows.end.saturating_sub(1);
+        let last = if let Some((rows, _)) = self.diff
+            && let Some(display) = rows.display_row(logical)
+            && rows.expanded_gap(logical).is_none()
+        {
+            let continuations = self.source.pages(logical).len().saturating_sub(1);
+            self.display_line(display.saturating_add(continuations))
+        } else {
+            self.line(logical)
+        };
         let x = self.code_left(column);
         let left = x + block.indent as f32 * column;
         let right = first.right() - 8.0 * self.zoom;
@@ -219,23 +273,31 @@ impl<'a> CodeCard<'a> {
     }
 
     pub(crate) fn hit(self, point: CanvasPoint, metrics: (f32, bool)) -> Option<&'a CodeBlock> {
-        let first = self.line(0);
+        let first = self.display_line(0);
         if point.y < first.origin.y || !self.bounds.contains(point) {
             return None;
         }
         let index = ((point.y - first.origin.y) / first.height).floor() as usize;
-        let block = self.source.block_at_row(index)?;
+        let logical = if let Some((rows, _)) = self.diff {
+            if !matches!(rows.rows().get(index)?, DiffRow::Code { .. }) {
+                return None;
+            }
+            rows.logical_row(index)?
+        } else {
+            index
+        };
+        let block = self.source.block_at_row(logical)?;
         self.source
             .ancestors(block)
             .find(|b| self.outline(b, metrics).contains(point))
     }
 }
 
-fn token_columns(line: &SourceLine, bytes: Range<usize>) -> Option<Range<usize>> {
+fn token_columns(chars: impl Iterator<Item = char>, bytes: Range<usize>) -> Option<Range<usize>> {
     let mut byte = 0;
     let mut col = 0;
     let mut first = None;
-    for ch in line.spans().iter().flat_map(|span| span.text().chars()) {
+    for ch in chars {
         if byte >= bytes.end || col >= TEXT_CELLS {
             break;
         }
@@ -317,7 +379,10 @@ impl CanvasView {
         let rect = scene.node(node)?;
         let camera = self.state.camera();
         let bounds = CanvasRect::from_layout(rect, camera);
-        Some(CodeCard::new(scene.source(file)?, bounds, camera.zoom()))
+        Some(
+            CodeCard::new(scene.source(file)?, bounds, camera.zoom())
+                .with_diff(scene.diff_rows(file), scene.diff_mode()),
+        )
     }
 
     /// Самый глубокий блок под указателем.

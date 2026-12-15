@@ -2,14 +2,50 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use codeview_graph::{NodeId, Projection};
 use codeview_layout::LayoutSnapshot;
-use codeview_model::FileId;
+use codeview_model::{FileId, TextRange};
 
 use crate::{
     Camera, CanvasPoint, CanvasRect, RenderEdge, SourceExcerpt, card_source::edit_row_center,
 };
 
 pub(crate) mod crowd;
+#[cfg(test)]
+mod diff_tests;
 mod lanes;
+
+type Sources = BTreeMap<FileId, Arc<SourceExcerpt>>;
+type Rows = BTreeMap<FileId, Arc<crate::DiffRows>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Anchor {
+    logical: usize,
+    display: usize,
+}
+
+impl Anchor {
+    fn resolve(
+        source: &SourceExcerpt,
+        diff: Option<&crate::DiffRows>,
+        range: TextRange,
+    ) -> Option<Self> {
+        let logical = source.reference_row(range)?;
+        let display = if let Some(rows) = diff {
+            let byte = (range.start().get() as usize).checked_sub(source.line_offset(logical)?)?;
+            rows.row_for_byte(logical, byte)
+                .or_else(|| rows.display_row(logical))?
+        } else {
+            logical
+        };
+        Some(Self { logical, display })
+    }
+
+    fn y(anchor: Option<Self>, card: CanvasRect) -> f32 {
+        anchor.map_or_else(
+            || card.center().y(),
+            |row| card.origin().y() + edit_row_center(row.display),
+        )
+    }
+}
 
 /// Мировая геометрия связей, общая для всех положений камеры одной раскладки.
 #[derive(Debug)]
@@ -30,9 +66,26 @@ impl EdgeGeometry {
     pub(crate) fn build(
         projection: &Projection,
         layout: &LayoutSnapshot,
-        sources: Option<&BTreeMap<FileId, Arc<SourceExcerpt>>>,
+        sources: Option<&Sources>,
+    ) -> Vec<Self> {
+        Self::build_diff(projection, layout, (sources, &Rows::new()))
+    }
+
+    pub(crate) fn build_diff(
+        projection: &Projection,
+        layout: &LayoutSnapshot,
+        (sources, diff): (Option<&Sources>, &Rows),
     ) -> Vec<Self> {
         let mut edges = Vec::new();
+        let anchors = |node: &NodeId| {
+            let data = match node {
+                NodeId::File(file) => sources
+                    .and_then(|sources| sources.get(file))
+                    .map(|source| (source, diff.get(file).map(AsRef::as_ref))),
+                NodeId::Folder(_) => None,
+            };
+            move |range| data.and_then(|(source, rows)| Anchor::resolve(source, rows, range))
+        };
         for edge in projection.edges() {
             let (Some(source), Some(target)) =
                 (layout.rect(edge.source()), layout.rect(edge.target()))
@@ -42,15 +95,19 @@ impl EdgeGeometry {
             let source = CanvasRect::from_world(source);
             let target = CanvasRect::from_world(target);
             let pair_count = edge.source_ranges().len();
-            let mut add_route = |source_row: Option<usize>, target_row: Option<usize>, count| {
-                let source_y = source_row.map_or_else(
-                    || source.center().y(),
-                    |row| source.origin().y() + edit_row_center(row),
+            let source_anchor = anchors(edge.source());
+            let target_anchor = anchors(edge.target());
+            let mut rows = BTreeMap::new();
+            for (source_range, target_range) in edge.source_ranges().zip(edge.target_ranges()) {
+                let key = (
+                    source_anchor(source_range),
+                    target_range.and_then(target_anchor),
                 );
-                let target_y = target_row.map_or_else(
-                    || target.center().y(),
-                    |row| target.origin().y() + edit_row_center(row),
-                );
+                *rows.entry(key).or_insert(0) += 1;
+            }
+            for ((source_row, target_row), count) in rows {
+                let source_y = Anchor::y(source_row, source);
+                let target_y = Anchor::y(target_row, target);
                 let endpoints = [
                     CanvasPoint::new(source.right(), source_y),
                     CanvasPoint::new(target.origin().x(), target_y),
@@ -62,31 +119,11 @@ impl EdgeGeometry {
                     target: edge.target().clone(),
                     count,
                     pair_count,
-                    source_row,
-                    target_row,
+                    source_row: source_row.map(|row| row.logical),
+                    target_row: target_row.map(|row| row.logical),
                     width: stroke_width(count),
                     crowd: [0; 5],
                 });
-            };
-            let source_excerpt = match edge.source() {
-                NodeId::File(file) => sources.and_then(|sources| sources.get(file)),
-                NodeId::Folder(_) => None,
-            };
-            let target_excerpt = match edge.target() {
-                NodeId::File(file) => sources.and_then(|sources| sources.get(file)),
-                NodeId::Folder(_) => None,
-            };
-            let mut rows = BTreeMap::new();
-            for (source_range, target_range) in edge.source_ranges().zip(edge.target_ranges()) {
-                let source_row =
-                    source_excerpt.and_then(|excerpt| excerpt.reference_row(source_range));
-                let target_row = target_range.and_then(|range| {
-                    target_excerpt.and_then(|excerpt| excerpt.reference_row(range))
-                });
-                *rows.entry((source_row, target_row)).or_insert(0) += 1;
-            }
-            for ((source_row, target_row), count) in rows {
-                add_route(source_row, target_row, count);
             }
         }
         let bends = lanes::offsets(edges.iter().map(|edge| edge.world.endpoints()));

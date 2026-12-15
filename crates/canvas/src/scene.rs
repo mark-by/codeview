@@ -10,6 +10,9 @@ use codeview_layout::{CodeLayout, CodeMeasurements, Extent, LayoutError, TreeMap
 use codeview_model::{FileId, RelativePath, RootRevision};
 use rstar::RTree;
 
+mod comparison;
+use comparison::Comparison;
+
 use crate::{
     CanvasPoint, CanvasRect, CanvasState, ExpansionState, LayoutFilters, Prepare, RenderSnapshot,
     SourceExcerpt, Viewport,
@@ -44,6 +47,8 @@ impl Error for CanvasSceneError {}
 /// Данные сцены, подготовленные для одной ревизии workspace.
 #[derive(Debug, Clone)]
 pub struct CanvasContent {
+    comparison: Option<crate::DiffOptions>,
+    removed: Arc<BTreeMap<FileId, Arc<SourceExcerpt>>>,
     revision: Option<RootRevision>,
     graph: Arc<StaticGraph>,
     inventory: Arc<BTreeMap<FileId, u64>>,
@@ -130,6 +135,8 @@ impl CanvasContent {
         dirty_folders: BTreeSet<FolderId>,
     ) -> Self {
         Self {
+            comparison: None,
+            removed: Arc::default(),
             revision: None,
             graph,
             inventory: Arc::default(),
@@ -142,6 +149,17 @@ impl CanvasContent {
     /// Связывает промежуточный и полный снимки одного набора исходников.
     pub fn with_revision(mut self, revision: RootRevision) -> Self {
         self.revision = Some(revision);
+        self
+    }
+
+    /// Передаёт удалённые файлы только для просмотра старых строк в сравнении.
+    pub fn with_removed(mut self, removed: BTreeMap<FileId, Arc<SourceExcerpt>>) -> Self {
+        self.removed = Arc::new(removed);
+        self
+    }
+
+    pub(crate) fn with_comparison(mut self, options: Option<crate::DiffOptions>) -> Self {
+        self.comparison = options;
         self
     }
 
@@ -161,6 +179,8 @@ impl CanvasContent {
 /// Владелец graph/layout caches и последнего GPUI-независимого кадра.
 #[derive(Debug)]
 pub struct CanvasScene {
+    comparison: Comparison,
+    removed: Arc<BTreeMap<FileId, Arc<SourceExcerpt>>>,
     pub(crate) revision: Option<RootRevision>,
     graph: Arc<StaticGraph>,
     inventory: Arc<BTreeMap<FileId, u64>>,
@@ -207,6 +227,8 @@ impl CanvasScene {
 
     pub(crate) fn content(&self) -> CanvasContent {
         CanvasContent {
+            comparison: None,
+            removed: Arc::clone(&self.removed),
             revision: self.revision,
             graph: Arc::clone(&self.graph),
             inventory: Arc::clone(&self.inventory),
@@ -226,6 +248,8 @@ impl CanvasScene {
         viewport: Viewport,
     ) -> Result<Self, CanvasSceneError> {
         let CanvasContent {
+            comparison,
+            removed,
             revision,
             graph,
             inventory,
@@ -235,8 +259,11 @@ impl CanvasScene {
         } = content;
         let projection_options = ProjectionOptions::default();
         let projection = StaticGraph::default().project(&projection_options);
-        let code_measurements = measure_code(&graph, &sources);
+        let comparison = Comparison::prepare(comparison, &sources, &removed);
+        let code_measurements = measure_code(&graph, &sources, &comparison);
         let mut scene = Self {
+            comparison,
+            removed,
             revision,
             graph,
             inventory,
@@ -290,7 +317,11 @@ impl CanvasScene {
             self.spatial = spatial_nodes(&self.projection, layout);
             self.folder_frames = FolderFrames::new(&self.projection, self.mode);
             let sources = (self.mode == CanvasMode::Graph).then_some(self.sources.as_ref());
-            let mut edges = EdgeGeometry::build(&self.projection, layout, sources);
+            let mut edges = if self.comparison.rows.is_empty() || sources.is_none() {
+                EdgeGeometry::build(&self.projection, layout, sources)
+            } else {
+                EdgeGeometry::build_diff(&self.projection, layout, (sources, &self.comparison.rows))
+            };
             if !self.visibility.hidden_dependencies.is_empty() {
                 edges.retain(|edge| {
                     let [(source, _), _] = edge.row_endpoints();
@@ -308,7 +339,11 @@ impl CanvasScene {
             layout,
             spatial: &self.spatial,
             edges: &self.edges,
-            sources: &self.sources,
+            sources: self
+                .comparison
+                .visible_sources
+                .as_ref()
+                .unwrap_or(&self.sources),
             hidden_code: &self.visibility.hidden_code,
             root_names: &self.visibility.names,
             dirty_folders: &self.dirty_folders,
@@ -336,7 +371,10 @@ impl CanvasScene {
         }
         let options = match self.mode {
             CanvasMode::Graph => projection_options(
-                self.graph.files().keys(),
+                self.graph
+                    .files()
+                    .keys()
+                    .chain(self.comparison.removed.keys()),
                 state,
                 (&self.visibility, self.visibility.changed_files.as_deref()),
             ),
@@ -353,7 +391,9 @@ impl CanvasScene {
                 .is_none_or(|(mode, _, _)| *mode != self.mode)
         {
             self.projection = match self.mode {
-                CanvasMode::Graph => self.graph.project(&options),
+                CanvasMode::Graph => self
+                    .graph
+                    .project_with_inventory(&options, &self.comparison.removed),
                 CanvasMode::TreeMap => self.graph.project_with_inventory(&options, &self.inventory),
             };
             self.projection_options = options;
@@ -425,21 +465,28 @@ const MIN_WIDTH: u32 = 160;
 fn measure_code(
     graph: &StaticGraph,
     sources: &BTreeMap<FileId, Arc<SourceExcerpt>>,
+    comparison: &Comparison,
 ) -> CodeMeasurements {
     let header_height = HEADER + CARD_BORDERS;
     let fallback = Extent::new(MIN_WIDTH, header_height);
-    let mut measurements = CodeMeasurements::reference(fallback, EDIT_WIDTH);
-    for file in graph.files().keys() {
+    let width = comparison.width();
+    let mut measurements = CodeMeasurements::reference(fallback, width);
+    for file in graph.files().keys().chain(comparison.removed.keys()) {
         let name_width = label_width(file.path().as_str(), BODY_INSETS);
-        let size = sources.get(file).map_or_else(
-            || Extent::new(name_width.max(MIN_WIDTH), header_height),
-            |source| edit_size(source.lines().len()),
-        );
+        let size = if let Some(rows) = comparison.rows.get(file) {
+            edit_size(rows.rows().len(), width)
+        } else {
+            sources.get(file).map_or_else(
+                || Extent::new(name_width.max(MIN_WIDTH), header_height),
+                |source| edit_size(source.lines().len(), EDIT_WIDTH),
+            )
+        };
         measurements.set_size(NodeId::File(file.clone()), size);
     }
     for folder in graph
         .files()
         .keys()
+        .chain(comparison.removed.keys())
         .flat_map(folders)
         .collect::<BTreeSet<_>>()
     {

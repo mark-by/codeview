@@ -1,5 +1,9 @@
 use std::{ops::Range, sync::Arc};
 
+use codeview_model::FileId;
+
+use crate::diff::{Comparison, DiffHunk, DiffOptions, DiffRows};
+
 mod palette;
 mod syntax;
 mod visual_rows;
@@ -122,6 +126,17 @@ impl SourceLine {
     pub fn spans(&self) -> &[SourceSpan] {
         &self.spans
     }
+
+    pub(crate) fn fragment_text(&self) -> Arc<str> {
+        match self.spans() {
+            [span] => Arc::clone(&span.text),
+            spans => spans
+                .iter()
+                .map(SourceSpan::text)
+                .collect::<String>()
+                .into(),
+        }
+    }
 }
 
 /// Изменение существующей строки исходника относительно Git HEAD.
@@ -142,6 +157,7 @@ pub struct SourceExcerpt {
     changes: Box<[(Range<usize>, LineChange)]>,
     change_counts: (usize, usize),
     new_file: bool,
+    comparison: Option<Arc<Comparison>>,
     pub(crate) blocks: Box<[crate::CodeBlock]>,
 }
 
@@ -179,6 +195,7 @@ impl SourceExcerpt {
             changes: Box::default(),
             change_counts: (0, 0),
             new_file: false,
+            comparison: None,
             blocks: Box::default(),
         }
     }
@@ -186,6 +203,19 @@ impl SourceExcerpt {
     /// Строки в порядке исходника.
     pub fn lines(&self) -> &[SourceLine] {
         &self.lines
+    }
+
+    /// Прикрепляет базовую версию и упорядоченные блоки изменений без строк контекста.
+    #[must_use]
+    pub fn with_diff(mut self, base: Option<Arc<str>>, hunks: Vec<DiffHunk>) -> Self {
+        self.comparison = Some(Arc::new(Comparison::new(base, hunks)));
+        self
+    }
+
+    /// Готовит строки сравнения в фоновом потоке вызывающей стороны.
+    /// В режиме Changes без сворачивания карточка использует обычный исходник.
+    pub fn project_diff(&self, file: &FileId, options: &DiffOptions) -> Option<DiffRows> {
+        DiffRows::project(self, self.comparison.as_deref(), (file, options))
     }
 
     pub(crate) fn pages(&self, logical: usize) -> Range<usize> {

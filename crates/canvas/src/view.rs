@@ -15,6 +15,7 @@ use crate::edge::EdgeView;
 use crate::interaction::DragState;
 use crate::node::render_node;
 use crate::surface::CanvasSurface;
+mod comparison;
 use crate::{
     CanvasCommand, CanvasContent, CanvasMode, CanvasPoint, CanvasScene, CanvasState, CanvasTool,
     CodeRow, Selection, Viewport, graph_labels,
@@ -73,6 +74,7 @@ pub struct CanvasView {
     pending_visibility: Option<crate::CanvasVisibility>,
     auto_fit: bool,
     diff_visible: bool,
+    diff_options: crate::DiffOptions,
 }
 
 impl std::fmt::Debug for CanvasView {
@@ -109,14 +111,7 @@ impl CanvasView {
             pending_visibility: None,
             auto_fit: true,
             diff_visible: false,
-        }
-    }
-
-    /// Показывает или скрывает Git-метки во всех карточках без перестройки сцены.
-    pub fn set_diff_visible(&mut self, enabled: bool, cx: &mut Context<'_, Self>) {
-        if self.diff_visible != enabled {
-            self.diff_visible = enabled;
-            cx.notify();
+            diff_options: Default::default(),
         }
     }
 
@@ -205,6 +200,9 @@ impl CanvasView {
                 self.status = CanvasStatus::Ready;
                 self.error = None;
                 self.publish_scene(scene, cx);
+                if self.comparison_options().is_some() {
+                    self.refresh_comparison(cx);
+                }
             }
             Err(error) => self.set_error(error.to_string(), cx),
         }
@@ -245,7 +243,10 @@ impl CanvasView {
             return;
         };
         self.pending_visibility = Some(visibility.clone());
-        let content = scene.content().with_visibility(visibility);
+        let content = scene
+            .content()
+            .with_visibility(visibility)
+            .with_comparison(self.comparison_options());
         let mode = scene.mode();
         let viewport = self.viewport;
         let mut state = CanvasState::default();
@@ -266,7 +267,7 @@ impl CanvasView {
                         view.scene = Some(prepared);
                         if view.auto_fit {
                             view.fit_all(cx);
-                        } else {
+                        } else if !view.replay_pending_navigation(cx) {
                             view.refresh(cx);
                         }
                     }
@@ -502,7 +503,19 @@ impl CanvasView {
                     .nodes()
                     .iter()
                     .filter(|node| is_backplate(node))
-                    .map(|node| render_node(node, (None, None, self.diff_visible), cx)),
+                    .map(|node| {
+                        render_node(
+                            node,
+                            (
+                                None,
+                                None,
+                                self.diff_visible,
+                                self.diff_options.highlight,
+                                None,
+                            ),
+                            cx,
+                        )
+                    }),
             )
             .child(self.edge_view.clone())
             .children(
@@ -515,6 +528,8 @@ impl CanvasView {
                             self.code_targets.as_ref(),
                             self.highlight_for(node.id()),
                             self.diff_visible,
+                            self.diff_options.highlight,
+                            self.comparison_paint(node, cx),
                         );
                         render_node(node, layers, cx)
                     }),

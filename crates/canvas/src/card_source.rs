@@ -182,6 +182,7 @@ struct CardSource {
     strips: bool,
     graph: bool,
     diff_visible: bool,
+    highlight_changes: bool,
     font: Font,
     font_size: Pixels,
     targets: Option<(FileId, CodeTargets)>,
@@ -384,7 +385,8 @@ impl CardSource {
             } else {
                 geometry.change_mark(range.clone())
             };
-            if bounds.size.width > px(0.0) && bounds.size.height > px(0.0) {
+            if self.highlight_changes && bounds.size.width > px(0.0) && bounds.size.height > px(0.0)
+            {
                 frame.marks.push((
                     bounds,
                     if self.strips {
@@ -486,7 +488,7 @@ pub(super) struct GraphSource {
 
 pub(super) fn render(
     source: Arc<SourceExcerpt>,
-    (graph, diff_visible): (Option<GraphSource>, bool),
+    (graph, diff_visible, highlight_changes): (Option<GraphSource>, bool, bool),
     cx: &App,
 ) -> impl IntoElement {
     let is_graph = graph.is_some();
@@ -510,6 +512,7 @@ pub(super) fn render(
         strips,
         graph: is_graph,
         diff_visible,
+        highlight_changes,
         font: font(cx.theme().mono_font_family.clone()),
         font_size: cx.theme().mono_font_size * zoom,
         targets,

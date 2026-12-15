@@ -21,11 +21,8 @@ pub(crate) fn edit_row_center(index: usize) -> f32 {
     (EDIT_ROW as f32).mul_add(index as f32 + 0.5, EDIT_TOP - 1.0)
 }
 
-pub(crate) fn edit_size(lines: usize) -> codeview_layout::Extent {
-    codeview_layout::Extent::measured(
-        f64::from(EDIT_WIDTH),
-        (lines as f64 + EXTRA_ROWS) * EDIT_ROW,
-    )
+pub(crate) fn edit_size(lines: usize, width: u32) -> codeview_layout::Extent {
+    codeview_layout::Extent::measured(f64::from(width), (lines as f64 + EXTRA_ROWS) * EDIT_ROW)
 }
 
 pub(crate) const fn column_advance(ch: char, column: usize) -> usize {

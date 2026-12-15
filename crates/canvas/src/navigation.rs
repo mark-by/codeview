@@ -2,12 +2,15 @@ use std::ops::Range;
 
 use codeview_graph::NodeId;
 use codeview_model::Location;
-use gpui_kit::{Context, component::ActiveTheme};
+use gpui_kit::{Context, component::ActiveTheme, font};
 
 use crate::{
     CanvasDelta, CanvasMode, CanvasRect, CanvasScene, CanvasView, CodeCard, SourceExcerpt,
     camera::FitArea, card_source, scene::folders,
 };
+
+#[cfg(test)]
+mod diff_tests;
 
 pub(crate) struct Navigation {
     location: Location,
@@ -49,6 +52,16 @@ impl Highlight {
 }
 
 impl CanvasView {
+    fn defer_navigation(&mut self, location: &Location) {
+        self.navigation = Some(Navigation {
+            location: location.clone(),
+            highlight: None,
+        });
+        self.state
+            .selection_mut()
+            .replace_file(location.file().clone());
+    }
+
     /// Центрирует строку по вертикали. По горизонтали показывает весь файл, если он помещается.
     pub fn reveal_location(&mut self, location: &Location, cx: &mut Context<'_, Self>) {
         self.clear_navigation_highlight(cx);
@@ -62,11 +75,7 @@ impl CanvasView {
         let file = location.file();
         let Some(source) = scene.source(file) else {
             if scene.revision.is_some() {
-                self.navigation = Some(Navigation {
-                    location: location.clone(),
-                    highlight: None,
-                });
-                self.state.selection_mut().replace_file(file.clone());
+                self.defer_navigation(location);
                 self.refresh(cx);
             }
             return;
@@ -74,6 +83,14 @@ impl CanvasView {
         let Some(highlight) = Highlight::resolve(source, location) else {
             return;
         };
+        if let Some(start) = scene
+            .diff_rows(file)
+            .and_then(|rows| rows.expanded_gap(highlight.row))
+        {
+            self.defer_navigation(location);
+            self.expand_diff_gap((file.clone(), start), cx);
+            return;
+        }
         let node = NodeId::File(file.clone());
         for folder in folders(file) {
             self.state.expansion_mut().expand(folder);
@@ -85,7 +102,11 @@ impl CanvasView {
             return;
         };
         let bounds = CanvasRect::from_world(rect);
-        let row = CodeCard::new(source, bounds, 1.).line(highlight.row);
+        let diff = scene.diff_rows(file);
+        let card = CodeCard::new(source, bounds, 1.).with_diff(diff, scene.diff_mode());
+        let Some(row) = card.at(location.range().start()) else {
+            return;
+        };
         let camera = self.state.camera_mut();
         camera.fit_in(row, FitArea::new(self.viewport, self.workspace_file_width));
         let readable = crate::node::SOURCE_GLYPH_THRESHOLD / cx.theme().mono_font_size;
@@ -93,13 +114,28 @@ impl CanvasView {
             camera.zoom_at(self.viewport.bounds().center(), readable / camera.zoom());
         }
         let screen = bounds.to_screen(camera);
-        if screen.width() > self.viewport.width()
-            && let Some(span) =
-                card_source::match_span((source, highlight), (screen, camera.zoom()), cx)
-            && (span.start < 0. || span.end > self.viewport.width())
-        {
-            let center = span.start.midpoint(span.end);
-            camera.pan_by(CanvasDelta::new(self.viewport.width() * 0.5 - center, 0.));
+        if screen.width() > self.viewport.width() {
+            let zoom = camera.zoom();
+            let span = if diff.is_some() {
+                let system = cx.text_system();
+                let font = font(cx.theme().mono_font_family.clone());
+                let size = cx.theme().mono_font_size * zoom;
+                let column = system
+                    .advance(system.resolve_font(&font), size, '0')
+                    .map_or(size * 0.6, |advance| advance.width);
+                CodeCard::new(source, screen, zoom)
+                    .with_diff(diff, scene.diff_mode())
+                    .token(location.range(), f32::from(column))
+                    .map(|token| token.origin().x()..token.right())
+            } else {
+                card_source::match_span((source, highlight), (screen, zoom), cx)
+            };
+            if let Some(span) = span
+                && (span.start < 0. || span.end > self.viewport.width())
+            {
+                let center = span.start.midpoint(span.end);
+                camera.pan_by(CanvasDelta::new(self.viewport.width() * 0.5 - center, 0.));
+            }
         }
         self.navigation = Some(Navigation {
             location: location.clone(),
@@ -130,18 +166,29 @@ impl CanvasView {
         }
     }
 
+    pub(crate) fn replay_pending_navigation(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let Some(nav) = self
+            .navigation
+            .as_ref()
+            .filter(|nav| nav.highlight.is_none())
+        else {
+            return false;
+        };
+        let location = nav.location.clone();
+        self.reveal_location(&location, cx);
+        self.navigation.is_some()
+    }
+
     pub(crate) fn publish_scene(&mut self, scene: CanvasScene, cx: &mut Context<'_, Self>) {
         let same_revision = scene.revision.is_some()
             && self.scene.as_ref().and_then(|s| s.revision) == scene.revision;
         self.scene = Some(scene);
-        if same_revision && let Some(nav) = &self.navigation {
-            if nav.highlight.is_some() {
+        if same_revision {
+            if self.has_navigation_highlight() {
                 self.refresh(cx);
                 return;
             }
-            let location = nav.location.clone();
-            self.reveal_location(&location, cx);
-            if self.navigation.is_some() {
+            if self.replay_pending_navigation(cx) {
                 return;
             }
         }
