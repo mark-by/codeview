@@ -28,6 +28,7 @@ actions!(
         ShowLocalFiles,
         ShowWorkspace,
         ShowSavedViews,
+        ShowLenses,
         ShowChanges,
         ShowHistory,
         ShowNotes,
@@ -43,6 +44,7 @@ pub(super) enum NavigationSection {
     LocalFiles,
     Workspace,
     SavedViews,
+    Lenses,
     Changes,
     History,
     FindInCode,
@@ -78,6 +80,7 @@ pub struct CodeView {
     pub(super) servers: BTreeMap<Language, ServerState>,
     pub(super) lsp: Option<Arc<LspWorkspace>>,
     pub(super) source_graph: Arc<codeview_graph::StaticGraph>,
+    pub(super) lenses: crate::lenses::Lenses,
     pub(crate) changes: crate::changes::Changes,
     pub(crate) history: crate::history::History,
     pub(super) documents: BTreeMap<codeview_model::FileId, Arc<str>>,
@@ -184,6 +187,7 @@ impl CodeView {
                 view.select_block(event, cx);
             }),
             cx.observe(&canvas, |view, _, cx| {
+                view.sync_lens(cx);
                 view.synchronize_symbol_selection(cx);
                 if !view.file_query.read(cx).value().is_empty()
                     && view.searched_file != view.selected_file(cx)
@@ -220,6 +224,7 @@ impl CodeView {
             servers: BTreeMap::new(),
             lsp: None,
             source_graph: Arc::default(),
+            lenses: Default::default(),
             changes: Default::default(),
             history: Default::default(),
             documents: BTreeMap::new(),

@@ -17,6 +17,7 @@ mod geometry;
 mod graph_labels;
 mod index;
 mod interaction;
+mod lens;
 mod navigation;
 mod node;
 mod palette;
@@ -41,6 +42,7 @@ pub use diff::{DiffCell, DiffHunk, DiffKind, DiffMode, DiffOptions, DiffRow, Dif
 pub use expansion::{ExpansionState, FolderId};
 pub use filter::{CanvasFilters, DisplayFilters, LayoutFilters};
 pub use geometry::{CanvasPoint, CanvasRect, Viewport};
+pub use lens::{CanvasLens, LensMetric};
 pub use primitives::{NodeDetail, RenderEdge, RenderNode};
 pub use scene::{CanvasContent, CanvasMode, CanvasScene, CanvasSceneError, CanvasVisibility};
 pub use selection::Selection;

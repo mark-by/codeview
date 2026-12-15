@@ -13,7 +13,7 @@ use crate::camera::FitArea;
 use crate::card_source::{CodeTargetLayer, CodeTargets};
 use crate::edge::EdgeView;
 use crate::interaction::DragState;
-use crate::node::render_node;
+use crate::node::{NodeLayers, render_node};
 use crate::surface::CanvasSurface;
 mod comparison;
 mod note_anchor;
@@ -70,6 +70,7 @@ pub struct CanvasView {
     pub(super) focus_handle: FocusHandle,
     pub(super) shortcut_labels: BTreeMap<CanvasCommand, SharedString>,
     pub(crate) code_targets: Option<CodeTargets>,
+    lens: Option<crate::CanvasLens>,
     edge_view: Entity<EdgeView>,
     bundle_wait: Option<(crate::index::PendingBand, Task<()>)>,
     visibility_task: Option<Task<()>>,
@@ -108,6 +109,7 @@ impl CanvasView {
             focus_handle,
             shortcut_labels: BTreeMap::new(),
             code_targets: None,
+            lens: None,
             edge_view: cx.new(|cx| EdgeView::new(cx)),
             bundle_wait: None,
             visibility_task: None,
@@ -117,6 +119,19 @@ impl CanvasView {
             diff_visible: false,
             diff_options: Default::default(),
         }
+    }
+
+    /// Меняет только окраску силуэтов, не пересчитывая сцену и камеру.
+    pub fn set_lens(&mut self, lens: Option<crate::CanvasLens>, cx: &mut Context<'_, Self>) {
+        if self.lens.is_some() || lens.is_some() {
+            self.lens = lens;
+            cx.notify();
+        }
+    }
+
+    /// Возвращает готовую шкалу для легенды.
+    pub const fn lens(&self) -> Option<&crate::CanvasLens> {
+        self.lens.as_ref()
     }
 
     /// Проверяет, включены ли Git-метки на холсте.
@@ -512,13 +527,11 @@ impl CanvasView {
                     .map(|node| {
                         render_node(
                             node,
-                            (
-                                None,
-                                None,
-                                self.diff_visible,
-                                self.diff_options.highlight,
-                                None,
-                            ),
+                            NodeLayers {
+                                diff_visible: self.diff_visible,
+                                highlight_changes: self.diff_options.highlight,
+                                ..NodeLayers::default()
+                            },
                             cx,
                         )
                     }),
@@ -530,13 +543,14 @@ impl CanvasView {
                     .iter()
                     .filter(|node| !is_backplate(node))
                     .map(|node| {
-                        let layers = (
-                            self.code_targets.as_ref(),
-                            self.highlight_for(node.id()),
-                            self.diff_visible,
-                            self.diff_options.highlight,
-                            self.comparison_paint(node, cx),
-                        );
+                        let layers = NodeLayers {
+                            targets: self.code_targets.as_ref(),
+                            highlight: self.highlight_for(node.id()),
+                            diff_visible: self.diff_visible,
+                            highlight_changes: self.diff_options.highlight,
+                            comparison: self.comparison_paint(node, cx),
+                            lens: self.lens.as_ref(),
+                        };
                         render_node(node, layers, cx)
                     }),
             )

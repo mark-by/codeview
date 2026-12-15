@@ -36,6 +36,11 @@ impl Render for CodeView {
                 }),
             )
             .on_action(
+                cx.listener(|view, _: &super::shell::ShowLenses, window, cx| {
+                    view.action(AppCommand::ShowLenses, window, cx);
+                }),
+            )
+            .on_action(
                 cx.listener(|view, _: &super::shell::ShowSavedViews, window, cx| {
                     view.action(AppCommand::ShowSavedViews, window, cx);
                 }),
@@ -123,6 +128,7 @@ impl Render for CodeView {
                                     .min_h_0()
                                     .overflow_hidden()
                                     .child(self.canvas.clone())
+                                    .children(self.lens_legend(cx))
                                     .children(self.render_map_symbol_targets(cx))
                                     .children(self.render_symbol_layer(window, cx))
                                     .children(self.render_symbol_card(cx))

@@ -28,6 +28,7 @@ impl CodeView {
             !matches!(
                 self.navigation,
                 NavigationSection::SavedViews
+                    | NavigationSection::Lenses
                     | NavigationSection::Changes
                     | NavigationSection::History
             ),
@@ -47,6 +48,7 @@ impl CodeView {
         );
         let sidebar = match self.navigation {
             NavigationSection::SavedViews => sidebar.child(self.saved_views_panel(cx)),
+            NavigationSection::Lenses => sidebar.child(self.lenses_panel(cx)),
             NavigationSection::Changes => sidebar.child(self.changes_panel(cx)),
             NavigationSection::History => sidebar.child(self.history_panel(cx)),
             NavigationSection::Workspace => sidebar.child(self.workspace_panel(cx)),

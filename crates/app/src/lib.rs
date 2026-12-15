@@ -10,6 +10,7 @@ mod file_tree;
 mod git_lines;
 mod history;
 mod indexing;
+mod lenses;
 mod lsp_workspace;
 mod managed_server;
 mod mcp;

@@ -28,6 +28,7 @@ mod context_actions;
 mod context_menu;
 mod file_tree;
 mod history;
+mod lenses;
 mod mcp;
 mod note_explanations;
 mod note_links;

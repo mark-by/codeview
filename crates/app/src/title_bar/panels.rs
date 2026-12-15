@@ -64,6 +64,11 @@ pub(super) fn panels_menu(view: &CodeView, cx: &mut Context<'_, CodeView>) -> im
                 )
                 .menu_with_check("Notes", view_notes, Box::new(crate::shell::ShowNotes))
                 .menu_with_check(
+                    "Lenses",
+                    navigation == NavigationSection::Lenses,
+                    Box::new(crate::shell::ShowLenses),
+                )
+                .menu_with_check(
                     "Saved views",
                     navigation == NavigationSection::SavedViews,
                     Box::new(ShowSavedViews),

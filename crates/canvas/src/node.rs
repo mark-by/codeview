@@ -41,20 +41,38 @@ fn is_overview(graph_zoom: Option<f32>, font_size: Pixels) -> bool {
     graph_zoom.is_some_and(|zoom| font_size * zoom < SOURCE_GLYPH_THRESHOLD)
 }
 
-pub(crate) fn render_node(
+#[derive(Default)]
+pub(super) struct NodeLayers<'a> {
+    pub targets: Option<&'a CodeTargets>,
+    pub highlight: Option<crate::navigation::Highlight>,
+    pub diff_visible: bool,
+    pub highlight_changes: bool,
+    pub comparison: Option<crate::diff_paint::DiffPaint>,
+    pub lens: Option<&'a crate::CanvasLens>,
+}
+
+pub(super) fn render_node(
     node: &RenderNode,
-    (targets, highlight, diff_visible, highlight_changes, comparison): (
-        Option<&CodeTargets>,
-        Option<crate::navigation::Highlight>,
-        bool,
-        bool,
-        Option<crate::diff_paint::DiffPaint>,
-    ),
+    layers: NodeLayers<'_>,
     cx: &App,
 ) -> impl IntoElement + 'static {
+    let NodeLayers {
+        targets,
+        highlight,
+        diff_visible,
+        highlight_changes,
+        comparison,
+        lens,
+    } = layers;
     let bounds = node.bounds();
     let file_colour = match node.id() {
-        NodeId::File(file) => Some(crate::palette::file_colour(file.path().as_str())),
+        NodeId::File(file) => {
+            let silhouette = match node.graph_zoom {
+                Some(_) => solid(bounds),
+                None => node.detail() == NodeDetail::Block,
+            };
+            Some(file_colour(file, lens.filter(|_| silhouette)))
+        }
         NodeId::Folder(_) => None,
     };
     let (border, background) = node_colors(node, (file_colour, diff_visible), cx);
@@ -116,6 +134,11 @@ pub(crate) fn render_node(
                 },
             )
     }
+}
+
+pub(super) fn file_colour(file: &codeview_model::FileId, lens: Option<&crate::CanvasLens>) -> Hsla {
+    lens.and_then(|lens| lens.colour(file))
+        .unwrap_or_else(|| crate::palette::file_colour(file.path().as_str()))
 }
 
 fn node_colors(
