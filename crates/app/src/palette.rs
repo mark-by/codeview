@@ -26,9 +26,7 @@ impl CodeView {
         if self.commands.is_none() || window.has_active_dialog(cx) {
             return;
         }
-        if window.focused(cx).is_none() {
-            self.focus_handle.focus(window, cx);
-        }
+        self.focus_handle.focus(window, cx);
         let owner = cx.weak_entity();
         let state = cx.new(|cx| CommandState::new(window, cx));
         let focus = state.clone();
@@ -50,7 +48,7 @@ impl CodeView {
                             .child(
                                 owner
                                     .read(cx)
-                                    .command_palette(&state, owner.downgrade(), cx),
+                                    .command_palette((&state, owner.downgrade()), cx),
                             ),
                     )
                 })
@@ -64,8 +62,7 @@ impl CodeView {
 
     fn command_palette(
         &self,
-        state: &Entity<CommandState>,
-        owner: WeakEntity<Self>,
+        (state, owner): (&Entity<CommandState>, WeakEntity<Self>),
         cx: &App,
     ) -> Command {
         let context = self.command_context(ORIGIN);
@@ -76,10 +73,8 @@ impl CodeView {
         let (ids, items): (Vec<_>, Vec<_>) = descriptors
             .map(|descriptor| {
                 let id = descriptor.id();
-                (
-                    id.clone(),
-                    command_item(descriptor, self.command_enabled(id, &context, cx)),
-                )
+                let disabled_reason = self.command_disabled_reason(id, (&context, cx));
+                (id.clone(), command_item(descriptor, disabled_reason))
             })
             .unzip();
 
@@ -89,36 +84,44 @@ impl CodeView {
             .items(items)
             .on_confirm(move |index, window, cx| {
                 let Some(id) = ids.get(index.row) else { return };
-                let _ = owner.update(cx, |view, cx| {
+                if let Err(error) = owner.update(cx, |view, cx| {
                     if view.command_enabled(id, &view.command_context(ORIGIN), cx) {
                         window.close_dialog(cx);
                         view.dispatch_id(id, ORIGIN, window, cx);
                     }
-                });
+                }) {
+                    tracing::debug!(%error, "Палитра закрыта до подтверждения команды");
+                }
             })
             .footer(|_, _, cx| {
                 h_flex()
+                    .w_full()
+                    .justify_between()
                     .gap_3()
                     .px_2()
                     .py_2()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child("↑ ↓ Navigate")
-                    .child("↵ Run")
-                    .child("Esc Close")
+                    .child(h_flex().gap_3().child("Enter Run").child("Esc Close"))
             })
     }
 }
 
-fn command_item(descriptor: &CommandDescriptor, enabled: bool) -> CommandItem {
+fn command_item(
+    descriptor: &CommandDescriptor,
+    disabled_reason: Option<&'static str>,
+) -> CommandItem {
     let title: SharedString = descriptor.title().to_owned().into();
-    let detail: Option<SharedString> = if enabled {
-        descriptor
-            .shortcut()
-            .map(|shortcut| shortcut.to_owned().into())
-    } else {
-        Some("Unavailable".into())
-    };
+    let scope = command_scope(descriptor.id());
+    let detail = disabled_reason
+        .map(str::to_owned)
+        .or_else(|| descriptor.shortcut().map(str::to_owned));
+    let accessible_name = detail.as_ref().map_or_else(
+        || format!("{title} — {scope}"),
+        |detail| format!("{title} — {scope} — {detail}"),
+    );
+    let row_id: SharedString = format!("palette-command:{}", descriptor.id()).into();
     CommandItem::new()
         .label(title.clone())
         .keywords(
@@ -128,18 +131,45 @@ fn command_item(descriptor: &CommandDescriptor, enabled: bool) -> CommandItem {
                 .split(['.', '_'])
                 .map(str::to_owned),
         )
-        .disabled(!enabled)
+        .disabled(disabled_reason.is_some())
         .child(move |_, cx| {
             h_flex()
+                .id(row_id.clone())
+                .aria_label(accessible_name.clone())
+                .test_support()
                 .w_full()
                 .gap_3()
                 .justify_between()
-                .child(title.clone())
-                .children(detail.iter().cloned().map(|detail| {
-                    div()
+                .child(div().min_w_0().truncate().child(title.clone()))
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .gap_2()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(detail)
-                }))
+                        .child(scope.clone())
+                        .children(
+                            detail
+                                .iter()
+                                .cloned()
+                                .map(|detail| h_flex().gap_2().child("·").child(detail)),
+                        ),
+                )
         })
 }
+
+fn command_scope(id: &codeview_commands::CommandId) -> SharedString {
+    let namespace = id.as_str().split('.').next().unwrap_or_default();
+    let mut characters = namespace.chars();
+    let Some(first) = characters.next() else {
+        return SharedString::default();
+    };
+    first
+        .to_uppercase()
+        .chain(characters)
+        .collect::<String>()
+        .into()
+}
+
+#[cfg(test)]
+mod tests;
