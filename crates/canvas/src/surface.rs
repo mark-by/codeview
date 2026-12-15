@@ -1,6 +1,6 @@
 use gpui_kit::*;
 
-use crate::{CanvasPoint, CanvasView};
+use crate::{CanvasPoint, CanvasView, interaction::DragState};
 
 pub(crate) struct CanvasSurface {
     content: AnyElement,
@@ -167,6 +167,12 @@ fn register_events(
             let inside = hitbox.is_hovered(window);
             let handled = view.update(cx, |canvas, cx| {
                 if phase.capture() {
+                    // Дочерний элемент может остановить всплытие после смещения мыши.
+                    if let Some(DragState::Context { start, position }) = canvas.drag
+                        && event.position != position
+                    {
+                        canvas.drag = Some(DragState::Pan { last: start });
+                    }
                     if event.pressed_button.is_none() || canvas.drag.is_none() {
                         canvas.hover_pointer((inside.then_some(point), window), cx);
                     } else {
@@ -196,12 +202,12 @@ fn register_events(
     });
     window.on_mouse_event({
         let view = view.clone();
-        move |event: &MouseUpEvent, phase, _, cx| {
+        move |event: &MouseUpEvent, phase, window, cx| {
             if !phase.bubble() {
                 return;
             }
             if view
-                .update(cx, |canvas, cx| canvas.pointer_up(event.button, cx))
+                .update(cx, |canvas, cx| canvas.pointer_up((event, window), cx))
                 .is_ok_and(|handled| handled)
             {
                 cx.stop_propagation();

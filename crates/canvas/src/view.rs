@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::camera::FitArea;
-use crate::card_source::CodeTargets;
+use crate::card_source::{CodeTargetLayer, CodeTargets};
 use crate::edge::EdgeView;
 use crate::interaction::DragState;
 use crate::node::render_node;
@@ -69,7 +69,7 @@ pub struct CanvasView {
     pub(crate) drag: Option<DragState>,
     pub(crate) pointer: Option<CanvasPoint>,
     pub(super) focus_handle: FocusHandle,
-    code_targets: Option<CodeTargets>,
+    pub(crate) code_targets: Option<CodeTargets>,
     edge_view: Entity<EdgeView>,
     bundle_wait: Option<(crate::index::PendingBand, Task<()>)>,
     visibility_task: Option<Task<()>>,
@@ -119,7 +119,7 @@ impl CanvasView {
         mut self,
         targets: impl Fn(&FileId, CodeRow<'_>, &App) -> Vec<(Range<usize>, AnyElement)> + 'static,
     ) -> Self {
-        self.code_targets = Some(Rc::new(targets));
+        self.code_targets = Some(Rc::new(CodeTargetLayer::new(Box::new(targets))));
         self
     }
 
@@ -424,6 +424,9 @@ impl CanvasView {
             return None;
         }
         let snapshot = self.scene.as_ref()?.snapshot().clone();
+        if let Some(targets) = &self.code_targets {
+            targets.begin_frame();
+        }
         let is_backplate = |node: &crate::RenderNode| {
             node.graph_zoom.is_some()
                 && matches!(node.id(), NodeId::Folder(_))

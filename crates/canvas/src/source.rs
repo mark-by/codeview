@@ -204,7 +204,8 @@ impl SourceExcerpt {
         starts.get(index).copied()
     }
 
-    pub(crate) fn reference_row(&self, range: codeview_model::TextRange) -> Option<usize> {
+    /// Возвращает индекс первой строки диапазона с нуля, если диапазон входит в исходник.
+    pub fn reference_row(&self, range: codeview_model::TextRange) -> Option<usize> {
         let (&end, starts) = self.line_offsets.split_last()?;
         let byte = range.start().get() as usize;
         if byte >= end || range.end().get() as usize > end {

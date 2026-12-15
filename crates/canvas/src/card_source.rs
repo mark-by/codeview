@@ -1,6 +1,6 @@
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
-use codeview_model::FileId;
+use codeview_model::{ByteOffset, FileId};
 use gpui_kit::{component::ActiveTheme, *};
 use smallvec::SmallVec;
 
@@ -18,8 +18,51 @@ pub(crate) use geometry::{
 };
 use geometry::{SourceGeometry, SourceRows};
 
-pub(crate) type CodeTargets =
-    Rc<dyn Fn(&FileId, CodeRow<'_>, &App) -> Vec<(Range<usize>, AnyElement)>>;
+type RenderTargets = dyn Fn(&FileId, CodeRow<'_>, &App) -> Vec<(Range<usize>, AnyElement)>;
+
+pub(crate) type CodeTargets = Rc<CodeTargetLayer>;
+
+pub(crate) struct CodeTargetLayer {
+    render: Box<RenderTargets>,
+    visible: RefCell<Vec<(Bounds<Pixels>, ByteOffset)>>,
+}
+
+impl CodeTargetLayer {
+    pub(crate) const fn new(render: Box<RenderTargets>) -> Self {
+        Self {
+            render,
+            visible: RefCell::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn begin_frame(&self) {
+        self.visible.borrow_mut().clear();
+    }
+
+    fn record(
+        &self,
+        bounds: Bounds<Pixels>,
+        (line, fragment, start): (Option<usize>, usize, usize),
+    ) {
+        if let Some(byte) = line
+            .and_then(|line| line.checked_add(fragment))
+            .and_then(|base| base.checked_add(start))
+            .and_then(|byte| u32::try_from(byte).ok())
+        {
+            self.visible
+                .borrow_mut()
+                .push((bounds, ByteOffset::new(byte)));
+        }
+    }
+
+    pub(crate) fn offset_at(&self, position: Point<Pixels>) -> Option<ByteOffset> {
+        self.visible
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|(bounds, offset)| bounds.contains(&position).then_some(*offset))
+    }
+}
 
 /// Строка карточки до расширения табуляции: диапазоны задаются в байтах UTF-8.
 #[derive(Debug)]
@@ -292,7 +335,7 @@ impl CardSource {
                 let clip = frame.clip.intersect(&code);
                 let mask = Some(ContentMask { bounds: clip });
                 window.with_content_mask(mask, |window| {
-                    for (range, mut element) in targets(
+                    for (range, mut element) in (targets.render)(
                         file,
                         CodeRow {
                             index,
@@ -306,7 +349,9 @@ impl CardSource {
                         },
                         cx,
                     ) {
+                        let start = range.start;
                         if let Some(bounds) = target_bounds(&shaped, code, clip, &tabs, range) {
+                            targets.record(bounds, (self.source.line_offset(index), offset, start));
                             let available = bounds.size.map(AvailableSpace::Definite);
                             element.prepaint_as_root(bounds.origin, available, window, cx);
                             frame.targets.push(element);

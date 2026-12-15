@@ -132,6 +132,11 @@ impl Selection {
         self.files.iter()
     }
 
+    /// Перечисляет выбранные папки в порядке их ID.
+    pub fn selected_folders(&self) -> impl Iterator<Item = &FolderId> {
+        self.folders.iter()
+    }
+
     /// Перечисляет выбранные символы в детерминированном порядке их ID.
     pub fn selected_symbols(&self) -> impl Iterator<Item = &SymbolId> {
         self.symbols.iter()

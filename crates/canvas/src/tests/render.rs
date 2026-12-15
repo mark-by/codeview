@@ -23,6 +23,8 @@ use crate::{
     CanvasState, CanvasStatus, CanvasTool, CanvasView, NodeDetail, SourceExcerpt, Viewport,
 };
 
+mod context;
+
 struct Fixture {
     scene: CanvasScene,
     state: CanvasState,
@@ -1384,6 +1386,18 @@ fn open_canvas_with_probe(
     gpui_kit::AnyWindowHandle,
     gpui_kit::Entity<CanvasView>,
 ) {
+    open_configured_canvas((scene, state), quick_settings, std::convert::identity)
+}
+
+fn open_configured_canvas(
+    (scene, state): (CanvasScene, CanvasState),
+    quick_settings: Option<Rc<Cell<u32>>>,
+    configure: impl FnOnce(CanvasView) -> CanvasView + 'static,
+) -> (
+    HeadlessAppContext,
+    gpui_kit::AnyWindowHandle,
+    gpui_kit::Entity<CanvasView>,
+) {
     let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(Assets));
     let mut canvas = None;
     let (window, _) = cx.update(|cx| {
@@ -1401,7 +1415,7 @@ fn open_canvas_with_probe(
             cx,
             |window, cx| {
                 let view = cx.new(|cx| {
-                    let mut view = CanvasView::new(window, cx);
+                    let mut view = configure(CanvasView::new(window, cx));
                     view.scene = Some(scene);
                     view.state = state;
                     view.fit_all(cx);

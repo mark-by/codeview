@@ -1,0 +1,75 @@
+use codeview_graph::{FolderId, NodeId};
+use codeview_model::{ByteOffset, FileId};
+use gpui_kit::{App, EventEmitter, Pixels, Point, Window};
+
+use crate::{CanvasPoint, CanvasView};
+
+/// Объект под указателем при правом клике.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CanvasContextTarget {
+    /// Свободная область холста.
+    Background,
+    /// Папка графа.
+    Folder(FolderId),
+    /// Файл вне области символа.
+    File(FileId),
+    /// Токен или объявление, в теле которого нажали кнопку.
+    Symbol {
+        /// Исходный файл.
+        file: FileId,
+        /// Начало имени в байтах UTF-8 от начала файла.
+        offset: ByteOffset,
+    },
+}
+
+/// Запрос контекстного меню после отпускания правой кнопки без переноса.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CanvasContextRequested {
+    position: Point<Pixels>,
+    target: CanvasContextTarget,
+}
+
+impl CanvasContextRequested {
+    /// Точка открытия меню в координатах окна.
+    pub const fn position(&self) -> Point<Pixels> {
+        self.position
+    }
+
+    /// Объект команды независимо от текущего выделения.
+    pub const fn target(&self) -> &CanvasContextTarget {
+        &self.target
+    }
+}
+
+impl EventEmitter<CanvasContextRequested> for CanvasView {}
+
+impl CanvasView {
+    pub(crate) fn context_request(
+        &self,
+        (point, position): (CanvasPoint, Point<Pixels>),
+        (window, cx): (&Window, &App),
+    ) -> CanvasContextRequested {
+        let target = match self.snapshot().and_then(|frame| frame.hit_test(point)) {
+            None => CanvasContextTarget::Background,
+            Some(NodeId::Folder(folder)) => CanvasContextTarget::Folder(folder.clone()),
+            Some(NodeId::File(file)) => {
+                let offset = self
+                    .code_targets
+                    .as_ref()
+                    .and_then(|targets| targets.offset_at(position))
+                    .or_else(|| {
+                        self.block_at(point, self.block_metrics(window, cx))
+                            .map(|(_, block)| block.name_range().start())
+                    });
+                match offset {
+                    Some(offset) => CanvasContextTarget::Symbol {
+                        file: file.clone(),
+                        offset,
+                    },
+                    None => CanvasContextTarget::File(file.clone()),
+                }
+            }
+        };
+        CanvasContextRequested { position, target }
+    }
+}

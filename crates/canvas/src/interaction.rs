@@ -6,6 +6,10 @@ use crate::{Camera, CanvasDelta, CanvasPoint, CanvasRect, CanvasStatus, CanvasTo
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum DragState {
+    Context {
+        start: CanvasPoint,
+        position: Point<Pixels>,
+    },
     Pan {
         last: CanvasPoint,
     },
@@ -35,6 +39,7 @@ impl NodePress {
 
 impl CanvasView {
     pub(crate) fn clear_pointer(&mut self) {
+        self.drag = None;
         self.pointer = None;
         self.state.set_hovered_file(None);
     }
@@ -80,7 +85,14 @@ impl CanvasView {
         if self.status() != CanvasStatus::Ready {
             return;
         }
-        if event.button == MouseButton::Right || self.state.tool() == CanvasTool::Move {
+        if event.button == MouseButton::Right {
+            self.drag = Some(DragState::Context {
+                start: point,
+                position: event.position,
+            });
+            return;
+        }
+        if self.state.tool() == CanvasTool::Move {
             self.drag = Some(DragState::Pan { last: point });
             return;
         }
@@ -146,6 +158,7 @@ impl CanvasView {
             return false;
         };
         match drag {
+            DragState::Context { .. } => return true,
             DragState::Pan { last } => {
                 self.drag = Some(DragState::Pan { last: point });
                 self.state
@@ -167,8 +180,21 @@ impl CanvasView {
         true
     }
 
-    pub(crate) fn pointer_up(&mut self, _: MouseButton, _: &mut Context<'_, Self>) -> bool {
-        self.drag.take().is_some()
+    pub(crate) fn pointer_up(
+        &mut self,
+        (event, window): (&MouseUpEvent, &Window),
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        if let DragState::Context { start, position } = drag
+            && event.button == MouseButton::Right
+            && event.position == position
+        {
+            cx.emit(self.context_request((start, position), (window, cx)));
+        }
+        true
     }
 
     pub(crate) fn scroll(
@@ -228,7 +254,8 @@ impl CanvasView {
         }
     }
 
-    fn toggle_folder(&mut self, folder: FolderId, cx: &mut Context<'_, Self>) {
+    /// Раскрывает или сворачивает папку и обновляет холст.
+    pub fn toggle_folder(&mut self, folder: FolderId, cx: &mut Context<'_, Self>) {
         self.state.expansion_mut().toggle(folder);
         self.refresh(cx);
     }
