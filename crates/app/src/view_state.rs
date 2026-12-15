@@ -11,6 +11,11 @@ use gpui_kit::Context;
 use super::shell::{CodeView, NavigationSection};
 
 const HIDE_DEPENDENCIES_FILTER: &str = "hide-dependencies";
+const HIDE_INCOMING: &str = "hide-incoming";
+const HIDE_OUTGOING: &str = "hide-outgoing";
+const SELECTED_PATHS: &str = "only-selected-paths";
+const HIDE_FILE_NAMES: &str = "hide-file-names";
+const NO_HIGHLIGHT: &str = "no-connection-highlight";
 const CODE_ONLY_FILTER: &str = "code-files-only";
 
 impl CodeView {
@@ -25,12 +30,18 @@ impl CodeView {
 
     pub(super) fn restore_canvas_state(canvas: &mut CanvasView, settings: &WorkspaceSettings) {
         let display = canvas.state_mut().filters_mut().display_mut();
-        display.set_dependencies_visible(
-            !settings
-                .filters()
-                .display()
-                .is_active(HIDE_DEPENDENCIES_FILTER),
+        let flags = settings.filters().display();
+        display.set_dependencies_visible(!flags.is_active(HIDE_DEPENDENCIES_FILTER));
+        display.set_incoming(!flags.is_active(HIDE_INCOMING));
+        display.set_outgoing(!flags.is_active(HIDE_OUTGOING));
+        display.set_only_selected_paths(flags.is_active(SELECTED_PATHS));
+        display.set_show_file_names(!flags.is_active(HIDE_FILE_NAMES));
+        display.set_highlight_selected_connections(!flags.is_active(NO_HIGHLIGHT));
+        let depth = settings.filters().connection_depth().map_or_else(
+            || DisplayFilters::default().depth(),
+            std::num::NonZeroUsize::get,
         );
+        display.set_depth(depth);
         display.set_ordinary_edge_limit(
             settings
                 .filters()
@@ -179,10 +190,22 @@ fn save_filters(filters: &mut WorkspaceFilters, canvas: &CanvasView) {
     filters.set_ordinary_edge_limit(
         (limit != DisplayFilters::default().ordinary_edge_limit()).then_some(limit),
     );
-    if !display.dependencies_visible() {
-        filters.display_mut().activate(HIDE_DEPENDENCIES_FILTER);
-    } else {
-        filters.display_mut().deactivate(HIDE_DEPENDENCIES_FILTER);
+    let depth = std::num::NonZeroUsize::new(display.depth())
+        .filter(|depth| depth.get() != DisplayFilters::default().depth());
+    filters.set_connection_depth(depth);
+    for (flag, active) in [
+        (HIDE_DEPENDENCIES_FILTER, !display.dependencies_visible()),
+        (HIDE_INCOMING, !display.incoming()),
+        (HIDE_OUTGOING, !display.outgoing()),
+        (SELECTED_PATHS, display.only_selected_paths()),
+        (HIDE_FILE_NAMES, !display.show_file_names()),
+        (NO_HIGHLIGHT, !display.highlight_selected_connections()),
+    ] {
+        if active {
+            filters.display_mut().activate(flag);
+        } else {
+            filters.display_mut().deactivate(flag);
+        }
     }
     if canvas.state().filters().layout().code_files_only() {
         filters.layout_mut().activate(CODE_ONLY_FILTER);

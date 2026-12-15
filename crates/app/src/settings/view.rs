@@ -2,7 +2,9 @@ use codeview_canvas::CanvasView;
 use gpui_kit::component::{
     ActiveTheme, Selectable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex,
+    scroll::ScrollableElement as _,
+    v_flex,
 };
 use gpui_kit::{assets::IconName as AssetIconName, prelude::FluentBuilder as _, *};
 
@@ -105,7 +107,7 @@ impl SettingsView {
             }))
     }
 
-    fn content(&self, narrow: bool, cx: &App) -> Div {
+    fn content(&self, narrow: bool, cx: &App) -> impl IntoElement {
         let section = self.owner.upgrade().map(|owner| {
             let view = owner.read(cx);
             match self.section {
@@ -113,10 +115,7 @@ impl SettingsView {
                 Section::LanguageServers => view.language_servers_controls(cx),
             }
         });
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
+        let body = v_flex()
             .p_5()
             .when(narrow, |content| content.p_4())
             .child(
@@ -130,6 +129,15 @@ impl SettingsView {
                     }),
             )
             .children(section)
+            .overflow_y_scrollbar();
+        v_flex()
+            .id("settings-content")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .child(body)
     }
 }
 

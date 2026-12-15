@@ -29,6 +29,7 @@ impl CanvasView {
             .child(
                 h_flex()
                     .id("canvas-controls")
+                    .test_support()
                     .block_mouse_except_scroll()
                     .gap_1()
                     .p_1()

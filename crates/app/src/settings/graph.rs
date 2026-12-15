@@ -1,6 +1,6 @@
-use codeview_canvas::{CanvasMode, CanvasStatus};
+use codeview_canvas::{CanvasMode, CanvasStatus, DisplayFilters};
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Sizable as _, button::Button, h_flex, switch::Switch, v_flex,
+    ActiveTheme, Disableable as _, Sizable as _, button::Button, switch::Switch, v_flex,
 };
 use gpui_kit::{assets::IconName as AssetIconName, *};
 
@@ -8,13 +8,16 @@ use super::super::{
     shell::CodeView,
     view_state::{SnapshotExpansion, apply_snapshot_expansion},
 };
+use super::{DisplayFilterControl, setting_row};
 
 impl CodeView {
     pub(super) fn graph_controls(&self, owner: &Entity<Self>, cx: &App) -> Div {
-        let (code_only, ready) = {
+        let (code_only, display, ready) = {
             let canvas = self.canvas.read(cx);
+            let filters = canvas.state().filters();
             (
-                canvas.state().filters().layout().code_files_only(),
+                filters.layout().code_files_only(),
+                *filters.display(),
                 canvas.status() == CanvasStatus::Ready,
             )
         };
@@ -47,6 +50,28 @@ impl CodeView {
                     .border_color(cx.theme().border)
                     .child(self.ordinary_edge_limit_button("settings-ordinary-edge-limit", cx)),
             )
+            .child(setting_row(
+                "Highlight selected connections",
+                self.display_filter_control(DisplayFilterControl {
+                    id: "settings-highlight-selected-connections",
+                    label: "Highlight selected connections",
+                    checked: display.highlight_selected_connections(),
+                    ready,
+                    update: DisplayFilters::set_highlight_selected_connections,
+                }),
+                cx,
+            ))
+            .child(setting_row(
+                "Show file names",
+                self.display_filter_control(DisplayFilterControl {
+                    id: "settings-show-file-names",
+                    label: "Show file names",
+                    checked: display.show_file_names(),
+                    ready,
+                    update: DisplayFilters::set_show_file_names,
+                }),
+                cx,
+            ))
             .child(self.expand_all_folders_button(owner, ready))
     }
 
@@ -59,12 +84,7 @@ impl CodeView {
             .disabled(!ready)
             .on_change(move |checked, _, cx| {
                 canvas.update(cx, |canvas, cx| {
-                    canvas
-                        .state_mut()
-                        .filters_mut()
-                        .layout_mut()
-                        .set_code_files_only(*checked);
-                    cx.notify();
+                    canvas.set_code_files_only(*checked, cx);
                 });
             })
     }
@@ -103,17 +123,4 @@ impl CodeView {
             canvas.fit_all(cx);
         });
     }
-}
-
-fn setting_row(label: &'static str, control: impl IntoElement, cx: &App) -> Div {
-    h_flex()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .py_4()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(div().flex_1().min_w_0().text_sm().child(label))
-        .child(div().flex_shrink_0().child(control))
 }

@@ -1,8 +1,12 @@
-use codeview_canvas::CanvasView;
-use gpui_kit::component::{ActiveTheme, Sizable as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::*;
+use codeview_canvas::{CanvasStatus, CanvasView, DisplayFilters};
+use gpui_kit::component::{
+    ActiveTheme, Disableable as _, Sizable as _, WindowExt as _, button::Button, h_flex,
+    scroll::ScrollableElement as _, v_flex,
+};
+use gpui_kit::{assets::IconName, *};
 
 use super::super::shell::CodeView;
+use super::{DisplayFilterControl, setting_row, update_display_filters};
 
 impl CodeView {
     pub(crate) fn open_connections(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -14,9 +18,14 @@ impl CodeView {
         }
         let rem_size = window.rem_size();
         let panel_width = rems(20.).to_pixels(rem_size);
-        let bottom_offset = rems(14.).to_pixels(rem_size);
+        let toolbar_clearance = rems(6.).to_pixels(rem_size);
+        let viewport_height = window.viewport_size().height;
+        let panel_height = rems(29.).to_pixels(rem_size).min(
+            (viewport_height - toolbar_clearance - rems(2.).to_pixels(rem_size))
+                .max(rems(1.).to_pixels(rem_size)),
+        );
         let margin_top =
-            (window.viewport_size().height - bottom_offset).max(rems(1.).to_pixels(rem_size));
+            (viewport_height - panel_height - toolbar_clearance).max(rems(1.).to_pixels(rem_size));
         let owner = cx.weak_entity();
         let canvas = self.canvas.clone();
         let connections = cx.new(|cx| ConnectionsView::new(owner, canvas, cx));
@@ -24,11 +33,72 @@ impl CodeView {
             dialog
                 .title("Connections")
                 .w(panel_width)
+                .h(panel_height)
                 .margin_top(margin_top)
                 .overlay(false)
                 .bg(cx.theme().popover)
                 .child(connections.clone())
         });
+    }
+
+    fn connection_depth_control(&self, depth: usize, ready: bool) -> impl IntoElement {
+        let previous_depth = depth.saturating_sub(1).max(1);
+        let next_depth = depth.saturating_add(1);
+        let decrease_canvas = self.canvas.clone();
+        let increase_canvas = self.canvas.clone();
+        h_flex()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("connections-depth-decrement")
+                    .small()
+                    .outline()
+                    .icon(IconName::Minus)
+                    .accessibility_label("Decrease depth")
+                    .tooltip("Decrease depth")
+                    .disabled(!ready || depth == 1)
+                    .on_click(move |_, _, cx| {
+                        update_display_filters(&decrease_canvas, cx, |filters| {
+                            filters.set_depth(previous_depth);
+                        });
+                    }),
+            )
+            .child(
+                div()
+                    .w(rems(2.))
+                    .text_center()
+                    .text_sm()
+                    .child(depth.to_string()),
+            )
+            .child(
+                Button::new("connections-depth-increment")
+                    .small()
+                    .outline()
+                    .icon(IconName::Plus)
+                    .accessibility_label("Increase depth")
+                    .tooltip("Increase depth")
+                    .disabled(!ready || depth == usize::MAX)
+                    .on_click(move |_, _, cx| {
+                        update_display_filters(&increase_canvas, cx, |filters| {
+                            filters.set_depth(next_depth);
+                        });
+                    }),
+            )
+    }
+
+    fn reset_connections_button(&self, ready: bool) -> Button {
+        let canvas = self.canvas.clone();
+        Button::new("connections-reset-filters")
+            .small()
+            .outline()
+            .icon(IconName::RotateCcw)
+            .label("Reset filters")
+            .disabled(!ready)
+            .on_click(move |_, _, cx| {
+                update_display_filters(&canvas, cx, |filters| {
+                    filters.reset_connections();
+                });
+            })
     }
 }
 
@@ -53,30 +123,72 @@ impl ConnectionsView {
 
 impl Render for ConnectionsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        self.owner.upgrade().map_or_else(v_flex, |owner| {
+        let content = self.owner.upgrade().map_or_else(v_flex, |owner| {
             let view = owner.read(cx);
+            let canvas = view.canvas.read(cx);
+            let display = *canvas.state().filters().display();
+            let ready = canvas.status() == CanvasStatus::Ready;
             v_flex()
                 .gap_0()
+                .child(setting_row(
+                    "Show dependencies",
+                    view.dependencies_control("connections-dependencies", cx)
+                        .small(),
+                    cx,
+                ))
+                .child(setting_row(
+                    "Incoming",
+                    view.display_filter_control(DisplayFilterControl {
+                        id: "connections-incoming",
+                        label: "Incoming",
+                        checked: display.incoming(),
+                        ready,
+                        update: DisplayFilters::set_incoming,
+                    }),
+                    cx,
+                ))
+                .child(setting_row(
+                    "Outgoing",
+                    view.display_filter_control(DisplayFilterControl {
+                        id: "connections-outgoing",
+                        label: "Outgoing",
+                        checked: display.outgoing(),
+                        ready,
+                        update: DisplayFilters::set_outgoing,
+                    }),
+                    cx,
+                ))
+                .child(setting_row(
+                    "Depth",
+                    view.connection_depth_control(display.depth(), ready),
+                    cx,
+                ))
+                .child(setting_row(
+                    "Only selected paths",
+                    view.display_filter_control(DisplayFilterControl {
+                        id: "connections-only-selected-paths",
+                        label: "Only selected paths",
+                        checked: display.only_selected_paths(),
+                        ready,
+                        update: DisplayFilters::set_only_selected_paths,
+                    }),
+                    cx,
+                ))
                 .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .pb_3()
+                    div()
+                        .py_4()
                         .border_b_1()
                         .border_color(cx.theme().border)
-                        .child(div().text_sm().child("Show dependencies"))
                         .child(
-                            view.dependencies_control("connections-dependencies", cx)
-                                .small(),
+                            view.ordinary_edge_limit_button("connections-ordinary-edge-limit", cx),
                         ),
                 )
-                .child(
-                    div().pt_3().child(
-                        view.ordinary_edge_limit_button("connections-ordinary-edge-limit", cx),
-                    ),
-                )
-        })
+                .child(div().pt_4().child(view.reset_connections_button(ready)))
+        });
+        content
+            .id("connections-content")
+            .h_full()
+            .min_h_0()
+            .overflow_y_scrollbar()
     }
 }

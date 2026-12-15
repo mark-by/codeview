@@ -3,10 +3,14 @@ mod graph;
 mod language_servers;
 mod view;
 
-use codeview_canvas::{CanvasStatus, DisplayFilters};
+#[cfg(test)]
+mod tests;
+
+use codeview_canvas::{CanvasStatus, CanvasView, DisplayFilters};
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, IconName, Sizable as _, WindowExt as _,
     button::Button,
+    h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     switch::Switch,
 };
@@ -14,7 +18,52 @@ use gpui_kit::*;
 
 use super::shell::CodeView;
 
+fn update_display_filters(
+    canvas: &Entity<CanvasView>,
+    cx: &mut App,
+    update: impl FnOnce(&mut DisplayFilters),
+) {
+    canvas.update(cx, |canvas, cx| {
+        let mut filters = *canvas.state().filters().display();
+        update(&mut filters);
+        canvas.set_display_filters(filters, cx);
+    });
+}
+
+fn setting_row(label: &'static str, control: impl IntoElement, cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .py_4()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(div().flex_1().min_w_0().text_sm().child(label))
+        .child(div().flex_shrink_0().child(control))
+}
+
+struct DisplayFilterControl {
+    id: &'static str,
+    label: &'static str,
+    checked: bool,
+    ready: bool,
+    update: fn(&mut DisplayFilters, bool),
+}
+
 impl CodeView {
+    fn display_filter_control(&self, control: DisplayFilterControl) -> Switch {
+        let canvas = self.canvas.clone();
+        Switch::new(control.id)
+            .small()
+            .accessibility_label(control.label)
+            .checked(control.checked)
+            .disabled(!control.ready)
+            .on_change(move |checked, _, cx| {
+                update_display_filters(&canvas, cx, |filters| (control.update)(filters, *checked));
+            })
+    }
+
     pub(super) fn open_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if window.has_active_dialog(cx) {
             return;
@@ -27,7 +76,10 @@ impl CodeView {
         let settings = cx.new(|cx| view::SettingsView::new(owner, canvas, cx));
         let rem_size = window.rem_size();
         let panel_width = rems(46.).to_pixels(rem_size);
-        let panel_height = rems(29.).to_pixels(rem_size);
+        let panel_height = rems(33.).to_pixels(rem_size).min(
+            (window.viewport_size().height - rems(4.).to_pixels(rem_size))
+                .max(rems(1.).to_pixels(rem_size)),
+        );
         window.open_dialog(cx, move |dialog, _, cx| {
             let settings = settings.clone();
             dialog
