@@ -45,7 +45,7 @@ impl CodeView {
                 layer.block((file, block), false);
             }
         }
-        if !selected.is_empty() {
+        if !selected.is_empty() && view.state().filters().display().dependencies_visible() {
             layer.connections();
         }
         layer.elements
@@ -156,7 +156,21 @@ impl SymbolLayer<'_> {
         let mut routes = Routes::new(self.view, self.metrics);
         let overlay = self.owner.symbols.state().overlay();
         // Определение и точные вызовы имеют приоритет над повторными References.
-        let mut answers: Vec<_> = overlay.visible_answers().collect();
+        let display = self.view.state().filters().display();
+        let mut answers: Vec<_> = overlay
+            .visible_answers()
+            .filter(|answer| match answer.kind() {
+                QueryKind::Callers
+                | QueryKind::References
+                | QueryKind::Descendants
+                | QueryKind::Implementation => display.incoming(),
+                QueryKind::Callees
+                | QueryKind::Definition
+                | QueryKind::TypeDefinition
+                | QueryKind::Ancestors => display.outgoing(),
+                _ => false,
+            })
+            .collect();
         answers.sort_by_key(|answer| match answer.kind() {
             QueryKind::Definition => 0,
             QueryKind::References => 2,
@@ -167,7 +181,11 @@ impl SymbolLayer<'_> {
                 continue;
             };
             let kind = answer.kind();
-            let color = answer_color(kind, self.cx);
+            let color = if display.highlight_selected_connections() {
+                answer_color(kind, self.cx)
+            } else {
+                self.cx.theme().muted_foreground
+            };
             for entry in answer.locations() {
                 if kind == QueryKind::Definition {
                     self.definition((selected, entry.location()), color);

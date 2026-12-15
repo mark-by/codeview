@@ -1,6 +1,6 @@
 use codeview_lsp::QueryKind;
 use codeview_model::{QueryId, SourceLocation};
-use codeview_symbols::{AnswerState, SymbolAnswer};
+use codeview_symbols::{AnswerState, SelectedSymbol, SymbolAnswer};
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
@@ -14,8 +14,39 @@ use super::{shell::CodeView, symbols::QUERY_KINDS};
 
 mod card;
 mod details;
+#[cfg(test)]
+mod tests;
+
+enum Group<'a> {
+    Loading(QueryKind),
+    Answer(&'a SymbolAnswer),
+}
+
+impl Group<'_> {
+    fn status(&self) -> String {
+        match self {
+            Self::Loading(_) => "Loading".to_owned(),
+            Self::Answer(answer) => answer_status(answer.state(), answer.locations().len()),
+        }
+    }
+}
 
 impl CodeView {
+    fn answer_groups<'a>(&'a self, symbol: &'a SelectedSymbol) -> impl Iterator<Item = Group<'a>> {
+        let answers = self.symbols.state().overlay().answers();
+        self.symbols
+            .answer_kinds(symbol.id())
+            .filter_map(move |kind| {
+                if self.symbols.is_pending(symbol.id(), kind) {
+                    return Some(Group::Loading(kind));
+                }
+                answers
+                    .iter()
+                    .find(|answer| answer.symbol() == symbol && answer.kind() == kind)
+                    .map(Group::Answer)
+            })
+    }
+
     pub(super) fn render_selected_symbols(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let file_count = self
             .canvas
@@ -62,17 +93,6 @@ impl CodeView {
                     .iter()
                     .map(|symbol| self.render_symbol_answers(symbol, cx)),
             )
-            .children(self.symbols.pending().rev().map(|pending| {
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "{} · {} · Loading",
-                        pending.symbol.path().join("::"),
-                        kind_label(pending.kind)
-                    ))
-                    .into_any_element()
-            }))
             .child(
                 div()
                     .pt_2()
@@ -114,10 +134,45 @@ impl CodeView {
         panel
     }
 
-    fn navigate_answer_location(&mut self, location: &SourceLocation, cx: &mut Context<'_, Self>) {
+    fn navigate_answer_location(
+        &mut self,
+        (query, location): (QueryId, &SourceLocation),
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self
+            .symbols
+            .state()
+            .overlay()
+            .answers()
+            .iter()
+            .any(|answer| answer.query_id() == query)
+        {
+            return;
+        }
         match location {
             SourceLocation::Workspace(location) => {
                 self.navigate_location(location, cx);
+                // reveal_location заменяет выбор узлом файла. Сохраняем также символы,
+                // пока наблюдатель холста не снял их ответы.
+                let symbols = self.symbols.state().selection().symbols();
+                self.canvas.update(cx, |canvas, cx| {
+                    if canvas
+                        .state()
+                        .selection()
+                        .selected_symbols()
+                        .next()
+                        .is_none()
+                    {
+                        canvas.update_selection(
+                            |selection| {
+                                for symbol in symbols {
+                                    selection.toggle_symbol(symbol.id().clone());
+                                }
+                            },
+                            cx,
+                        );
+                    }
+                });
             }
             SourceLocation::External(location) => cx.open_url(location.url().as_str()),
         }
@@ -146,9 +201,9 @@ fn count_label(count: usize, singular: &str, plural: &str) -> String {
     format!("{count} {noun}")
 }
 
-fn answer_status(answer: &SymbolAnswer) -> String {
-    match answer.state() {
-        AnswerState::Success => count_label(answer.locations().len(), "location", "locations"),
+fn answer_status(state: &AnswerState, count: usize) -> String {
+    match state {
+        AnswerState::Success => count_label(count, "location", "locations"),
         AnswerState::Unsupported(capability) => format!("Unsupported · {capability:?}"),
         AnswerState::Failed { .. } => "Failed".to_owned(),
         AnswerState::Cancelled => "Cancelled".to_owned(),

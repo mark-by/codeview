@@ -21,6 +21,7 @@ pub(super) enum Operation {
     ShowAll,
     GraphSettings,
     Symbol(QueryKind),
+    ClearSymbols,
 }
 
 impl Operation {
@@ -33,7 +34,7 @@ impl Operation {
             | Self::HideFile => CommandScope::File,
             Self::FocusFolder | Self::ToggleFolder | Self::HideFolder => CommandScope::Folder,
             Self::Fit | Self::ShowAll | Self::GraphSettings => CommandScope::Background,
-            Self::Symbol(_) => CommandScope::Symbol,
+            Self::Symbol(_) | Self::ClearSymbols => CommandScope::Symbol,
         }
     }
 }
@@ -99,6 +100,7 @@ pub(super) const CONTEXT_COMMANDS: &[ContextCommand] = {
             "Show descendants",
             Symbol(QueryKind::Descendants),
         ),
+        command("symbol.clear", "Clear selection", ClearSymbols),
     ]
 };
 
@@ -256,10 +258,7 @@ impl CodeView {
                 .ok_or("Select a folder"),
             CommandScope::Symbol => self
                 .symbols
-                .state()
-                .selection()
-                .symbols()
-                .last()
+                .current_symbol()
                 .map(|symbol| ContextTarget::Symbol {
                     file: symbol.id().file().clone(),
                     offset: symbol.offset(),

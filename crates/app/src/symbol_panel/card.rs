@@ -1,6 +1,6 @@
 use codeview_lsp::QueryKind;
 use codeview_model::SourceLocation;
-use codeview_symbols::{AnswerState, SymbolAnswer};
+use codeview_symbols::AnswerState;
 use gpui_kit::component::{
     ActiveTheme, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
@@ -10,7 +10,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use super::answer_status;
+use super::Group;
 use crate::shell::{CodeView, NavigationSection};
 
 const CARD_LOCATION_LIMIT: usize = 3;
@@ -20,15 +20,12 @@ impl CodeView {
         if self.symbols.is_card_dismissed() {
             return None;
         }
-        let symbol = self.symbols.state().selection().symbols().last()?;
+        let symbol = self.symbols.current_symbol()?;
         let name = symbol.id().path().join("::");
-        let answers = self.symbols.state().overlay().answers();
-        let sections = [QueryKind::Definition, QueryKind::References].map(|kind| {
-            answers
-                .iter()
-                .find(|answer| answer.symbol().id() == symbol.id() && answer.kind() == kind)
-                .map(|answer| self.render_card_answer(answer, cx))
-        });
+        let sections = self
+            .answer_groups(symbol)
+            .map(|group| self.render_card_answer(group, cx))
+            .collect::<Vec<_>>();
         Some(
             v_flex()
                 .id("symbol-card")
@@ -77,7 +74,15 @@ impl CodeView {
                         .overflow_y_scrollbar()
                         .border_t_1()
                         .border_color(cx.theme().border)
-                        .children(sections.into_iter().flatten()),
+                        .children(sections)
+                        .children(self.symbol_error.iter().map(|error| {
+                            div()
+                                .px_4()
+                                .py_2()
+                                .text_xs()
+                                .text_color(cx.theme().danger)
+                                .child(error.clone())
+                        })),
                 )
                 .child(
                     Button::new("symbol-card-details")
@@ -93,11 +98,16 @@ impl CodeView {
         )
     }
 
-    fn render_card_answer(&self, answer: &SymbolAnswer, cx: &mut Context<'_, Self>) -> AnyElement {
-        let label = if answer.kind() == QueryKind::Definition {
+    fn render_card_answer(&self, group: Group<'_>, cx: &mut Context<'_, Self>) -> AnyElement {
+        let status = group.status();
+        let kind = match group {
+            Group::Loading(kind) => kind,
+            Group::Answer(answer) => answer.kind(),
+        };
+        let label = if kind == QueryKind::Definition {
             "Definition"
         } else {
-            super::kind_label(answer.kind())
+            super::kind_label(kind)
         };
         let mut section = v_flex().gap_1().px_4().py_3().child(
             h_flex()
@@ -112,9 +122,16 @@ impl CodeView {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(answer.locations().len().to_string()),
+                        .id(SharedString::from(format!("symbol-card-status:{kind:?}")))
+                        .test_support()
+                        .aria_label(status.clone())
+                        .child(status),
                 ),
         );
+        let Group::Answer(answer) = group else {
+            return section.into_any_element();
+        };
+        let query_id = answer.query_id();
         if let AnswerState::Failed { reason } = answer.state() {
             section = section.child(
                 div()
@@ -136,19 +153,11 @@ impl CodeView {
                         .w_full()
                         .label(self.location_label(&source))
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.navigate_answer_location(&source, cx);
+                            view.navigate_answer_location((query_id, &source), cx);
                         }))
                         .into_any_element()
                 }),
         );
-        if !matches!(answer.state(), AnswerState::Success) {
-            section = section.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(answer_status(answer)),
-            );
-        }
         let remaining = answer.locations().len().saturating_sub(CARD_LOCATION_LIMIT);
         if remaining > 0 {
             section = section.child(

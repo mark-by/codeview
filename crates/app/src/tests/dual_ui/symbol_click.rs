@@ -5,12 +5,14 @@ use codeview_lsp::{Language, QueryKind};
 use codeview_model::{ByteOffset, SourceLocation};
 use codeview_persistence::AppDirectories;
 use gpui_kit::{
-    InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, px,
-    test::TestWindowExt as _,
+    MouseButton, point, px,
+    test::{TestEventExt as _, TestWindowExt as _},
 };
 
 use super::Ui;
-use crate::{lsp_workspace::LspWorkspace, tests::lsp_workflow::fake_client};
+use crate::{
+    commands::ContextTarget, lsp_workspace::LspWorkspace, tests::lsp_workflow::fake_client,
+};
 
 const LOADER: &str = "symbol-search-progress";
 
@@ -72,15 +74,7 @@ const JS_FUNCTION: &str = "export function helper() {\n    return 17;\n}\n";
 const JS_CALL: &str =
     "import { helper } from './lib';\nfunction run() {\n    return helper();\n}\n";
 
-fn check_unopened_caller(
-    (name, source): (&str, &str),
-    (caller_name, caller): (&str, &str),
-) -> anyhow::Result<()> {
-    // Arrange: в проекте нет конфигурации, пользователь ещё не открывал main.
-    let project = tempfile::tempdir()?;
-    let storage = tempfile::tempdir()?;
-    fs::write(project.path().join(name), source)?;
-    fs::write(project.path().join(caller_name), caller)?;
+fn open_project(project: &tempfile::TempDir, storage: &tempfile::TempDir) -> Ui {
     let dirs = AppDirectories::from_roots(
         &storage.path().join("support"),
         &storage.path().join("cache"),
@@ -93,6 +87,19 @@ fn check_unopened_caller(
                 .as_ref()
                 .is_some_and(|s| s.status().is_terminal())
     });
+    ui
+}
+
+fn check_unopened_caller(
+    (name, source): (&str, &str),
+    (caller_name, caller): (&str, &str),
+) -> anyhow::Result<()> {
+    // Arrange: в проекте нет конфигурации, пользователь ещё не открывал main.
+    let project = tempfile::tempdir()?;
+    let storage = tempfile::tempdir()?;
+    fs::write(project.path().join(name), source)?;
+    fs::write(project.path().join(caller_name), caller)?;
+    let mut ui = open_project(&project, &storage);
     let offset = u32::try_from(source.find("helper").expect("объявление"))?;
     let call = u32::try_from(caller.rfind("helper").expect("вызов"))?;
     let target = ui.frame(|view, _, cx| {
@@ -144,23 +151,11 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
     // Arrange: сервер возвращает определение one на первой строке и внешний адрес.
     let project = tempfile::tempdir()?;
     let storage = tempfile::tempdir()?;
-    let text =
-        "fn one() {}\nimpl Editor {\n    fn edit(&self) {\n        one(); one();\n    }\n}\n";
+    let text = "fn one() {}\nimpl Editor {\n    fn edit(&self) {\n        one(); one();\n    }\n}\nstruct Editor;\n";
     fs::write(project.path().join("editor.rs"), text)?;
     let external = storage.path().join("external.rs");
     fs::write(&external, "fn external() {}\n")?;
-    let dirs = AppDirectories::from_roots(
-        &storage.path().join("support"),
-        &storage.path().join("cache"),
-    );
-    let mut ui = Ui::start(dirs, Some(project.path()));
-    ui.wait_for(|view, cx| {
-        view.canvas.read(cx).status() == CanvasStatus::Ready
-            && view
-                .snapshot
-                .as_ref()
-                .is_some_and(|s| s.status().is_terminal())
-    });
+    let mut ui = open_project(&project, &storage);
     let (file, revision) = ui.frame(|view, _, _| {
         let file = view.documents.keys().next().expect("editor.rs").clone();
         let revision = view.snapshot.as_ref().expect("снимок").root_revision();
@@ -202,42 +197,16 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
         let top = select.bottom() + window.rem_size() * 1.25 - px(canvas.visible_bounds().height());
         point(select.center().x, top + px(row.center().y()))
     });
-    let click_body = |ui: &mut Ui| -> anyhow::Result<()> {
-        ui.cx.update_window(ui.window, |_, window, cx| {
-            window.dispatch_event(
-                MouseMoveEvent {
-                    position,
-                    ..Default::default()
-                }
-                .to_platform_input(),
-                cx,
-            );
-            window.render_frame(cx);
-            window.dispatch_event(
-                MouseDownEvent {
-                    position,
-                    button: MouseButton::Left,
-                    click_count: 1,
-                    ..Default::default()
-                }
-                .to_platform_input(),
-                cx,
-            );
-            window.dispatch_event(
-                MouseUpEvent {
-                    position,
-                    button: MouseButton::Left,
-                    click_count: 1,
-                    ..Default::default()
-                }
-                .to_platform_input(),
-                cx,
-            );
-        })?;
-        Ok(())
-    };
-    click_body(&mut ui)?;
+    ui.cx.update_window(ui.window, |_, window, cx| {
+        window.pointer_move(position, None, cx);
+        window.pointer_down(position, MouseButton::Left, cx);
+        window.pointer_up(position, MouseButton::Left, cx);
+    })?;
     ui.frame(|_, window, _| {
+        assert_eq!(
+            window.find("symbol-card-status:Definition").label(),
+            Some("Loading")
+        );
         let progress = window
             .try_find(LOADER)
             .expect("индикатор сразу после клика");
@@ -249,6 +218,7 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
     ui.wait_for(|view, _| view.symbols.state().overlay().answers().len() == 4);
 
     // Assert: выбор остался на методе, а не перешёл на файл или внешний impl.
+    let second = u32::try_from(text.rfind("one();").expect("второй вызов"))?;
     ui.frame(|view, window, cx| {
         assert!(window.try_find(LOADER).is_none());
         let state = view.symbols.state();
@@ -263,11 +233,32 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
         let links = view.symbol_anchors.link_offsets();
         let declaration = 3;
         let first = body.get();
-        let second = u32::try_from(text.rfind("one();").expect("второй вызов")).expect("смещение");
         assert!(links.contains(&(first, declaration)));
         assert!(links.contains(&(second, declaration)));
         assert!(!view.render_symbol_layer(window, cx).is_empty());
     });
+
+    // Act: скрываем и возвращаем только исходящие вызовы.
+    for outgoing in [false, true] {
+        ui.cx.update_window(ui.window, |_, _, cx| {
+            ui.view.read(cx).canvas.clone().update(cx, |canvas, cx| {
+                let mut filters = *canvas.state().filters().display();
+                filters.set_outgoing(outgoing);
+                canvas.set_display_filters(filters, cx);
+            });
+        })?;
+        ui.frame(|view, _, cx| {
+            // Assert: обе линии меняются вместе, выбранным остаётся метод edit.
+            let links = view.symbol_anchors.link_offsets();
+            for call in [body.get(), second] {
+                assert_eq!(links.contains(&(call, 3)), outgoing);
+            }
+            let selected = view.symbols.current_symbol().expect("выбор метода");
+            assert_eq!(selected.offset(), target.offset());
+            let selection = view.canvas.read(cx).state().selection();
+            assert!(selection.selected_symbols().eq([target.id()]));
+        });
+    }
 
     // Act: открываем расширенные ответы через явную команду карточки.
     ui.click("symbol-card-details");
@@ -277,18 +268,12 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
             window.find("symbol-selection-summary").label(),
             Some("0 files | 1 symbol")
         );
-        let group_top = |kind| {
-            let answer = view
-                .symbols
-                .state()
-                .overlay()
-                .answers()
-                .iter()
-                .find(|answer| answer.kind() == kind)
-                .expect("ответ группы");
+        let group = |kind| {
+            let answer = answer_for(view, kind);
             let id = format!("symbol-answer-filter:{}", answer.query_id().as_uuid());
-            window.find(id).bounds().top()
+            window.find(id)
         };
+        let group_top = |kind| group(kind).bounds().top();
         let definition = group_top(QueryKind::Definition);
         let references = group_top(QueryKind::References);
         let callers = group_top(QueryKind::Callers);
@@ -296,20 +281,8 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
         assert!(definition < references);
         assert!(references < callers);
         assert!(callers < callees);
-        let callers_answer = view
-            .symbols
-            .state()
-            .overlay()
-            .answers()
-            .iter()
-            .find(|answer| answer.kind() == QueryKind::Callers)
-            .expect("callers");
-        let callers_id = format!(
-            "symbol-answer-filter:{}",
-            callers_answer.query_id().as_uuid()
-        );
         assert_eq!(
-            window.find(callers_id).label(),
+            group(QueryKind::Callers).label(),
             Some("Callers · 1 location")
         );
         assert!(
@@ -383,7 +356,7 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
     });
     ui.cx.update_window(ui.window, |_, _, cx| {
         ui.view
-            .update(cx, |view, cx| view.select_symbol(target, true, cx));
+            .update(cx, |view, cx| view.select_symbol(target.clone(), true, cx));
     })?;
     let camera_before_navigation = ui.frame(|view, window, cx| {
         assert!(window.find("symbol-card").visible());
@@ -395,18 +368,110 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
 
     // Act: переходим по фактической строке Definition из карточки.
     ui.click("symbol-card:Definition:editor.rs:3");
-    ui.frame(|view, _, cx| {
+    let (references, definition_camera) = ui.frame(|view, _, cx| {
         // Assert: переход использует существующий navigation seam и двигает камеру к файлу.
         assert_ne!(
             view.canvas.read(cx).state().camera(),
             &camera_before_navigation
         );
+        let canvas = view.canvas.read(cx);
+        assert!(canvas.has_navigation_highlight());
+        assert!(canvas.state().selection().selected_files().eq([&file]));
+        assert!(
+            canvas
+                .state()
+                .selection()
+                .selected_symbols()
+                .eq([target.id()])
+        );
+        let answer = answer_for(view, QueryKind::References);
+        (
+            format!(
+                "symbol-location:{}:editor.rs:3",
+                answer.query_id().as_uuid()
+            ),
+            *canvas.state().camera(),
+        )
     });
+    // Act: повторный переход из списка не требует нового выбора метода.
+    ui.press(&["secondary--"]);
+    ui.click(&references);
+    ui.frame(|view, _, cx| {
+        let canvas = view.canvas.read(cx);
+        assert!(canvas.has_navigation_highlight());
+        assert_eq!(*canvas.state().camera(), definition_camera);
+        let selected = view.symbols.current_symbol().expect("выбор после перехода");
+        assert_eq!(selected.offset(), target.offset());
+    });
+    let method = ContextTarget::Symbol {
+        file: file.clone(),
+        offset: target.offset(),
+    };
+    for (title, kind) in [
+        ("Show callers", QueryKind::Callers),
+        ("Show callees", QueryKind::Callees),
+        ("Show references", QueryKind::References),
+        ("Show definition", QueryKind::Definition),
+    ] {
+        dispatch_symbol(&mut ui, method.clone(), title)?;
+        ui.frame(|view, window, _| {
+            let answers = view.symbols.state().overlay().answers();
+            let requested = answers
+                .iter()
+                .find(|a| a.kind() == kind)
+                .expect("ответ метода");
+            let top = |answer: &codeview_symbols::SymbolAnswer| {
+                let id = format!("symbol-answer-filter:{}", answer.query_id().as_uuid());
+                window.find(id).bounds().top()
+            };
+            assert!(answers.iter().all(|other| top(requested) <= top(other)));
+            assert_eq!(requested.symbol().offset(), target.offset());
+            assert_eq!(
+                window.find(format!("symbol-card-status:{kind:?}")).label(),
+                Some(if kind == QueryKind::Definition {
+                    "2 locations"
+                } else {
+                    "1 location"
+                })
+            );
+        });
+    }
     ui.press(&["escape"]);
     ui.frame(|view, _, _| {
         assert!(view.symbols.state().selection().symbols().is_empty());
         assert!(view.symbols.state().overlay().answers().is_empty());
         assert!(view.symbol_anchors.link_offsets().is_empty());
+    });
+    // Act: выбираем тип из меню и переходим к реализации.
+    let type_offset = ByteOffset::new(u32::try_from(text.rfind("Editor").expect("тип"))?);
+    let editor = ContextTarget::Symbol {
+        file: file.clone(),
+        offset: type_offset,
+    };
+    dispatch_symbol(&mut ui, editor.clone(), "Show implementations")?;
+    ui.wait_for(|view, _| !view.symbols.is_loading());
+    ui.click("symbol-card:Implementation:editor.rs:3");
+    ui.frame(|view, window, cx| {
+        // Assert: переход совпадает с определением one, а ответы относятся только к типу.
+        let canvas = view.canvas.read(cx);
+        assert!(canvas.has_navigation_highlight());
+        assert_eq!(*canvas.state().camera(), definition_camera);
+        assert!(window.try_find("symbol-card-status:Callers").is_none());
+        assert!(
+            view.symbols
+                .state()
+                .overlay()
+                .answers()
+                .iter()
+                .all(|a| a.symbol().offset() == type_offset)
+        );
+    });
+    dispatch_symbol(&mut ui, editor, "Clear selection")?;
+    ui.frame(|view, window, cx| {
+        assert!(window.try_find("symbol-card").is_none());
+        assert!(!view.canvas.read(cx).has_navigation_highlight());
+        assert!(view.symbols.state().selection().symbols().is_empty());
+        assert!(view.symbols.state().overlay().answers().is_empty());
     });
     runtime.block_on(async {
         let document = lsp
@@ -416,5 +481,83 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
         lsp.shutdown(Language::Rust).await?;
         anyhow::Ok(())
     })?;
+    Ok(())
+}
+
+fn answer_for(view: &crate::CodeView, kind: QueryKind) -> &codeview_symbols::SymbolAnswer {
+    view.symbols
+        .state()
+        .overlay()
+        .answers()
+        .iter()
+        .find(|answer| answer.kind() == kind)
+        .expect("ответ группы")
+}
+
+fn dispatch_symbol(ui: &mut Ui, target: ContextTarget, title: &str) -> anyhow::Result<()> {
+    let action = ui.frame(|view, _, cx| {
+        view.context_actions(target, cx)
+            .into_iter()
+            .find(|action| action.title() == title)
+            .expect("команда символа")
+    });
+    assert_eq!(action.disabled_reason(), None, "{title}");
+    ui.cx.update_window(ui.window, |_, window, cx| {
+        ui.view
+            .update(cx, |view, cx| action.dispatch(view, (window, cx)));
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn late_reference_answer_cannot_replace_the_new_selection() -> anyhow::Result<()> {
+    use crate::symbols::{SymbolClass, SymbolController};
+    use codeview_model::{FileId, RootId, RootRevision, SymbolId};
+    use codeview_symbols::{AnswerReceipt, QueryRevisions, SelectedSymbol, SelectionMode};
+
+    // Arrange: сервер уже вернул ссылки, но UI ещё не получил ответ.
+    let project = tempfile::tempdir()?;
+    let root = RootId::new();
+    let file = FileId::new(root, "lib.rs".parse()?);
+    let storage = tempfile::tempdir()?;
+    let client = fake_client("full", &storage.path().join("external.rs"));
+    let workspace = LspWorkspace::with_client(root, project.path().to_owned(), client).await?;
+    let revision = RootRevision::new(1);
+    let text = Arc::from("fn one() { one(); }\n");
+    let document = workspace
+        .prepare_document(file.clone(), text, revision)
+        .await?;
+    let revisions = QueryRevisions::new(revision, document.revision());
+    let id = SymbolId::new(file.clone(), vec!["one".to_owned()])?;
+    let declaration = SelectedSymbol::new(id.clone(), ByteOffset::new(3));
+    let call = SelectedSymbol::new(id, ByteOffset::new(11));
+    let mut controller = SymbolController::default();
+    controller.select(
+        declaration.clone(),
+        SymbolClass::Function,
+        SelectionMode::Replace,
+    );
+    let started = controller
+        .begin_query(&declaration, QueryKind::References, revisions)
+        .unwrap();
+    let outcome = document
+        .session()
+        .query(started.query, &started.cancellation)
+        .await;
+    assert!(matches!(
+        outcome.status(),
+        codeview_lsp::QueryStatus::Success(_)
+    ));
+
+    // Act: до доставки ответа пользователь выбрал вызов вместо объявления.
+    controller.select(call.clone(), SymbolClass::Function, SelectionMode::Replace);
+    let receipt = controller.complete(&outcome);
+
+    // Assert: старый ответ не попал в новый выбор с тем же именем.
+    assert!(matches!(receipt, AnswerReceipt::Rejected(_)));
+    assert_eq!(controller.state().selection().symbols(), [call]);
+    assert!(controller.state().overlay().answers().is_empty());
+    document.session().close(&file).await?;
+    workspace.shutdown(Language::Rust).await?;
     Ok(())
 }

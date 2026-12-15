@@ -4,7 +4,7 @@ use std::{
 };
 
 use codeview_lsp::{QueryKind, QueryOutcome};
-use codeview_model::{QueryId, SymbolId};
+use codeview_model::{ByteOffset, FileId, QueryId, SymbolId};
 use codeview_symbols::{
     AnswerReceipt, QueryRevisions, SelectedSymbol, SelectionChange, SelectionMode, SymbolsState,
 };
@@ -55,6 +55,7 @@ pub(crate) struct SymbolController {
     active: HashMap<SymbolId, ActiveSelection>,
     generation: u64,
     card_dismissed: bool,
+    focus: Option<(SymbolId, QueryKind)>,
 }
 
 impl SymbolController {
@@ -65,6 +66,7 @@ impl SymbolController {
         mode: SelectionMode,
     ) -> SelectionChange {
         self.card_dismissed = false;
+        self.focus = None;
         let change = self.state.select(symbol.clone(), mode);
         match change {
             SelectionChange::Replaced | SelectionChange::Added => {
@@ -108,6 +110,9 @@ impl SymbolController {
         kind: QueryKind,
         revisions: QueryRevisions,
     ) -> Option<StartedQuery> {
+        if self.state.selection().get(symbol.id()) != Some(symbol) {
+            return None;
+        }
         let request = codeview_symbols::AnswerRequest::new(symbol.clone(), kind, revisions);
         let query = self.state.begin_query(request)?;
         let cancellation = Arc::new(CancellationToken::new());
@@ -157,6 +162,13 @@ impl SymbolController {
     pub(crate) fn remove(&mut self, id: &SymbolId) -> bool {
         let removed = self.state.remove(id);
         if removed {
+            if self
+                .focus
+                .as_ref()
+                .is_some_and(|(focused, _)| focused == id)
+            {
+                self.focus = None;
+            }
             self.active.remove(id);
             let ids: Vec<_> = self
                 .pending
@@ -174,6 +186,7 @@ impl SymbolController {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.focus = None;
         self.cancel_all();
         self.active.clear();
         self.state.clear();
@@ -199,6 +212,52 @@ impl SymbolController {
 
     pub(crate) fn dismiss_card(&mut self) {
         self.card_dismissed = true;
+    }
+
+    pub(crate) fn focus_answer(&mut self, position: (&FileId, ByteOffset), kind: QueryKind) {
+        if let Some(symbol) = self
+            .state
+            .selection()
+            .symbols()
+            .iter()
+            .find(|symbol| (symbol.id().file(), symbol.offset()) == position)
+        {
+            self.focus = Some((symbol.id().clone(), kind));
+            self.card_dismissed = false;
+        }
+    }
+
+    pub(crate) fn current_symbol(&self) -> Option<&SelectedSymbol> {
+        let selection = self.state.selection();
+        self.focus
+            .as_ref()
+            .and_then(|(id, _)| selection.get(id))
+            .or_else(|| selection.symbols().last())
+    }
+
+    pub(crate) fn answer_kinds(&self, id: &SymbolId) -> impl Iterator<Item = QueryKind> {
+        let kinds = self
+            .active
+            .get(id)
+            .map_or(&[][..], |s| query_kinds(s.class));
+        let first = self
+            .focus
+            .as_ref()
+            .filter(|(focused, _)| focused == id)
+            .map(|(_, kind)| *kind);
+        first.into_iter().chain(
+            kinds
+                .iter()
+                .copied()
+                .filter(move |kind| Some(*kind) != first),
+        )
+    }
+
+    pub(crate) fn is_pending(&self, id: &SymbolId, kind: QueryKind) -> bool {
+        self.active.get(id).is_some_and(|s| s.preparing)
+            || self
+                .pending()
+                .any(|query| &query.symbol == id && query.kind == kind)
     }
 
     pub(crate) fn pending(&self) -> impl DoubleEndedIterator<Item = &PendingQuery> {

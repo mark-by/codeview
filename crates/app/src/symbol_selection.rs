@@ -234,6 +234,7 @@ impl CodeView {
         self.symbols.clear();
         self.symbol_error = None;
         self.canvas.update(cx, |canvas, cx| {
+            canvas.clear_navigation_highlight(cx);
             canvas.update_selection(codeview_canvas::Selection::clear, cx);
         });
         cx.notify();
