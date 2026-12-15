@@ -57,7 +57,7 @@ pub(crate) fn dependency_delta<'a>(
     delta
 }
 
-fn file_graph(source: &SourceFile, dependencies: &[DependencyRecord]) -> FileGraph {
+pub(crate) fn file_graph(source: &SourceFile, dependencies: &[DependencyRecord]) -> FileGraph {
     let mut edges = BTreeMap::new();
     for dependency in dependencies {
         let mut key = dependency.range().start().get();

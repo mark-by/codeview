@@ -4,7 +4,7 @@ use bytes::Bytes;
 use codeview_model::{FileId, RelativePath, RootId};
 use ignore::{IncrementalIgnore, WalkBuilder};
 
-use crate::{FileMetadata, ScanGeneration, SourceError, SourceFile};
+use crate::{FileMetadata, ScanGeneration, SourceError, SourceFile, file::is_code_member};
 
 pub(super) struct ScanContext<'a> {
     root_id: RootId,
@@ -194,13 +194,4 @@ fn read_with_metadata(
     };
     let metadata = FileMetadata::new(id, metadata.len(), modified);
     Ok(Some(SourceFile::new(metadata, Bytes::from(content))))
-}
-
-fn is_code_member(path: &RelativePath, content: &[u8]) -> bool {
-    match std::str::from_utf8(content) {
-        Ok(_) => !content.contains(&0),
-        // Сохраняем существующие узлы ресурсов и диагностику повреждённых
-        // исходников; открытие dot-путей добавляет только текст.
-        Err(_) => !path.as_str().split('/').any(|name| name.starts_with('.')),
-    }
 }

@@ -31,6 +31,24 @@ pub(crate) fn language(path: &str) -> Option<Language> {
         .find_map(|(candidate, language)| (*candidate == extension).then_some(*language))
 }
 
+pub(crate) fn analyze_supported(
+    registry: &mut AnalyzerRegistry,
+    source: &SourceFile,
+    failures: &mut Vec<WorkspaceFailure>,
+) -> Option<AnalysisDelta> {
+    language(source.metadata().id().path().as_str())?;
+    match analyze(registry, source) {
+        Ok(delta) => {
+            failures.extend(extraction_failures(&delta));
+            Some(delta)
+        }
+        Err(error) => {
+            failures.push(error);
+            None
+        }
+    }
+}
+
 pub(crate) fn analyze(
     registry: &mut AnalyzerRegistry,
     source: &SourceFile,
@@ -52,7 +70,7 @@ fn input(source: &SourceFile) -> Result<AnalysisInput, WorkspaceFailure> {
     Ok(AnalysisInput::new(id.clone(), language, content.to_owned()))
 }
 
-pub(crate) fn extraction_failures(delta: &AnalysisDelta) -> Vec<WorkspaceFailure> {
+fn extraction_failures(delta: &AnalysisDelta) -> Vec<WorkspaceFailure> {
     delta
         .errors()
         .iter()

@@ -123,6 +123,25 @@ pub struct SourceSnapshot {
 }
 
 impl SourceSnapshot {
+    /// Строит снимок кода и полный инвентарь одного корня без доступа к диску.
+    pub fn from_blobs(
+        root: RootId,
+        blobs: BTreeMap<RelativePath, Vec<u8>>,
+    ) -> (Self, BTreeMap<FileId, u64>) {
+        let mut files = BTreeMap::new();
+        let mut inventory = BTreeMap::new();
+        for (path, content) in blobs {
+            let id = FileId::new(root, path.clone());
+            let size = u64::try_from(content.len()).unwrap_or(u64::MAX);
+            if is_code_member(&path, &content) {
+                let metadata = FileMetadata::new(id.clone(), size, None);
+                files.insert(path, SourceFile::new(metadata, Bytes::from(content)));
+            }
+            inventory.insert(id, size);
+        }
+        (Self::from_files(root, files), inventory)
+    }
+
     pub(crate) fn root_files(&self, root: RootId) -> Option<&BTreeMap<RelativePath, SourceFile>> {
         self.roots.get(&root).map(AsRef::as_ref)
     }
@@ -177,6 +196,15 @@ impl SourceSnapshot {
     /// Сообщает, содержит ли snapshot хотя бы один файл.
     pub fn is_empty(&self) -> bool {
         self.roots.values().all(|files| files.is_empty())
+    }
+}
+
+pub(crate) fn is_code_member(path: &RelativePath, content: &[u8]) -> bool {
+    match std::str::from_utf8(content) {
+        Ok(_) => !content.contains(&0),
+        // Сохраняем существующие узлы ресурсов и диагностику повреждённых
+        // исходников; открытие dot-путей добавляет только текст.
+        Err(_) => !path.as_str().split('/').any(|name| name.starts_with('.')),
     }
 }
 

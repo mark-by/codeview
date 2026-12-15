@@ -17,6 +17,8 @@ mod indexing;
 mod markdown;
 #[path = "coordinator/resources.rs"]
 mod resources;
+#[path = "coordinator/revision.rs"]
+mod revision;
 #[path = "coordinator/symbol_blocks.rs"]
 mod symbol_blocks;
 #[path = "coordinator/sync_changes.rs"]

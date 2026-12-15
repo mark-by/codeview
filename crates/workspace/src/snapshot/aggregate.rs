@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use codeview_graph::ProjectionOptions;
-use codeview_layout::{CodeLayout, CodeMeasurements, TreeMap};
-use codeview_model::RootRevision;
+use codeview_graph::{FileGraph, ProjectionOptions};
+use codeview_layout::{CodeLayout, CodeMeasurements, LayoutSnapshot, TreeMap};
+use codeview_model::{FileId, GraphRevision, RootRevision};
 use codeview_source::SourceSnapshot;
 
 use super::{CacheReport, GraphSnapshot, Origin, RevisionSnapshot, WorkspaceStatus};
@@ -63,7 +63,19 @@ pub fn combine_snapshots(
             stored: total.stored.saturating_add(root.cache_report.stored),
         });
     snapshot.status = combined_status(first.status(), roots);
-    snapshot.prepare_layouts(roots)?;
+    let files = roots
+        .iter()
+        .flat_map(|root| {
+            root.graph
+                .files()
+                .iter()
+                .map(|(id, file)| (id.clone(), Arc::clone(file)))
+        })
+        .collect();
+    let prepared = PreparedGraph::build(files, &snapshot.inventory)?;
+    snapshot.graph = prepared.graph;
+    snapshot.code_layout = prepared.code_layout;
+    snapshot.tree_map = prepared.tree_map;
     Ok(snapshot)
 }
 
@@ -92,32 +104,33 @@ fn combined_status(first: &WorkspaceStatus, roots: &[Arc<RevisionSnapshot>]) -> 
     )
 }
 
-impl RevisionSnapshot {
-    fn prepare_layouts(&mut self, roots: &[Arc<Self>]) -> Result<(), WorkspaceError> {
-        let files = roots
-            .iter()
-            .flat_map(|root| {
-                root.graph
-                    .files()
-                    .iter()
-                    .map(|(id, file)| (id.clone(), Arc::clone(file)))
-            })
-            .collect();
-        let mut graph = GraphSnapshot::new(self.graph.revision(), files);
+pub(super) struct PreparedGraph {
+    pub(super) graph: Arc<GraphSnapshot>,
+    pub(super) code_layout: Arc<LayoutSnapshot>,
+    pub(super) tree_map: Arc<LayoutSnapshot>,
+}
+
+impl PreparedGraph {
+    pub(super) fn build(
+        files: BTreeMap<FileId, Arc<FileGraph>>,
+        inventory: &BTreeMap<FileId, u64>,
+    ) -> Result<Self, WorkspaceError> {
+        let mut graph = GraphSnapshot::new(GraphRevision::INITIAL, files);
         let indexed = graph.static_graph()?;
         let options = ProjectionOptions::default();
         let mut code = CodeLayout::default();
         code.update(&indexed.project(&options), &CodeMeasurements::default())?;
-        self.code_layout = Arc::new(code.snapshot().clone());
         let mut tree = TreeMap::default();
         tree.update(
-            &indexed.project_with_inventory(&options, &self.inventory),
+            &indexed.project_with_inventory(&options, inventory),
             TREE_EXTENT,
         )?;
-        self.tree_map = Arc::new(tree.snapshot().clone());
         graph.revision = indexed.revision();
         graph.prepared = Some(indexed);
-        self.graph = Arc::new(graph);
-        Ok(())
+        Ok(Self {
+            graph: Arc::new(graph),
+            code_layout: Arc::new(code.snapshot().clone()),
+            tree_map: Arc::new(tree.snapshot().clone()),
+        })
     }
 }

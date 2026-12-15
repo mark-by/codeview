@@ -204,17 +204,11 @@ impl Engine {
             let id = change.file();
             self.live.resolutions.remove(id);
             if let Some(source) = self.live.source.get(id.path()) {
-                if analysis::language(id.path().as_str()).is_some() {
-                    match analysis::analyze(&mut self.live.analyzer, source) {
-                        Ok(delta) => {
-                            context
-                                .failures
-                                .extend(analysis::extraction_failures(&delta));
-                            fresh.push(delta);
-                        }
-                        Err(error) => context.failures.push(error),
-                    }
-                }
+                fresh.extend(analysis::analyze_supported(
+                    &mut self.live.analyzer,
+                    source,
+                    &mut context.failures,
+                ));
             }
             let progress = context.progress(
                 OperationStage::Analyzing,

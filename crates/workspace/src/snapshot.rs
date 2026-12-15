@@ -10,7 +10,9 @@ use codeview_source::SourceSnapshot;
 use crate::{AnalysisSnapshot, OperationProgress, WorkspaceFailure};
 
 mod aggregate;
+mod revision;
 pub use aggregate::combine_snapshots;
+pub use revision::revision_snapshot;
 
 /// Терминальное или промежуточное состояние видимого workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -23,6 +23,7 @@ pub use live::LiveWorkspace;
 pub use operation::{OperationProgress, OperationStage, WorkspaceFailure, WorkspaceFailureKind};
 pub use snapshot::{
     CacheReport, GraphSnapshot, RevisionSnapshot, WorkspaceStatus, combine_snapshots,
+    revision_snapshot,
 };
 
 pub(crate) use operation::{
