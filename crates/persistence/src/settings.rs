@@ -1,14 +1,18 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use codeview_model::RootId;
 use serde::{Deserialize, Serialize};
 
 mod roots;
+mod saved_views;
 mod workspace_file;
 
 use crate::{Camera, ExpansionState, FileTreeState, PanelStates, RootPathError, WorkspaceFilters};
 pub use roots::RootOptions;
 use roots::RootSet;
+use saved_views::SavedViews;
+pub use saved_views::{SavedView, SavedViewId, ViewSelection};
 
 /// Сохраняемая identity и абсолютный путь локального корня.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +95,8 @@ struct WorkspaceView {
     camera: Camera,
     panels: PanelStates,
     filters: WorkspaceFilters,
+    #[serde(default)]
+    saved_views: Arc<SavedViews>,
 }
 
 impl WorkspaceSettings {
@@ -103,6 +109,7 @@ impl WorkspaceSettings {
                 camera: Camera::default(),
                 panels: PanelStates::default(),
                 filters: WorkspaceFilters::default(),
+                saved_views: Arc::default(),
             },
         }
     }

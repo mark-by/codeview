@@ -23,7 +23,10 @@ pub use error::{CameraError, PersistenceError, RootPathError};
 pub use generation::{CacheVerification, CachedGeneration, Generation};
 pub use preferences::{AppPreferences, Appearance};
 pub use recent::RecentWorkspace;
-pub use settings::{RootOptions, WorkspaceMode, WorkspaceRoot, WorkspaceSettings};
+pub use settings::{
+    RootOptions, SavedView, SavedViewId, ViewSelection, WorkspaceMode, WorkspaceRoot,
+    WorkspaceSettings,
+};
 pub use view_state::{
     ExpansionState, FileTreeState, FilterSet, Panel, PanelStates, WorkspaceFilters,
 };

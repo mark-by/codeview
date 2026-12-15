@@ -3,6 +3,7 @@ use crate::RecentWorkspace;
 use std::fs;
 
 mod indexing;
+mod saved_views;
 
 fn project(fixture: &Fixture, name: &str) -> WorkspaceRoot {
     let path = fixture.temporary.path().join(name);

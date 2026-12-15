@@ -12,7 +12,7 @@ use indexing::Exclusions;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RootOptions {
-    display: RootDisplay,
+    pub(super) display: RootDisplay,
     sync_changes: bool,
     respect_gitignore: bool,
     excluded_patterns: Exclusions,
@@ -20,7 +20,7 @@ pub struct RootOptions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct RootDisplay {
+pub(super) struct RootDisplay {
     show_code: bool,
     show_dependencies: bool,
     symbol_outline: bool,
@@ -167,10 +167,12 @@ impl RootSet {
         std::iter::once(&self.primary).chain(&self.additional_roots)
     }
 
+    pub(super) fn records_mut(&mut self) -> impl Iterator<Item = &mut Record> {
+        std::iter::once(&mut self.primary).chain(&mut self.additional_roots)
+    }
+
     fn record_mut(&mut self, id: RootId) -> Option<&mut Record> {
-        std::iter::once(&mut self.primary)
-            .chain(&mut self.additional_roots)
-            .find(|record| record.root.id() == id)
+        self.records_mut().find(|record| record.root.id() == id)
     }
 
     fn validate(&self) -> Result<(), PersistenceError> {
