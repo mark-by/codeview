@@ -121,13 +121,17 @@ impl CodeView {
         preparation: SelectionPreparation,
         cx: &mut Context<'_, Self>,
     ) {
+        let current = self
+            .symbols
+            .is_current(preparation.target.id(), preparation.generation);
         match preparation.server {
             Ok(state) => {
                 self.servers.insert(preparation.language, state);
             }
-            Err(error) => self.symbol_error = Some(error.to_string().into()),
+            Err(error) if current => self.symbol_error = Some(error.to_string().into()),
+            Err(error) => tracing::debug!(%error, "выбор символа уже изменился"),
         }
-        if !self.symbols.is_current(preparation.generation) {
+        if !current {
             cx.notify();
             return;
         }
@@ -157,7 +161,6 @@ impl CodeView {
         let StartedQuery {
             query,
             cancellation,
-            generation,
         } = started;
         let worker = self
             .runtime
@@ -169,21 +172,21 @@ impl CodeView {
                 return;
             }
         };
-        self.await_query(worker, generation, cx);
+        self.await_query(worker, cx);
     }
 
     fn await_query(
         &mut self,
         worker: tokio::task::JoinHandle<QueryOutcome>,
-        generation: u64,
         cx: &mut Context<'_, Self>,
     ) {
         cx.spawn(async move |view, cx| match worker.await {
             Ok(outcome) => {
                 if let Err(error) = view.update(cx, |view, cx| {
-                    view.symbols.complete(&outcome);
-                    if !view.symbols.is_current(generation) {
-                        tracing::debug!("late symbol answer completed after selection change");
+                    if let codeview_symbols::AnswerReceipt::Rejected(reason) =
+                        view.symbols.complete(&outcome)
+                    {
+                        tracing::debug!(?reason, "ответ LSP отклонён");
                     }
                     cx.notify();
                 }) {

@@ -46,6 +46,13 @@ fn code_card_targets_skip_keywords_literals_and_line_comments() {
 }
 
 #[test]
+fn capitalized_method_call_requests_callers_and_callees() {
+    let file = FileId::new(RootId::new(), "service.go".parse().expect("путь"));
+    let targets = targets_for_source(&file, "client.Execute(ctx)\n");
+    assert_eq!(class_of(&targets, "Execute"), SymbolClass::Function);
+}
+
+#[test]
 fn declaration_context_selects_function_type_and_variable_queries() {
     let file = FileId::new(
         RootId::new(),

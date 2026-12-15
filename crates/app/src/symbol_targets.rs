@@ -141,15 +141,14 @@ fn classify(name: &str, line: &str, offset: usize) -> SymbolClass {
             SymbolClass::Type
         };
     }
-    if name.chars().next().is_some_and(char::is_uppercase) {
-        return SymbolClass::Type;
-    }
     let after = line
         .get(offset + name.len()..)
         .unwrap_or_default()
         .trim_start();
     if after.starts_with('(') {
         SymbolClass::Function
+    } else if name.chars().next().is_some_and(char::is_uppercase) {
+        SymbolClass::Type
     } else {
         SymbolClass::Variable
     }

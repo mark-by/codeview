@@ -73,6 +73,75 @@ fn removing_one_symbol_cancels_only_its_queries() {
 }
 
 #[test]
+fn removing_first_symbol_preserves_second_preparation() {
+    // Arrange: оба документа ещё готовятся.
+    let mut controller = SymbolController::default();
+    let first = selected("first");
+    let second = selected("second");
+    controller.select(first.clone(), SymbolClass::Function, SelectionMode::Replace);
+    let first_generation = controller.generation();
+    controller.select(second.clone(), SymbolClass::Type, SelectionMode::Additive);
+    let second_generation = controller.generation();
+    assert!(controller.is_current(first.id(), first_generation));
+
+    // Act: пользователь снимает выбор с первого символа.
+    assert!(controller.remove(first.id()));
+
+    // Assert: только второй результат подготовки может запустить запросы.
+    assert!(!controller.is_current(first.id(), first_generation));
+    assert!(controller.is_current(second.id(), second_generation));
+}
+
+#[test]
+fn reselecting_removed_symbol_rejects_its_old_preparation() {
+    // Arrange: документ ещё готовится, когда пользователь удаляет символ.
+    let mut controller = SymbolController::default();
+    let symbol = selected("run");
+    controller.select(
+        symbol.clone(),
+        SymbolClass::Function,
+        SelectionMode::Replace,
+    );
+    let old = controller.generation();
+    assert!(controller.remove(symbol.id()));
+
+    // Act: пользователь снова добавляет тот же символ.
+    controller.select(
+        symbol.clone(),
+        SymbolClass::Function,
+        SelectionMode::Additive,
+    );
+
+    // Assert: старый результат не относится к новому выбору.
+    assert!(!controller.is_current(symbol.id(), old));
+    assert!(controller.is_current(symbol.id(), controller.generation()));
+}
+
+#[test]
+fn replacing_same_symbol_rejects_its_old_preparation() {
+    // Arrange: первый запрос подготовки ещё не завершён.
+    let mut controller = SymbolController::default();
+    let symbol = selected("run");
+    controller.select(
+        symbol.clone(),
+        SymbolClass::Function,
+        SelectionMode::Replace,
+    );
+    let old = controller.generation();
+
+    // Act: пользователь повторяет обычный клик.
+    controller.select(
+        symbol.clone(),
+        SymbolClass::Function,
+        SelectionMode::Replace,
+    );
+
+    // Assert: запросы запускает только последняя подготовка.
+    assert!(!controller.is_current(symbol.id(), old));
+    assert!(controller.is_current(symbol.id(), controller.generation()));
+}
+
+#[test]
 fn symbol_classes_route_guide_query_families() {
     assert_eq!(
         query_kinds(SymbolClass::Function),
@@ -83,18 +152,31 @@ fn symbol_classes_route_guide_query_families() {
             QueryKind::Callees,
         ]
     );
+}
+
+#[test]
+fn type_queries_include_references_and_hierarchy() {
     assert_eq!(
         query_kinds(SymbolClass::Type),
         [
             QueryKind::Definition,
+            QueryKind::References,
             QueryKind::Implementation,
             QueryKind::Ancestors,
             QueryKind::Descendants,
         ]
     );
+}
+
+#[test]
+fn variable_queries_include_definition_type_and_references() {
     assert_eq!(
         query_kinds(SymbolClass::Variable),
-        [QueryKind::TypeDefinition, QueryKind::References]
+        [
+            QueryKind::Definition,
+            QueryKind::TypeDefinition,
+            QueryKind::References,
+        ]
     );
 }
 
