@@ -180,6 +180,10 @@ impl CanvasScene {
         }
     }
 
+    pub(crate) const fn visibility(&self) -> &CanvasVisibility {
+        &self.visibility
+    }
+
     pub(crate) fn prepare(
         content: CanvasContent,
         (mode, state): (CanvasMode, CanvasState),

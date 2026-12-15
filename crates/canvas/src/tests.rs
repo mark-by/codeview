@@ -8,6 +8,30 @@ mod render;
 mod symbol_blocks;
 use codeview_model::{FileId, RelativePath, RootId, SymbolId};
 
+#[test]
+fn reset_connections_preserves_limit_and_graph_preferences() {
+    let mut display = crate::DisplayFilters::default();
+    display.set_ordinary_edge_limit(32);
+    display.set_show_file_names(false);
+    display.set_highlight_selected_connections(false);
+    display.set_incoming(false);
+    display.set_outgoing(false);
+    display.set_depth(2);
+    display.set_only_selected_paths(true);
+    assert!(!display.incoming() && !display.outgoing());
+    assert_eq!(display.depth(), 2);
+    assert!(display.only_selected_paths());
+
+    display.reset_connections();
+
+    assert!(display.incoming() && display.outgoing());
+    assert_eq!(display.depth(), 1);
+    assert!(!display.only_selected_paths());
+    assert_eq!(display.ordinary_edge_limit(), 32);
+    assert!(!display.show_file_names());
+    assert!(!display.highlight_selected_connections());
+}
+
 fn file(path: &str) -> FileId {
     let root = RootId::new();
     let path = RelativePath::new(path).expect("тестовый путь должен быть валидным");

@@ -59,6 +59,20 @@ fn middle_fade_draws_both_tails_but_selected_stroke_crosses_center() {
 }
 
 #[test]
+fn disabled_highlight_restores_middle_fade_for_selected_route() {
+    let bounds = Bounds::new(point(px(10.), px(0.)), size(px(720.), px(40.)));
+    let grid = Grid::new(bounds, 2.).expect("raster viewport");
+    let mut display = crate::DisplayFilters::default();
+    display.set_highlight_selected_connections(false);
+    let selected = crate::edge_geometry::tests::focused_long_edge_with_display(&display);
+
+    let ordinary = grid.draw(&[PaintRoute::canonical(&selected)], 1.);
+
+    assert!(alpha(&ordinary, 2, 3) > 200 && alpha(&ordinary, 1398, 3) > 200);
+    assert_eq!(alpha(&ordinary, 700, 3), 0);
+}
+
+#[test]
 #[cfg(target_os = "macos")]
 fn alpha_is_composited_per_route_in_the_image_under_cards() {
     use gpui_kit::*;

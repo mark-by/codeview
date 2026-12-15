@@ -5,7 +5,7 @@ use gpui_kit::{component::ActiveTheme, *};
 use rstar::{RTree, primitives::Rectangle};
 
 use crate::{
-    CanvasPoint, CanvasRect, CanvasTool, CanvasView, RenderNode, Viewport,
+    CanvasPoint, CanvasRect, CanvasTool, CanvasView, RenderNode,
     index::envelope,
     node::{HEADER_REMS, label_size, label_width, render_label},
 };
@@ -17,15 +17,15 @@ struct Label<'a, T> {
     opacity: f32,
 }
 
-pub(super) fn render(
-    nodes: &[RenderNode],
-    viewport: Viewport,
-    window: &Window,
-    cx: &Context<'_, CanvasView>,
-) -> Vec<Div> {
+pub(super) fn render(view: &CanvasView, window: &Window, cx: &Context<'_, CanvasView>) -> Vec<Div> {
+    let Some(snapshot) = view.snapshot() else {
+        return Vec::new();
+    };
     let rem = window.rem_size();
     let style = window.text_style();
-    resolve(nodes, viewport.bounds(), rem, |node| {
+    let show_file_names = view.state().filters().display().show_file_names();
+    let metrics = (view.viewport.bounds(), rem, show_file_names);
+    resolve(snapshot.nodes(), metrics, |node| {
         let title = label_title(node);
         let run = style.to_run(title.len());
         let line = window
@@ -162,8 +162,7 @@ fn label_bounds(node: &RenderNode, viewport: CanvasRect, extent: Size<f32>) -> O
 
 fn resolve<T>(
     nodes: &[RenderNode],
-    viewport: CanvasRect,
-    rem: Pixels,
+    (viewport, rem, show_file_names): (CanvasRect, Pixels, bool),
     measure: impl Fn(&RenderNode) -> (T, Pixels),
 ) -> Vec<Label<'_, T>> {
     let height = f32::from(rem * HEADER_REMS);
@@ -171,6 +170,9 @@ fn resolve<T>(
         .iter()
         .filter_map(|node| {
             node.graph_zoom?;
+            if !show_file_names && matches!(node.id(), NodeId::File(_)) {
+                return None;
+            }
             let opacity = label_opacity(node, rem);
             (opacity > 0.0).then_some((node, opacity))
         })
@@ -253,8 +255,7 @@ mod tests {
         let visible = |nodes: &[RenderNode]| {
             resolve(
                 nodes,
-                Viewport::new(500.0, 300.0).bounds(),
-                px(16.0),
+                (Viewport::new(500.0, 300.0).bounds(), px(16.0), true),
                 |node| (node.id().clone(), px(64.0)),
             )
             .into_iter()
@@ -273,8 +274,7 @@ mod tests {
         let nodes = [node("docs", 50.0, 0.1)];
         let labels = resolve(
             &nodes,
-            Viewport::new(500.0, 300.0).bounds(),
-            px(16.0),
+            (Viewport::new(500.0, 300.0).bounds(), px(16.0), true),
             |_| ("docs/", px(40.0)),
         );
         let Label { title, bounds, .. } = labels.first().expect("visible overview folder label");
@@ -292,8 +292,7 @@ mod tests {
             nodes[1].bounds = CanvasRect::new(CanvasPoint::new(32.5, folder_top), 208.0, 65.0);
             let labels = resolve(
                 &nodes,
-                Viewport::new(500.0, 300.0).bounds(),
-                px(16.0),
+                (Viewport::new(500.0, 300.0).bounds(), px(16.0), true),
                 |_| ((), px(64.0)),
             );
             assert_eq!(labels.len(), 1);
@@ -309,7 +308,9 @@ mod tests {
         let viewport = Viewport::new(500.0, 300.0).bounds();
         for zoom in [0.35, 0.65] {
             let nodes = [node("main.rs", 0.0, zoom)];
-            let labels = resolve(&nodes, viewport, px(16.0), |_| ("main.rs", px(54.0)));
+            let labels = resolve(&nodes, (viewport, px(16.0), true), |_| {
+                ("main.rs", px(54.0))
+            });
             let Label { title, bounds, .. } = labels.first().expect("visible file label");
             assert_eq!(
                 (*title, bounds.width(), bounds.height()),
@@ -318,7 +319,7 @@ mod tests {
         }
         let distant = [node("main.rs", 0.0, 0.02)];
         assert!(
-            resolve(&distant, viewport, px(16.0), |_| -> ((), _) {
+            resolve(&distant, (viewport, px(16.0), true), |_| -> ((), _) {
                 panic!("must cull before shaping")
             })
             .is_empty()
@@ -332,7 +333,7 @@ mod tests {
             let mut file = node("symbol_selection.rs", 0.0, 0.15);
             file.bounds = CanvasRect::new(CanvasPoint::new(card_left, 40.0), 64.0, 32.0);
             let nodes = [file];
-            let labels = resolve(&nodes, viewport, px(16.0), |node| {
+            let labels = resolve(&nodes, (viewport, px(16.0), true), |node| {
                 (node.label().to_owned(), px(144.0))
             });
             let Label { title, bounds, .. } = labels.first().expect("full name above narrow card");
@@ -347,8 +348,7 @@ mod tests {
         assert!(
             resolve(
                 &nodes,
-                Viewport::new(150.0, 300.0).bounds(),
-                px(16.0),
+                (Viewport::new(150.0, 300.0).bounds(), px(16.0), true),
                 |_| ((), px(144.0))
             )
             .is_empty()
@@ -367,17 +367,39 @@ mod tests {
             let mut file = node("main.rs", 0.0, 1.0);
             file.bounds = CanvasRect::new(CanvasPoint::new(0.0, top), width, height);
             let nodes = [file];
-            let labels = resolve(&nodes, viewport, px(16.0), |_| ((), px(64.0)));
+            let labels = resolve(&nodes, (viewport, px(16.0), true), |_| ((), px(64.0)));
             assert_eq!(labels.first().map(|label| label.bounds.origin()), expected);
         }
 
         let mut file = node("symbol_selection.rs", 0.0, 0.15);
         file.bounds = CanvasRect::new(CanvasPoint::new(50.0, 40.0), 64.0, 32.0);
         let nodes = [file];
-        let labels = resolve(&nodes, viewport, px(16.0), |_| ((), px(144.0)));
+        let labels = resolve(&nodes, (viewport, px(16.0), true), |_| ((), px(144.0)));
         assert_eq!(
             labels.first().map(|label| label.bounds),
             Some(CanvasRect::new(CanvasPoint::new(0.0, 16.0), 160.0, 24.0))
+        );
+    }
+
+    #[test]
+    fn hidden_file_names_keep_folder_label_geometry() {
+        let nodes = [node("main.rs", 50.0, 0.65), node("app/src", 50.0, 0.65)];
+        let labels = resolve(
+            &nodes,
+            (Viewport::new(500.0, 300.0).bounds(), px(16.0), false),
+            |node| {
+                assert!(matches!(node.id(), NodeId::Folder(_)));
+                ((), px(64.0))
+            },
+        );
+
+        let [label] = labels.as_slice() else {
+            panic!("подпись папки должна остаться");
+        };
+        assert!(matches!(label.node.id(), NodeId::Folder(_)));
+        assert_eq!(
+            label.bounds,
+            CanvasRect::new(CanvasPoint::new(33.15, 16.0), 96.0, 24.0)
         );
     }
 
@@ -388,7 +410,7 @@ mod tests {
             let mut file = node("symbol_selection.rs", 0.0, 0.15);
             file.bounds = CanvasRect::new(CanvasPoint::new(200.0, 40.0), width, 32.0);
             file.selected = selected;
-            resolve(&[file], viewport, px(16.0), |_| ((), px(144.0)))
+            resolve(&[file], (viewport, px(16.0), true), |_| ((), px(144.0)))
                 .first()
                 .map(|label| label.opacity)
         };

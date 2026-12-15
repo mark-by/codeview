@@ -6,7 +6,6 @@ use codeview_model::FileId;
 
 use crate::{
     Camera, CanvasPoint, CanvasRect, RenderEdge, SourceExcerpt, card_source::edit_row_center,
-    selection::EdgeSelection,
 };
 
 pub(crate) mod crowd;
@@ -163,26 +162,14 @@ impl EdgeGeometry {
     pub(crate) fn coverage(
         &self,
         crowd: &crowd::CrowdCoverage,
-        selection: EdgeSelection<'_>,
+        selection: &crate::Selection,
     ) -> Option<EdgeCoverage> {
-        let endpoints = [&self.source, &self.target];
-        match selection {
-            EdgeSelection::Files(files) => endpoints
-                .into_iter()
-                .any(|node| matches!(node, NodeId::File(file) if files.contains(file)))
-                .then_some(EdgeCoverage::SelectedFile),
-            EdgeSelection::Overview(selection) => {
-                if endpoints
-                    .into_iter()
-                    .any(|node| selection.is_node_selected(node))
-                {
-                    Some(EdgeCoverage::Sampled([1.0; 5]))
-                } else {
-                    crowd
-                        .for_edge(self.crowd, self.pair_count)
-                        .map(EdgeCoverage::Sampled)
-                }
-            }
+        if self.touches_selection(selection) {
+            Some(EdgeCoverage::Sampled([1.0; 5]))
+        } else {
+            crowd
+                .for_edge(self.crowd, self.pair_count)
+                .map(EdgeCoverage::Sampled)
         }
     }
 
@@ -482,6 +469,12 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn focused_long_edge() -> crate::RenderEdge {
+        focused_long_edge_with_display(&crate::DisplayFilters::default())
+    }
+
+    pub(crate) fn focused_long_edge_with_display(
+        display: &crate::DisplayFilters,
+    ) -> crate::RenderEdge {
         let mut edge = backwards_edge(
             CanvasPoint::new(0.0, 20.0),
             CanvasPoint::new(7000.0, 20.0),
@@ -496,8 +489,12 @@ pub(crate) mod tests {
         let mut camera = Camera::default();
         assert!(camera.zoom_by(0.1));
         let viewport = CanvasRect::new(CanvasPoint::default(), 720.0, 40.0);
-        IndexedEdges::new(vec![edge])
-            .visible(&EdgeFrame::new(&camera, viewport, usize::MAX), &selection)
+        let edges = IndexedEdges::new(vec![edge]);
+        let routes = edges.routes(&selection, display);
+        let frame = EdgeFrame::new(&camera, viewport, display.ordinary_edge_limit());
+        edges
+            .render_routes(&frame, &routes)
+            .0
             .into_iter()
             .next()
             .expect("выбранная длинная связь")

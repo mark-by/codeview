@@ -74,6 +74,7 @@ pub struct CanvasView {
     edge_view: Entity<EdgeView>,
     bundle_wait: Option<(crate::index::PendingBand, Task<()>)>,
     visibility_task: Option<Task<()>>,
+    pending_visibility: Option<crate::CanvasVisibility>,
 }
 
 impl std::fmt::Debug for CanvasView {
@@ -106,6 +107,7 @@ impl CanvasView {
             edge_view: cx.new(|cx| EdgeView::new(cx)),
             bundle_wait: None,
             visibility_task: None,
+            pending_visibility: None,
         }
     }
 
@@ -181,6 +183,7 @@ impl CanvasView {
     /// Устанавливает graph и уже загруженные source excerpts, затем вмещает содержимое.
     pub fn set_content(&mut self, content: CanvasContent, cx: &mut Context<'_, Self>) {
         self.visibility_task = None;
+        self.pending_visibility = None;
         self.clear_pointer();
         match CanvasScene::from_content(content, self.viewport) {
             Ok(mut scene) => {
@@ -202,6 +205,7 @@ impl CanvasView {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
+        self.pending_visibility = Some(visibility.clone());
         let content = scene.content().with_visibility(visibility);
         let mode = scene.mode();
         let viewport = self.viewport;
@@ -214,14 +218,17 @@ impl CanvasView {
                     async move { CanvasScene::prepare(content, (mode, state), viewport) },
                 )
                 .await;
-            if let Err(error) = view.update(cx, |view, cx| match result {
-                Ok(mut prepared) => {
-                    prepared.set_mode(view.mode());
-                    view.clear_pointer();
-                    view.scene = Some(prepared);
-                    view.fit_all(cx);
+            if let Err(error) = view.update(cx, |view, cx| {
+                view.pending_visibility = None;
+                match result {
+                    Ok(mut prepared) => {
+                        prepared.set_mode(view.mode());
+                        view.clear_pointer();
+                        view.scene = Some(prepared);
+                        view.fit_all(cx);
+                    }
+                    Err(error) => view.set_error(error.to_string(), cx),
                 }
-                Err(error) => view.set_error(error.to_string(), cx),
             }) {
                 tracing::debug!(%error, "Окно закрыто до обновления дерева");
             }
@@ -272,6 +279,34 @@ impl CanvasView {
         };
         let mut fitted = crate::Camera::default();
         fitted.fit_to(snapshot.content(), self.viewport) && &fitted == self.state.camera()
+    }
+
+    /// Применяет фильтры линий и подписей без изменения раскладки.
+    pub fn set_display_filters(
+        &mut self,
+        filters: crate::DisplayFilters,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.state.filters().display() != &filters {
+            *self.state.filters_mut().display_mut() = filters;
+            self.refresh(cx);
+        }
+    }
+
+    /// Пересчитывает состав узлов при переключении фильтра файлов с кодом.
+    pub fn set_code_files_only(&mut self, enabled: bool, cx: &mut Context<'_, Self>) {
+        let layout = self.state.filters_mut().layout_mut();
+        if layout.code_files_only() != enabled {
+            layout.set_code_files_only(enabled);
+            if let Some(scene) = &self.scene {
+                let visibility = self
+                    .pending_visibility
+                    .clone()
+                    .unwrap_or_else(|| scene.visibility().clone());
+                self.set_visibility(visibility, cx);
+            }
+            cx.notify();
+        }
     }
 
     /// Меняет только видимость dependencies, сохраняя layout и projection.
@@ -459,12 +494,7 @@ impl CanvasView {
                         render_node(node, layers, cx)
                     }),
             )
-            .children(graph_labels::render(
-                snapshot.nodes(),
-                self.viewport,
-                window,
-                cx,
-            ))
+            .children(graph_labels::render(self, window, cx))
             .when_some(self.box_area(), |element, area| {
                 element.child(
                     div()

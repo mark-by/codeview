@@ -1,21 +1,24 @@
-use std::{cmp::Reverse, collections::BTreeMap, sync::Arc};
+use std::{cmp::Reverse, sync::Arc};
 
 use codeview_graph::NodeId;
-use codeview_model::FileId;
 use rstar::{AABB, PointDistance, RTree, RTreeObject};
-use smallvec::SmallVec;
 
+#[cfg(test)]
+use crate::Selection;
 use crate::{
-    CanvasPoint, CanvasRect, RenderEdge, Selection,
+    CanvasPoint, CanvasRect, RenderEdge,
     edge_geometry::{
         EDGE_SCREEN_MARGIN, EdgeCoverage, EdgeFrame, EdgeGeometry, EdgePathGeometry, crowd, padded,
     },
-    selection::EdgeSelection,
 };
 
 const HOVER_TIER: u8 = 3;
 
 mod bundles;
+mod connections;
+pub(crate) use connections::Routes;
+#[cfg(test)]
+mod connections_tests;
 mod fairness;
 pub(super) type PendingBand = futures::future::Shared<futures::channel::oneshot::Receiver<()>>;
 
@@ -63,7 +66,7 @@ fn keep_best_routes(routes: &mut Vec<VisibleRoute<'_>>, limit: usize, viewport: 
 pub(crate) struct IndexedEdges {
     edges: Arc<Vec<EdgeGeometry>>,
     bounds: RTree<EdgeBounds>,
-    incident: BTreeMap<FileId, SmallVec<[usize; 2]>>,
+    connections: connections::Connections,
     bundles: bundles::Cache,
 }
 
@@ -104,34 +107,12 @@ impl IndexedEdges {
                 })
                 .collect(),
         );
-        let mut incident = BTreeMap::<_, SmallVec<[usize; 2]>>::new();
-        for (position, edge) in edges.iter().enumerate() {
-            for (id, row) in edge.row_endpoints() {
-                if row.is_some()
-                    && let NodeId::File(file) = id
-                {
-                    incident.entry(file.clone()).or_default().push(position);
-                }
-            }
-        }
         Self {
+            connections: connections::Connections::new(&edges),
             edges: Arc::new(edges),
             bounds,
-            incident,
             bundles: bundles::Cache::default(),
         }
-    }
-
-    pub(super) fn selected_dependency_rows<'a>(
-        &'a self,
-        selection: &'a Selection,
-    ) -> impl Iterator<Item = (&'a NodeId, Option<usize>)> + 'a {
-        selection
-            .selected_files()
-            .filter_map(|file| self.incident.get(file))
-            .flatten()
-            .filter_map(|position| self.edges.get(*position))
-            .flat_map(EdgeGeometry::row_endpoints)
     }
 
     #[cfg(test)]
@@ -143,15 +124,27 @@ impl IndexedEdges {
         self.bundles.cancel();
     }
 
+    #[cfg(test)]
     pub(super) fn frame_routes(
         &self,
         frame: &EdgeFrame<'_>,
         selection: &Selection,
     ) -> (Vec<RenderEdge>, Option<PendingBand>) {
-        let selection = selection.for_edges();
-        let (limit, hovered_file) = match selection {
-            EdgeSelection::Files(_) => (usize::MAX, None),
-            EdgeSelection::Overview(_) => (frame.ordinary_limit, frame.hovered_file),
+        self.render_routes(
+            frame,
+            &self.routes(selection, &crate::DisplayFilters::default()),
+        )
+    }
+
+    pub(super) fn render_routes(
+        &self,
+        frame: &EdgeFrame<'_>,
+        routes: &Routes<'_>,
+    ) -> (Vec<RenderEdge>, Option<PendingBand>) {
+        let (limit, hovered_file) = match routes {
+            Routes::Hidden => (0, None),
+            Routes::Focused { .. } => (usize::MAX, None),
+            Routes::Overview(_) => (frame.ordinary_limit, frame.hovered_file),
         };
         if limit == 0 {
             self.cancel_bundles();
@@ -160,25 +153,24 @@ impl IndexedEdges {
         let query = envelope(padded(frame.viewport, EDGE_SCREEN_MARGIN).to_world(frame.camera));
         let crowd = crowd::CrowdCoverage::new(frame.camera.zoom());
         let world = frame.viewport.to_world(frame.camera);
-        let band = if matches!(selection, EdgeSelection::Overview(_)) {
+        let band = if matches!(routes, Routes::Overview(_)) {
             self.bundles.at(frame.camera.zoom(), &self.edges)
         } else {
             self.cancel_bundles();
             bundles::Band::Plain
         };
         let mut pending = None;
-        let mut visible = match (band, selection) {
-            (bundles::Band::Ready(bundles), EdgeSelection::Overview(selection)) => bundles
-                .candidates(
-                    &query,
-                    &bundles::View {
-                        edges: &self.edges,
-                        frame,
-                        world,
-                        crowd: &crowd,
-                        selection,
-                    },
-                ),
+        let mut visible = match (band, routes) {
+            (bundles::Band::Ready(bundles), Routes::Overview(selection)) => bundles.candidates(
+                &query,
+                &bundles::View {
+                    edges: &self.edges,
+                    frame,
+                    world,
+                    crowd: &crowd,
+                    selection,
+                },
+            ),
             (band, _) => {
                 if let bundles::Band::Pending(receipt) = band {
                     pending = Some(receipt);
@@ -192,7 +184,15 @@ impl IndexedEdges {
                             // Снимаем прореживание, не отключая обычное затухание длинных связей.
                             (EdgeCoverage::Sampled([1.0; 5]), HOVER_TIER)
                         } else {
-                            (edge.coverage(&crowd, selection)?, 0)
+                            let coverage = match routes {
+                                Routes::Hidden => return None,
+                                Routes::Focused {
+                                    positions,
+                                    coverage,
+                                } => positions.contains(&entry.position).then_some(*coverage)?,
+                                Routes::Overview(selection) => edge.coverage(&crowd, selection)?,
+                            };
+                            (coverage, 0)
                         };
                         let geometry = edge.visible_geometry(frame, coverage)?;
                         Some(VisibleRoute {

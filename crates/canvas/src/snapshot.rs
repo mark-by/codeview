@@ -14,7 +14,7 @@ use crate::{
     card_source::EDIT_DETAIL_ZOOM,
     edge_geometry::EdgeFrame,
     folder_frames::FolderFrames,
-    index::{IndexedEdges, IndexedNode, envelope},
+    index::{IndexedEdges, IndexedNode, Routes, envelope},
     primitives::{NodeDetail, RenderEdge, RenderNode},
 };
 
@@ -69,12 +69,33 @@ impl RenderSnapshot {
             }
         }
         nodes.sort_by(|a, b| a.depth.cmp(&b.depth).then_with(|| a.id.cmp(&b.id)));
-        let (edges, pending_band) = prepare_edges(&input);
+        let routes = input.edges.routes(input.selection, input.display);
+        let frame = EdgeFrame::new(
+            input.camera,
+            input.viewport.bounds(),
+            input.display.ordinary_edge_limit(),
+        )
+        .with_hovered_file(input.hovered_file);
+        let (edges, pending_band) = input.edges.render_routes(&frame, &routes);
         if input.mode == CanvasMode::Graph && input.camera.zoom() >= EDIT_DETAIL_ZOOM {
-            let selected = (input.display.dependencies_visible()
-                && input.selection.has_selection())
-            .then(|| input.edges.selected_dependency_rows(input.selection));
-            assign_dependency_rows(&mut nodes, &edges, selected.into_iter().flatten());
+            match &routes {
+                Routes::Hidden => {}
+                Routes::Focused { positions, .. } => {
+                    assign_dependency_rows(
+                        &mut nodes,
+                        input.edges.selected_dependency_rows(positions),
+                    );
+                }
+                Routes::Overview(_) => {
+                    let visible = edges.iter().flat_map(|edge| {
+                        [
+                            (edge.source(), edge.source_row()),
+                            (edge.target(), edge.target_row()),
+                        ]
+                    });
+                    assign_dependency_rows(&mut nodes, visible);
+                }
+            }
         }
         let content = input
             .layout
@@ -94,8 +115,7 @@ impl RenderSnapshot {
             edge_camera: *input.camera,
             edge_viewport: input.viewport.bounds(),
             edge_limit: input.display.ordinary_edge_limit(),
-            edge_immediate: !input.display.dependencies_visible()
-                || input.selection.has_selection(),
+            edge_immediate: matches!(routes, Routes::Hidden) || input.selection.has_selection(),
             content,
             index,
         }
@@ -214,17 +234,10 @@ fn make_node(id: NodeId, bounds: CanvasRect, input: &Prepare<'_>) -> RenderNode 
 
 fn assign_dependency_rows<'a>(
     nodes: &mut [RenderNode],
-    edges: &'a [RenderEdge],
-    selected: impl Iterator<Item = (&'a NodeId, Option<usize>)> + 'a,
+    endpoints: impl Iterator<Item = (&'a NodeId, Option<usize>)>,
 ) {
     let mut by_file = BTreeMap::<_, smallvec::SmallVec<[usize; 4]>>::new();
-    let visible = edges.iter().flat_map(|edge| {
-        [
-            (edge.source(), edge.source_row()),
-            (edge.target(), edge.target_row()),
-        ]
-    });
-    for (id, row) in visible.chain(selected) {
+    for (id, row) in endpoints {
         let Some(row) = row else {
             continue;
         };
@@ -252,22 +265,6 @@ fn node_detail(id: &NodeId, bounds: CanvasRect) -> NodeDetail {
     } else {
         NodeDetail::Label
     }
-}
-
-fn prepare_edges(input: &Prepare<'_>) -> (Vec<RenderEdge>, Option<crate::index::PendingBand>) {
-    if !input.display.dependencies_visible() {
-        input.edges.cancel_bundles();
-        return (Vec::new(), None);
-    }
-    input.edges.frame_routes(
-        &EdgeFrame::new(
-            input.camera,
-            input.viewport.bounds(),
-            input.display.ordinary_edge_limit(),
-        )
-        .with_hovered_file(input.hovered_file),
-        input.selection,
-    )
 }
 
 fn node_depth(id: &NodeId) -> usize {
