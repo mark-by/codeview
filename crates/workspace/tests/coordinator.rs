@@ -13,6 +13,8 @@ mod dual;
 mod markdown;
 #[path = "coordinator/resources.rs"]
 mod resources;
+#[path = "coordinator/symbol_blocks.rs"]
+mod symbol_blocks;
 #[path = "coordinator/tsx.rs"]
 mod tsx;
 

@@ -1,12 +1,13 @@
 use std::{collections::BTreeMap, sync::Arc};
 
+use codeview_analysis::SymbolBlock;
 use codeview_graph::FileGraph;
 use codeview_layout::LayoutSnapshot;
-use codeview_model::{GraphRevision, OperationId, RootRevision};
+use codeview_model::{FileId, GraphRevision, OperationId, RootRevision};
 use codeview_persistence::WorkspaceRoot;
 use codeview_source::SourceSnapshot;
 
-use crate::{OperationProgress, WorkspaceFailure};
+use crate::{AnalysisSnapshot, OperationProgress, WorkspaceFailure};
 
 /// Терминальное или промежуточное состояние видимого workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +114,7 @@ pub struct RevisionSnapshot {
     root: WorkspaceRoot,
     root_revision: RootRevision,
     source: Arc<SourceSnapshot>,
+    deltas: AnalysisSnapshot,
     inventory: Arc<BTreeMap<codeview_model::FileId, u64>>,
     graph: Arc<GraphSnapshot>,
     code_layout: Arc<LayoutSnapshot>,
@@ -126,6 +128,7 @@ pub(crate) struct SnapshotParts {
     pub(crate) root: WorkspaceRoot,
     pub(crate) root_revision: RootRevision,
     pub(crate) source: Arc<SourceSnapshot>,
+    pub(crate) deltas: AnalysisSnapshot,
     pub(crate) inventory: Arc<BTreeMap<codeview_model::FileId, u64>>,
     pub(crate) graph: Arc<GraphSnapshot>,
     pub(crate) code_layout: Arc<LayoutSnapshot>,
@@ -144,6 +147,7 @@ impl RevisionSnapshot {
             root: parts.root,
             root_revision: parts.root_revision,
             source: parts.source,
+            deltas: parts.deltas,
             inventory: parts.inventory,
             graph: parts.graph,
             code_layout: parts.code_layout,
@@ -173,6 +177,17 @@ impl RevisionSnapshot {
     /// Возвращает согласованный filesystem snapshot.
     pub fn source(&self) -> &SourceSnapshot {
         &self.source
+    }
+
+    /// Возвращает блоки только для текущей ревизии файла. До завершения анализа список пуст.
+    pub fn symbol_blocks(&self, file: &FileId) -> &[SymbolBlock] {
+        let Some(source) = self.source.get(file.path()) else {
+            return &[];
+        };
+        self.deltas
+            .get(file)
+            .filter(|delta| delta.revision() == source.revision())
+            .map_or(&[], |delta| delta.symbol_blocks())
     }
 
     /// Последний полностью сверенный инвентарь файлов карты и их дисковых размеров.

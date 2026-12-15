@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
 //! Single-writer координация source, analysis, graph, layouts и persistence `CodeView`.
 
+use std::{collections::BTreeMap, sync::Arc};
+
+use codeview_analysis::AnalysisDelta;
+use codeview_model::FileId;
+
 pub(crate) mod analysis;
 pub(crate) mod cache;
 mod coordinator;
@@ -22,3 +27,6 @@ pub(crate) use operation::{
     SnapshotPublisher,
 };
 pub(crate) use snapshot::{SnapshotParts, SnapshotState};
+
+/// Карта результатов, общая для снимков одного пакета анализа.
+type AnalysisSnapshot = Arc<BTreeMap<FileId, Arc<AnalysisDelta>>>;

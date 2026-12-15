@@ -3,7 +3,7 @@
 use std::error::Error;
 
 use codeview_analysis::{AnalysisDelta, AnalysisInput, AnalyzerRegistry, Language, SymbolKind};
-use codeview_model::{DependencyTarget, DocumentRevision, FileId, RelativePath, RootId};
+use codeview_model::{DependencyTarget, DocumentRevision, FileId, RelativePath, RootId, TextRange};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -20,6 +20,53 @@ fn analyze(language: Language, path: &str, source: &str) -> TestResult<AnalysisD
     let input = AnalysisInput::new(file, language, source.to_owned());
     let mut registry = AnalyzerRegistry::new()?;
     Ok(registry.analyze(&input)?)
+}
+
+fn fragment(source: &str, range: TextRange) -> TestResult<&str> {
+    let start = usize::try_from(range.start().get())?;
+    let end = usize::try_from(range.end().get())?;
+    source
+        .get(start..end)
+        .ok_or_else(|| "неверный диапазон UTF-8".into())
+}
+
+#[test]
+fn nested_rust_blocks_include_impl_and_local_function() -> TestResult {
+    // Arrange: смещения после кириллицы отличаются от индексов символов.
+    let method = "fn edit(&self) { fn local() {} }";
+    let implementation = format!("impl<T> View for ui::Editor<T> {{ {method} }}");
+    let source = format!("// редактор\n{implementation}\n");
+
+    // Act: разбираем весь файл.
+    let delta = analyze(Language::Rust, "editor.rs", &source)?;
+    let spans = delta
+        .symbol_blocks()
+        .iter()
+        .map(|symbol| fragment(&source, symbol.range()))
+        .collect::<TestResult<Vec<_>>>()?;
+
+    // Assert: каждый диапазон охватывает ровно одно объявление.
+    assert_eq!(spans, [implementation.as_str(), method, "fn local() {}"]);
+    let names = delta
+        .symbol_blocks()
+        .iter()
+        .map(|block| Ok((block.kind(), fragment(&source, block.name_range())?)))
+        .collect::<TestResult<Vec<_>>>()?;
+    assert_eq!(
+        names,
+        [
+            (SymbolKind::Type, "Editor"),
+            (SymbolKind::Method, "edit"),
+            (SymbolKind::Function, "local"),
+        ]
+    );
+    let paths: Vec<_> = delta
+        .symbols()
+        .iter()
+        .map(|symbol| symbol.id().path())
+        .collect();
+    assert_eq!(paths, [&["edit"][..], &["edit", "local"][..]]);
+    Ok(())
 }
 
 fn assert_fixture(delta: &AnalysisDelta, expected: FixtureExpectation<'_>) -> TestResult {
@@ -53,6 +100,16 @@ fn assert_fixture(delta: &AnalysisDelta, expected: FixtureExpectation<'_>) -> Te
         .find(|symbol| symbol.kind() == expected.symbol_kind)
         .ok_or("fixture должен содержать ожидаемый symbol outline")?;
     assert_eq!(symbol.id().path(), expected.symbol_path);
+    let block = delta
+        .symbol_blocks()
+        .iter()
+        .find(|block| block.range() == symbol.range())
+        .ok_or("нет блока объявления")?;
+    assert_eq!(block.kind(), expected.symbol_kind);
+    assert_eq!(
+        fragment(expected.source, block.name_range())?,
+        *expected.symbol_path.last().ok_or("нет имени")?
+    );
     Ok(())
 }
 

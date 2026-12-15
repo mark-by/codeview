@@ -190,7 +190,6 @@ impl Engine {
         for (completed, change) in changes.iter().enumerate() {
             check(&context.request.control)?;
             let id = change.file();
-            self.live.deltas.remove(id);
             self.live.resolutions.remove(id);
             if let Some(source) = self.live.source.get(id.path()) {
                 if analysis::language(id.path().as_str()).is_some() {
@@ -225,9 +224,7 @@ impl Engine {
             self.live
                 .index
                 .update(ProjectUpdate::new(&self.live.source, &changes, &fresh));
-        for delta in fresh {
-            self.live.deltas.insert(delta.file().clone(), delta);
-        }
+        self.live.apply_analysis(&changes, fresh);
         let mut pending = changed_files(&changes);
         pending.extend(
             self.live

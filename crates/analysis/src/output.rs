@@ -35,6 +35,39 @@ pub enum SymbolKind {
     Namespace,
 }
 
+/// Синтаксическое объявление, включая блоки `impl` без собственного `SymbolId`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SymbolBlock {
+    range: TextRange,
+    name_range: TextRange,
+    kind: SymbolKind,
+}
+
+impl SymbolBlock {
+    pub(crate) const fn new(range: TextRange, name_range: TextRange, kind: SymbolKind) -> Self {
+        Self {
+            range,
+            name_range,
+            kind,
+        }
+    }
+
+    /// Диапазон всего объявления в байтах UTF-8.
+    pub const fn range(&self) -> TextRange {
+        self.range
+    }
+
+    /// Диапазон имени. Для `impl` это имя целевого типа без пути и параметров.
+    pub const fn name_range(&self) -> TextRange {
+        self.name_range
+    }
+
+    /// Вид объявления. Блок `impl` имеет вид [`SymbolKind::Type`].
+    pub const fn kind(&self) -> SymbolKind {
+        self.kind
+    }
+}
+
 /// Одно именованное объявление со стабильным иерархическим `SymbolId`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolOutline {
@@ -72,6 +105,7 @@ pub struct AnalysisDelta {
     language: Language,
     revision: DocumentRevision,
     symbols: Box<[SymbolOutline]>,
+    symbol_blocks: Box<[SymbolBlock]>,
     dependencies: Box<[DependencyRecord]>,
     errors: Box<[ExtractionError]>,
     python_members: HashMap<TextRange, Vec<String>>,
@@ -86,6 +120,7 @@ impl AnalysisDelta {
             language: input.language(),
             revision: input.revision(),
             symbols: extraction.symbols.into_boxed_slice(),
+            symbol_blocks: extraction.symbol_blocks.into_boxed_slice(),
             dependencies: extraction.dependencies.into_boxed_slice(),
             errors: extraction.errors.into_boxed_slice(),
             python_members: extraction.python_members,
@@ -112,6 +147,11 @@ impl AnalysisDelta {
     /// Возвращает извлечённые объявления.
     pub fn symbols(&self) -> &[SymbolOutline] {
         &self.symbols
+    }
+
+    /// Блоки в порядке обхода дерева: родитель перед вложенными объявлениями.
+    pub fn symbol_blocks(&self) -> &[SymbolBlock] {
+        &self.symbol_blocks
     }
 
     /// Возвращает все статические зависимости файла.
@@ -178,6 +218,7 @@ impl<'a> UnresolvedReference<'a> {
 pub(crate) struct Extraction {
     pub(crate) exact_paths: HashSet<TextRange>,
     pub(crate) symbols: Vec<SymbolOutline>,
+    pub(crate) symbol_blocks: Vec<SymbolBlock>,
     pub(crate) dependencies: Vec<DependencyRecord>,
     pub(crate) errors: Vec<ExtractionError>,
     pub(crate) python_members: HashMap<TextRange, Vec<String>>,

@@ -4,7 +4,7 @@ use codeview_model::{DependencyKind, DependencyRecord, FileId, SymbolId, TextRan
 use tree_sitter::Node;
 
 use crate::{
-    AnalysisInput, ExtractionError, Language, SymbolKind, SymbolOutline, languages,
+    AnalysisInput, ExtractionError, Language, SymbolBlock, SymbolKind, SymbolOutline, languages,
     output::Extraction, syntax::node_range,
 };
 
@@ -84,13 +84,21 @@ fn visit(context: &ExtractContext<'_>, node: Node<'_>, state: &mut ExtractionSta
     }
     if context.language == Language::Rust {
         languages::rust::collect_items(node, context.source, &mut state.result.rust_surface);
+        if node.kind() == "impl_item" {
+            match SymbolBlock::rust_impl(node) {
+                Ok(Some(block)) => state.result.symbol_blocks.push(block),
+                Ok(None) => {}
+                Err(error) => state.result.errors.push(error),
+            }
+        }
     }
 
     if let Some(kind) = languages::symbol_kind(context.language, node.kind()) {
         let declaration = SymbolDeclaration { node, kind };
         match context.build_symbol(declaration, &state.parents) {
-            Ok((symbol, name)) => {
+            Ok((symbol, name, block)) => {
                 state.result.symbols.push(symbol);
+                state.result.symbol_blocks.push(block);
                 let depth = state.parents.len();
                 state.parents.push(name);
                 visit_children(context, node, state);
@@ -168,7 +176,7 @@ impl ExtractContext<'_> {
         &self,
         declaration: SymbolDeclaration<'_>,
         parents: &[String],
-    ) -> Result<(SymbolOutline, String), ExtractionError> {
+    ) -> Result<(SymbolOutline, String, SymbolBlock), ExtractionError> {
         let node = declaration.node;
         let range = node_range(node)?;
         let name_node = node
@@ -181,9 +189,22 @@ impl ExtractContext<'_> {
         let mut path = parents.to_vec();
         path.push(name.to_owned());
         let id = SymbolId::new(self.file.clone(), path)?;
+        let kind = if self.language == Language::Rust
+            && declaration.kind == SymbolKind::Function
+            && node
+                .parent()
+                .and_then(|list| list.parent())
+                .is_some_and(|owner| matches!(owner.kind(), "impl_item" | "trait_item"))
+        {
+            SymbolKind::Method
+        } else {
+            declaration.kind
+        };
+        let name_range = node_range(name_node)?;
         Ok((
             SymbolOutline::new(id, declaration.kind, range),
             name.to_owned(),
+            SymbolBlock::new(range, name_range, kind),
         ))
     }
 }

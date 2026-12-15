@@ -2,10 +2,34 @@ use codeview_model::{DependencyKind, TextRange};
 use tree_sitter::Node;
 
 use crate::{
-    ExtractionError,
+    ExtractionError, SymbolBlock, SymbolKind,
     extract::RawDependency,
     syntax::{node_range, node_text},
 };
+
+impl SymbolBlock {
+    pub(crate) fn rust_impl(node: Node<'_>) -> Result<Option<Self>, ExtractionError> {
+        let Some(target) = impl_type_name(node) else {
+            return Ok(None);
+        };
+        let range = node_range(node)?;
+        let name_range = node_range(target)?;
+        Ok(Some(Self::new(range, name_range, SymbolKind::Type)))
+    }
+}
+
+fn impl_type_name(node: Node<'_>) -> Option<Node<'_>> {
+    let mut target = node.child_by_field_name("type")?;
+    loop {
+        let field = match target.kind() {
+            "generic_type" | "reference_type" | "pointer_type" => "type",
+            "scoped_type_identifier" => "name",
+            "type_identifier" | "primitive_type" if !target.is_missing() => return Some(target),
+            _ => return None,
+        };
+        target = target.child_by_field_name(field)?;
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Item {

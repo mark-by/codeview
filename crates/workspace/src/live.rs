@@ -8,7 +8,9 @@ use codeview_persistence::WorkspaceRoot;
 use codeview_source::{SourceChange, SourceSnapshot, SourceTracker};
 
 use crate::graph::WorkspaceDelta;
-use crate::{GraphSnapshot, RevisionSnapshot, SnapshotParts, SnapshotState, WorkspaceError};
+use crate::{
+    AnalysisSnapshot, GraphSnapshot, RevisionSnapshot, SnapshotParts, SnapshotState, WorkspaceError,
+};
 
 /// Единственное изменяемое состояние корня, доступное только writer actor.
 #[derive(Debug)]
@@ -20,7 +22,7 @@ pub struct LiveWorkspace {
     pub(crate) inventory: Arc<BTreeMap<FileId, u64>>,
     pub(crate) root_revision: RootRevision,
     pub(crate) pending: BTreeMap<FileId, SourceChange>,
-    pub(crate) deltas: BTreeMap<FileId, AnalysisDelta>,
+    pub(crate) deltas: AnalysisSnapshot,
     pub(crate) resolutions: BTreeMap<FileId, Resolution>,
     pub(crate) index: ProjectIndex,
     pub(crate) graph: StaticGraph,
@@ -52,7 +54,7 @@ impl LiveWorkspace {
             inventory: Arc::default(),
             root_revision: RootRevision::INITIAL,
             pending: BTreeMap::new(),
-            deltas: BTreeMap::new(),
+            deltas: Arc::default(),
             resolutions: BTreeMap::new(),
             index: ProjectIndex::default(),
             graph_snapshot: Arc::new(GraphSnapshot::new(graph.revision(), BTreeMap::new())),
@@ -100,6 +102,20 @@ impl LiveWorkspace {
         self.pending.clear();
     }
 
+    pub(crate) fn apply_analysis(&mut self, changes: &[SourceChange], fresh: Vec<AnalysisDelta>) {
+        if changes.is_empty() {
+            return;
+        }
+        // Обновляем карту один раз на пакет, а не при каждой публикации прогресса.
+        let deltas = Arc::make_mut(&mut self.deltas);
+        for change in changes {
+            deltas.remove(change.file());
+        }
+        for delta in fresh {
+            deltas.insert(delta.file().clone(), Arc::new(delta));
+        }
+    }
+
     pub(crate) fn commit(&mut self, delta: WorkspaceDelta) -> Result<(), WorkspaceError> {
         let base = self.graph.revision();
         self.graph.apply(base, delta.graph)?;
@@ -144,6 +160,7 @@ impl LiveWorkspace {
                 root: self.root.clone(),
                 root_revision: self.root_revision,
                 source: Arc::clone(&self.source),
+                deltas: Arc::clone(&self.deltas),
                 inventory: Arc::clone(&self.inventory),
                 graph: Arc::clone(&self.graph_snapshot),
                 code_layout: Arc::clone(&self.code_snapshot),
@@ -156,15 +173,14 @@ impl LiveWorkspace {
 
 #[cfg(test)]
 mod tests {
-    use codeview_model::RootId;
+    use codeview_model::{OperationId, RootId};
     use tempfile::TempDir;
 
     use super::*;
+    use crate::{CacheReport, OperationProgress, OperationStage, ProgressCount, WorkspaceStatus};
 
-    #[test]
-    fn no_changes_preserve_root_revision() {
-        let temp = TempDir::new().expect("временный каталог должен создаваться");
-        std::fs::write(temp.path().join("main.js"), "export {};").expect("fixture должен писаться");
+    fn scanned_workspace(temp: &TempDir, content: &str) -> LiveWorkspace {
+        std::fs::write(temp.path().join("main.js"), content).expect("fixture должен писаться");
         let root = WorkspaceRoot::new(RootId::new(), temp.path().to_path_buf())
             .expect("абсолютный root должен быть валидным");
         let tracker =
@@ -181,6 +197,47 @@ mod tests {
             .expect("первый scan должен работать");
         live.apply_source(&changes)
             .expect("changes должны применяться");
+        live
+    }
+
+    #[test]
+    fn loading_snapshot_hides_blocks_from_previous_revision() {
+        // Arrange: сохраняем результат разбора первой ревизии.
+        let temp = TempDir::new().expect("временный каталог");
+        let mut live = scanned_workspace(&temp, "function first() {}");
+        let source = live.source.files().next().expect("файл main.js");
+        let file = source.metadata().id().clone();
+        let delta = crate::analysis::analyze(&mut live.analyzer, source).expect("разбор main.js");
+        assert_eq!(delta.symbol_blocks().len(), 1);
+        live.apply_analysis(&live.pending_changes(), vec![delta]);
+        live.complete_operation();
+
+        // Act: публикуем новый текст до повторного анализа.
+        std::fs::write(temp.path().join("main.js"), "let x = 1;").expect("правка main.js");
+        let changes = live
+            .tracker
+            .reconcile_paths(std::slice::from_ref(file.path()))
+            .expect("обновление main.js");
+        live.apply_source(&changes).expect("новая ревизия");
+        let progress = OperationProgress::new(
+            OperationId::new(),
+            OperationStage::Analyzing,
+            ProgressCount::new(0, 1),
+        );
+        let loading = live.snapshot(SnapshotState {
+            status: WorkspaceStatus::Loading(progress),
+            failures: &[],
+            cache_report: CacheReport::default(),
+        });
+
+        // Assert: диапазон first не принадлежит новой ревизии.
+        assert_eq!(loading.symbol_blocks(&file), &[]);
+    }
+
+    #[test]
+    fn no_changes_preserve_root_revision() {
+        let temp = TempDir::new().expect("временный каталог должен создаваться");
+        let mut live = scanned_workspace(&temp, "export {};");
         let revision = live.root_revision();
 
         let generation = live

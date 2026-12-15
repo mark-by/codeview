@@ -18,5 +18,5 @@ pub use error::{AnalysisError, ExtractionError};
 pub use input::{AnalysisInput, ProjectConfigInput, ProjectConfigKind};
 pub use jsonc::is_ecma_config_name;
 pub use language::Language;
-pub use output::{AnalysisDelta, SymbolKind, SymbolOutline, UnresolvedReference};
+pub use output::{AnalysisDelta, SymbolBlock, SymbolKind, SymbolOutline, UnresolvedReference};
 pub use resolver::{ProjectIndex, ProjectUpdate, Resolution, ResolutionChanges};
