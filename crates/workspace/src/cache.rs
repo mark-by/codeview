@@ -20,15 +20,21 @@ pub(crate) struct CacheOutcome<'a> {
 pub(crate) struct CacheContext<'a> {
     cache: &'a DerivedCache,
     snapshot: &'a SourceSnapshot,
+    control: &'a crate::OperationControl,
     configuration: ContentHash,
 }
 
 impl<'a> CacheContext<'a> {
-    pub(crate) fn new(cache: &'a DerivedCache, snapshot: &'a SourceSnapshot) -> Self {
+    pub(crate) fn new(
+        cache: &'a DerivedCache,
+        snapshot: &'a SourceSnapshot,
+        control: &'a crate::OperationControl,
+    ) -> Self {
         let configuration = configuration_hash(snapshot);
         Self {
             cache,
             snapshot,
+            control,
             configuration,
         }
     }
@@ -40,6 +46,9 @@ impl<'a> CacheContext<'a> {
     ) -> BTreeMap<FileId, Vec<DependencyRecord>> {
         let mut loaded = BTreeMap::new();
         for id in changed {
+            if self.control.is_cancelled() {
+                break;
+            }
             let Some(source) = self.snapshot.get(id.path()) else {
                 continue;
             };
@@ -68,6 +77,9 @@ impl<'a> CacheContext<'a> {
             }
         };
         for (id, dependencies) in documents {
+            if self.control.is_cancelled() {
+                break;
+            }
             let Some(source) = self.snapshot.get(id.path()) else {
                 continue;
             };

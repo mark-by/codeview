@@ -5,7 +5,7 @@ use codeview_model::{OperationId, RelativePath, RootId};
 use codeview_persistence::{
     AppDirectories, DerivedCache, WorkspaceRoot, WorkspaceSettings, WorkspaceStore,
 };
-use codeview_source::{SourceError, SourceTracker};
+use codeview_source::{IndexingRules, SourceError, SourceTracker};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -31,9 +31,8 @@ struct RequestFactory {
 }
 
 impl RequestFactory {
-    fn request(&self, kind: PipelineKind) -> PipelineRequest {
+    fn request(&self, kind: PipelineKind) -> Option<PipelineRequest> {
         let operation = Arc::new(OperationControl::new(OperationId::new()));
-        self.current.replace(Arc::clone(&operation));
         let publisher = SnapshotPublisher::new(
             self.snapshots.clone(),
             self.current.clone(),
@@ -44,13 +43,14 @@ impl RequestFactory {
             OperationStage::Scanning,
             ProgressCount::new(0, 0),
         ));
-        let snapshot = self.snapshots.borrow().with_status(status);
-        self.snapshots.send_replace(Arc::new(snapshot));
-        PipelineRequest {
+        if !publisher.begin(status, matches!(kind, PipelineKind::Watch)) {
+            return None;
+        }
+        Some(PipelineRequest {
             kind,
             control: operation,
             publisher,
-        }
+        })
     }
 }
 
@@ -103,19 +103,31 @@ impl WorkspaceCoordinator {
         directories: &AppDirectories,
         skip_gitignore: bool,
     ) -> Result<Self, WorkspaceError> {
+        Self::open_root_with_indexing(root, directories, (skip_gitignore, Vec::new())).await
+    }
+
+    /// Устанавливает флаг `.gitignore` и маски до первого обхода корня.
+    ///
+    /// # Errors
+    /// Возвращает ошибку масок, каталога, анализатора, кэша или фоновой задачи.
+    pub async fn open_root_with_indexing(
+        root: &WorkspaceRoot,
+        directories: &AppDirectories,
+        (respect_gitignore, patterns): (bool, Vec<String>),
+    ) -> Result<Self, WorkspaceError> {
         let root = root.clone();
         let directories = directories.clone();
-        let engine =
-            tokio::task::spawn_blocking(move || root_engine(root, &directories, skip_gitignore))
-                .await??;
+        let engine = tokio::task::spawn_blocking(move || {
+            let rules = IndexingRules::new(respect_gitignore, patterns)?;
+            root_engine(root, &directories, rules)
+        })
+        .await??;
         Ok(Self::start(engine))
     }
 
     fn start(engine: Engine) -> Self {
         let root = engine.live.root().clone();
         let operation = Arc::new(OperationControl::new(OperationId::new()));
-        let current = CurrentOperation::default();
-        current.replace(Arc::clone(&operation));
         let initial_status = WorkspaceStatus::Loading(OperationProgress::new(
             operation.id(),
             OperationStage::Scanning,
@@ -126,7 +138,9 @@ impl WorkspaceCoordinator {
             failures: &[],
             cache_report: CacheReport::default(),
         });
-        let (snapshots, receiver) = watch::channel(Arc::new(initial));
+        let initial = Arc::new(initial);
+        let current = CurrentOperation::new(Arc::clone(&operation), Arc::clone(&initial));
+        let (snapshots, receiver) = watch::channel(initial);
         let factory = RequestFactory {
             snapshots: snapshots.clone(),
             current: current.clone(),
@@ -196,10 +210,25 @@ impl WorkspaceCoordinator {
     /// # Errors
     /// Возвращает ошибку, если writer уже закрыт.
     pub fn set_skip_gitignore(&self, enabled: bool) -> Result<OperationId, WorkspaceError> {
+        self.submit(PipelineKind::SetSkipGitignore(enabled))
+    }
+
+    /// Проверяет маски и запускает одну сверку с обоими правилами.
+    ///
+    /// # Errors
+    /// При ошибке масок или очереди оставляет текущую операцию без изменений.
+    pub fn set_indexing(
+        &self,
+        respect_gitignore: bool,
+        patterns: Vec<String>,
+    ) -> Result<OperationId, WorkspaceError> {
+        let rules = IndexingRules::new(respect_gitignore, patterns)?;
+        self.submit(PipelineKind::SetIndexing(rules))
+    }
+
+    fn submit(&self, kind: PipelineKind) -> Result<OperationId, WorkspaceError> {
         let permit = self.reserve_command()?;
-        let request = self
-            .factory
-            .request(PipelineKind::SetSkipGitignore(enabled));
+        let request = self.factory.request(kind).ok_or(WorkspaceError::Busy)?;
         let id = request.control.id();
         permit.send(Command::Run(request));
         Ok(id)
@@ -219,11 +248,7 @@ impl WorkspaceCoordinator {
 
     /// Кооперативно отменяет активные scan и analysis без ожидания blocking I/O.
     pub fn cancel_current(&self) -> Option<OperationId> {
-        self.current.current().map(|operation| {
-            let id = operation.id();
-            operation.cancel();
-            id
-        })
+        self.current.cancel()
     }
 
     /// Ожидает терминальный snapshot текущей операции без polling.
@@ -267,12 +292,14 @@ impl WorkspaceCoordinator {
     }
 
     async fn enqueue(&self, kind: PipelineKind) -> Result<OperationId, WorkspaceError> {
-        let request = self.factory.request(kind);
-        let id = request.control.id();
-        self.commands
-            .send(Command::Run(request))
+        let permit = self
+            .commands
+            .reserve()
             .await
             .map_err(|_| WorkspaceError::Closed)?;
+        let request = self.factory.request(kind).ok_or(WorkspaceError::Busy)?;
+        let id = request.control.id();
+        permit.send(Command::Run(request));
         Ok(id)
     }
 }
@@ -298,7 +325,7 @@ async fn run_actor(
                 }
             }
             () = context.engine.live.tracker.wait_for_changes(), if sync_changes => {
-                pending = Some(context.factory.request(PipelineKind::Watch));
+                pending = context.factory.request(PipelineKind::Watch);
             }
         }
     }
@@ -311,11 +338,11 @@ fn open_engine(root: &Path, directories: &AppDirectories) -> Result<Engine, Work
         source,
     })?;
     let settings = restore_settings(&store, &canonical)?;
-    let engine = root_engine(
-        settings.root().clone(),
-        directories,
+    let rules = IndexingRules::new(
         settings.skip_gitignore(),
+        settings.excluded_patterns(settings.root().id()),
     )?;
+    let engine = root_engine(settings.root().clone(), directories, rules)?;
     store.save(&settings)?;
     Ok(engine)
 }
@@ -323,10 +350,10 @@ fn open_engine(root: &Path, directories: &AppDirectories) -> Result<Engine, Work
 fn root_engine(
     root: WorkspaceRoot,
     directories: &AppDirectories,
-    skip_gitignore: bool,
+    rules: IndexingRules,
 ) -> Result<Engine, WorkspaceError> {
     let mut tracker = SourceTracker::new(root.id(), root.path())?;
-    tracker.set_skip_gitignore(skip_gitignore);
+    tracker.set_indexing(rules);
     let analyzer = AnalyzerRegistry::new()?;
     let cache = DerivedCache::open(directories)?;
     Ok(Engine::new(

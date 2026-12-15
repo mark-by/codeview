@@ -11,6 +11,8 @@ use tempfile::TempDir;
 mod aggregate;
 #[path = "coordinator/dual.rs"]
 mod dual;
+#[path = "coordinator/indexing.rs"]
+mod indexing;
 #[path = "coordinator/markdown.rs"]
 mod markdown;
 #[path = "coordinator/resources.rs"]

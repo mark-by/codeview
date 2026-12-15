@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use codeview_model::{FileId, OperationId, RelativePath};
-use codeview_source::ScanGeneration;
+use codeview_source::IndexingRules;
 use parking_lot::Mutex;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::RevisionSnapshot;
+use crate::{RevisionSnapshot, WorkspaceStatus};
 
 /// Этап фонового конвейера workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,16 +134,17 @@ impl WorkspaceFailure {
 #[derive(Debug)]
 pub(crate) struct OperationControl {
     id: OperationId,
-    token: CancellationToken,
-    scan: Mutex<Option<ScanGeneration>>,
+    user_cancel: CancellationToken,
+    work: CancellationToken,
 }
 
 impl OperationControl {
     pub(crate) fn new(id: OperationId) -> Self {
+        let user_cancel = CancellationToken::new();
         Self {
             id,
-            token: CancellationToken::new(),
-            scan: Mutex::new(None),
+            work: user_cancel.child_token(),
+            user_cancel,
         }
     }
 
@@ -151,45 +152,41 @@ impl OperationControl {
         self.id
     }
 
-    pub(crate) fn cancel(&self) {
-        self.token.cancel();
-        if let Some(scan) = self.scan.lock().as_ref() {
-            scan.cancel();
-        }
-    }
-
-    pub(crate) fn set_scan(&self, scan: ScanGeneration) {
-        if self.token.is_cancelled() {
-            scan.cancel();
-        }
-        *self.scan.lock() = Some(scan);
+    pub(crate) fn scan_token(&self) -> CancellationToken {
+        self.work.child_token()
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.token.is_cancelled()
+        self.work.is_cancelled()
+    }
+
+    pub(crate) fn user_cancelled(&self) -> bool {
+        self.user_cancel.is_cancelled()
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct CurrentOperation(Arc<Mutex<Option<Arc<OperationControl>>>>);
+#[derive(Debug)]
+struct Publication {
+    active: Option<Arc<OperationControl>>,
+    committed: Arc<RevisionSnapshot>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CurrentOperation(Arc<Mutex<Publication>>);
 
 impl CurrentOperation {
-    pub(crate) fn replace(&self, next: Arc<OperationControl>) {
-        let previous = self.0.lock().replace(next);
-        if let Some(previous) = previous {
-            previous.cancel();
-        }
+    pub(crate) fn new(active: Arc<OperationControl>, committed: Arc<RevisionSnapshot>) -> Self {
+        Self(Arc::new(Mutex::new(Publication {
+            active: Some(active),
+            committed,
+        })))
     }
 
-    pub(crate) fn current(&self) -> Option<Arc<OperationControl>> {
-        self.0.lock().clone()
-    }
-
-    pub(crate) fn owns(&self, id: OperationId) -> bool {
-        self.0
-            .lock()
-            .as_ref()
-            .is_some_and(|current| current.id() == id)
+    pub(crate) fn cancel(&self) -> Option<OperationId> {
+        self.0.lock().active.as_ref().map(|active| {
+            active.user_cancel.cancel();
+            active.id()
+        })
     }
 }
 
@@ -213,12 +210,57 @@ impl SnapshotPublisher {
         }
     }
 
-    pub(crate) fn publish(&self, snapshot: RevisionSnapshot) {
-        if self.current.owns(self.operation.id())
-            && (!self.operation.is_cancelled() || snapshot.status().is_terminal())
-        {
-            self.snapshots.send_replace(Arc::new(snapshot));
+    pub(crate) fn begin(&self, status: WorkspaceStatus, watcher: bool) -> bool {
+        let mut state = self.current.0.lock();
+        if watcher && state.active.is_some() {
+            return false;
         }
+        if let Some(previous) = state.active.replace(Arc::clone(&self.operation)) {
+            previous.work.cancel();
+        }
+        let snapshot = state.committed.with_status(status);
+        self.snapshots.send_replace(Arc::new(snapshot));
+        drop(state);
+        true
+    }
+
+    // Проверка владельца, отмена и публикация имеют одну точку синхронизации.
+    pub(crate) fn publish(&self, snapshot: RevisionSnapshot) -> bool {
+        let mut state = self.current.0.lock();
+        let operation = self.operation.id();
+        if state
+            .active
+            .as_ref()
+            .is_none_or(|active| active.id() != operation)
+        {
+            return false;
+        }
+        if !snapshot.status().is_terminal() {
+            if !self.operation.is_cancelled() {
+                let progress = if state.committed.status().operation_id() == operation {
+                    snapshot
+                } else {
+                    state.committed.with_status(snapshot.status().clone())
+                };
+                self.snapshots.send_replace(Arc::new(progress));
+            }
+            return false;
+        }
+        state.active = None;
+        let next = if self.operation.is_cancelled() {
+            state
+                .committed
+                .with_status(WorkspaceStatus::Cancelled { operation })
+        } else if matches!(snapshot.status(), WorkspaceStatus::Failed { .. }) {
+            state.committed.with_failure(&snapshot)
+        } else {
+            state.committed = Arc::new(snapshot);
+            self.snapshots.send_replace(Arc::clone(&state.committed));
+            return true;
+        };
+        self.snapshots.send_replace(Arc::new(next));
+        drop(state);
+        false
     }
 }
 
@@ -226,6 +268,7 @@ impl SnapshotPublisher {
 pub(crate) enum PipelineKind {
     Scan,
     SetSkipGitignore(bool),
+    SetIndexing(IndexingRules),
     Reconcile(Vec<RelativePath>),
     Watch,
 }

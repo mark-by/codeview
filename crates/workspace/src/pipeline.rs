@@ -17,7 +17,8 @@ use crate::{
 pub(crate) struct Engine {
     pub(crate) live: LiveWorkspace,
     cache: DerivedCache,
-    pending_policy: Option<bool>,
+    interrupted: bool,
+    pending_resolutions: BTreeSet<FileId>,
 }
 
 struct PipelineContext {
@@ -43,11 +44,13 @@ impl Engine {
         Self {
             live,
             cache,
-            pending_policy: None,
+            interrupted: false,
+            pending_resolutions: BTreeSet::new(),
         }
     }
 
     pub(crate) fn execute(mut self, request: PipelineRequest) -> Self {
+        let previous_rules = self.live.tracker.indexing().clone();
         let mut context = PipelineContext {
             request,
             failures: Vec::new(),
@@ -77,7 +80,13 @@ impl Engine {
             failures: &context.failures,
             cache_report: context.cache_report,
         });
-        context.request.publisher.publish(snapshot);
+        self.interrupted = !context.request.publisher.publish(snapshot);
+        if !self.interrupted {
+            self.live.complete_operation();
+            self.pending_resolutions.clear();
+        } else if context.request.control.user_cancelled() {
+            self.live.tracker.set_indexing(previous_rules);
+        }
         self
     }
 
@@ -98,12 +107,11 @@ impl Engine {
         self.resolve(context, AnalysisBatch { changes, fresh })?;
         self.persist(context);
         check(&context.request.control)?;
-        self.live.complete_operation();
         let progress = |count| {
             self.publish(
                 context,
                 context.progress(OperationStage::Inventory, ProgressCount::new(count, 0)),
-            )
+            );
         };
         progress(0);
         let inventory = self
@@ -118,23 +126,27 @@ impl Engine {
     fn scan(&mut self, context: &PipelineContext) -> Result<Vec<SourceChange>, WorkspaceError> {
         // Намерение пользователя сохраняется, даже когда следующий Rescan
         // уже отменил операцию до начала её выполнения в очереди writer.
-        if let PipelineKind::SetSkipGitignore(enabled) = context.request.kind {
-            self.pending_policy = Some(enabled);
+        match &context.request.kind {
+            PipelineKind::SetSkipGitignore(enabled) => {
+                self.live.tracker.set_skip_gitignore(*enabled);
+            }
+            PipelineKind::SetIndexing(rules) => {
+                self.live.tracker.set_indexing(rules.clone());
+            }
+            PipelineKind::Scan | PipelineKind::Watch | PipelineKind::Reconcile(_) => {}
         }
         check(&context.request.control)?;
-        let generation = self.live.tracker.start_scan()?;
-        context.request.control.set_scan(generation.clone());
-        let result = if let Some(enabled) = self.pending_policy {
-            self.live.tracker.set_skip_gitignore(enabled);
-            let result = self.live.tracker.scan(&generation);
-            if result.is_ok() {
-                self.pending_policy = None;
-            }
-            result
+        let generation = self
+            .live
+            .tracker
+            .start_scan_with_token(context.request.control.scan_token())?;
+        let result = if self.interrupted {
+            self.live.tracker.recover(&generation, &self.live.source)
         } else {
             match &context.request.kind {
-                PipelineKind::Scan | PipelineKind::SetSkipGitignore(_) => {
-                    self.live.tracker.scan(&generation)
+                PipelineKind::Scan => self.live.tracker.scan(&generation),
+                PipelineKind::SetSkipGitignore(_) | PipelineKind::SetIndexing(_) => {
+                    self.live.tracker.reindex(&generation, &self.live.source)
                 }
                 PipelineKind::Reconcile(paths) => self.live.tracker.reconcile_paths(paths),
                 PipelineKind::Watch => self.live.tracker.reconcile_dirty(),
@@ -160,7 +172,7 @@ impl Engine {
             })
             .cloned()
             .collect();
-        let cache = CacheContext::new(&self.cache, &self.live.source);
+        let cache = CacheContext::new(&self.cache, &self.live.source, &context.request.control);
         let cached = cache.load(
             &supported,
             &mut CacheOutcome {
@@ -168,7 +180,7 @@ impl Engine {
                 failures: &mut context.failures,
             },
         );
-        if cached.is_empty() {
+        if cached.is_empty() || context.request.control.is_cancelled() {
             return;
         }
         let delta = dependency_delta(&self.live.source, cached.iter());
@@ -225,8 +237,10 @@ impl Engine {
                 .index
                 .update(ProjectUpdate::new(&self.live.source, &changes, &fresh));
         self.live.apply_analysis(&changes, fresh);
-        let mut pending = changed_files(&changes);
-        pending.extend(
+        // Повторный update уже не вернёт эти ключи, если отмена прервала цикл resolve.
+        self.pending_resolutions
+            .extend(changes.iter().map(|change| change.file().clone()));
+        self.pending_resolutions.extend(
             self.live
                 .resolutions
                 .iter()
@@ -234,7 +248,7 @@ impl Engine {
                 .map(|(id, _)| id.clone()),
         );
         let mut resolved = BTreeMap::new();
-        for id in &pending {
+        for id in &self.pending_resolutions {
             check(&context.request.control)?;
             let next = self
                 .live
@@ -253,7 +267,10 @@ impl Engine {
         context.stored = resolved;
         let progress = context.progress(
             OperationStage::Resolving,
-            ProgressCount::new(pending.len(), pending.len()),
+            ProgressCount::new(
+                self.pending_resolutions.len(),
+                self.pending_resolutions.len(),
+            ),
         );
         self.publish(context, progress);
         Ok(())
@@ -261,7 +278,7 @@ impl Engine {
 
     fn persist(&self, context: &mut PipelineContext) {
         let total = context.stored.len();
-        let cache = CacheContext::new(&self.cache, &self.live.source);
+        let cache = CacheContext::new(&self.cache, &self.live.source, &context.request.control);
         cache.store(
             &context.stored,
             &mut CacheOutcome {

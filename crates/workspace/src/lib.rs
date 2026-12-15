@@ -16,6 +16,7 @@ pub(crate) mod operation;
 pub(crate) mod pipeline;
 pub(crate) mod snapshot;
 
+pub use codeview_source::validate_exclusion_patterns;
 pub use coordinator::WorkspaceCoordinator;
 pub use error::WorkspaceError;
 pub use live::LiveWorkspace;

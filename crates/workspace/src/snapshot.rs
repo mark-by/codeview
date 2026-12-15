@@ -198,6 +198,12 @@ impl RevisionSnapshot {
         next
     }
 
+    pub(crate) fn with_failure(&self, failed: &Self) -> Self {
+        let mut next = self.with_status(failed.status.clone());
+        next.failures = Arc::clone(&failed.failures);
+        next
+    }
+
     /// Возвращает основной корень.
     pub const fn root(&self) -> &WorkspaceRoot {
         &self.root
