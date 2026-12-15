@@ -9,6 +9,7 @@ use gpui_kit::component::{
 use gpui_kit::{assets::IconName as AssetIconName, prelude::FluentBuilder as _, *};
 
 use super::super::shell::CodeView;
+use super::agent::AgentEditor;
 use super::indexing::IndexingEditor;
 use super::language_servers::ServerEditor;
 use super::shortcuts::ShortcutEditor;
@@ -20,37 +21,43 @@ enum Section {
     Indexing,
     Appearance,
     Shortcuts,
+    Agent,
 }
 
 impl Section {
-    fn id(self) -> &'static str {
+    fn spec(self) -> (&'static str, &'static str, AssetIconName) {
         match self {
-            Self::Graph => "settings-nav-graph",
-            Self::LanguageServers => "settings-nav-language-servers",
-            Self::Indexing => "settings-nav-indexing",
-            Self::Appearance => "settings-nav-appearance",
-            Self::Shortcuts => "settings-nav-shortcuts",
+            Self::Graph => ("settings-nav-graph", "Graph", AssetIconName::Workflow),
+            Self::LanguageServers => (
+                "settings-nav-language-servers",
+                "Language servers",
+                AssetIconName::Server,
+            ),
+            Self::Indexing => ("settings-nav-indexing", "Indexing", AssetIconName::Database),
+            Self::Appearance => (
+                "settings-nav-appearance",
+                "Appearance",
+                AssetIconName::Palette,
+            ),
+            Self::Shortcuts => (
+                "settings-nav-shortcuts",
+                "Shortcuts",
+                AssetIconName::Keyboard,
+            ),
+            Self::Agent => ("settings-nav-agent", "Agent & MCP", AssetIconName::Server),
         }
+    }
+
+    fn id(self) -> &'static str {
+        self.spec().0
     }
 
     fn label(self) -> &'static str {
-        match self {
-            Self::Graph => "Graph",
-            Self::LanguageServers => "Language servers",
-            Self::Indexing => "Indexing",
-            Self::Appearance => "Appearance",
-            Self::Shortcuts => "Shortcuts",
-        }
+        self.spec().1
     }
 
     fn icon(self) -> AssetIconName {
-        match self {
-            Self::Graph => AssetIconName::Workflow,
-            Self::LanguageServers => AssetIconName::Server,
-            Self::Indexing => AssetIconName::Database,
-            Self::Appearance => AssetIconName::Palette,
-            Self::Shortcuts => AssetIconName::Keyboard,
-        }
+        self.spec().2
     }
 }
 
@@ -60,6 +67,7 @@ pub(super) struct SettingsView {
     shortcuts: Option<Entity<ShortcutEditor>>,
     indexing: Option<Entity<IndexingEditor>>,
     servers: Option<Entity<ServerEditor>>,
+    agent: Option<Entity<AgentEditor>>,
     exclusion: Option<(codeview_model::RootId, String)>,
     _owner_subscription: Subscription,
     _canvas_subscription: Subscription,
@@ -101,6 +109,7 @@ impl SettingsView {
             shortcuts: None,
             indexing: None,
             servers: None,
+            agent: None,
             exclusion: None,
             _owner_subscription: owner_subscription,
             _canvas_subscription: canvas_subscription,
@@ -137,6 +146,7 @@ impl SettingsView {
                     Section::Indexing,
                     Section::Appearance,
                     Section::Shortcuts,
+                    Section::Agent,
                 ]
                 .into_iter()
                 .map(|section| self.navigation_button((section, narrow), cx)),
@@ -194,6 +204,11 @@ impl SettingsView {
                     .min_h_0()
                     .overflow_hidden()
                     .children(self.shortcuts.clone()),
+                Section::Agent => v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .children(self.agent.clone()),
             }
         });
         let body = v_flex()
@@ -212,6 +227,7 @@ impl SettingsView {
                         Section::Indexing => "Indexing",
                         Section::Appearance => "Appearance",
                         Section::Shortcuts => "Keyboard shortcuts",
+                        Section::Agent => "Agent & MCP",
                     }),
             )
             .children(section);
@@ -239,6 +255,9 @@ impl Render for SettingsView {
         if self.section == Section::LanguageServers && self.servers.is_none() {
             let owner = self.owner.clone();
             self.servers = Some(cx.new(|cx| ServerEditor::new(owner, window, cx)));
+        }
+        if self.section == Section::Agent && self.agent.is_none() {
+            self.agent = Some(cx.new(|_| AgentEditor::new(self.owner.clone())));
         }
         let narrow = window.viewport_size().width < rems(36.).to_pixels(window.rem_size());
         let navigation = self.navigation(narrow, cx);

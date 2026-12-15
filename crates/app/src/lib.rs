@@ -12,6 +12,7 @@ mod history;
 mod indexing;
 mod lsp_workspace;
 mod managed_server;
+mod mcp;
 mod navigation;
 mod palette;
 mod render;
@@ -38,6 +39,7 @@ mod welcome;
 mod workspace;
 mod workspace_trace;
 
+pub use mcp::run_stdio;
 pub use shell::{CodeView, bind_keys};
 pub use theme::install as install_theme;
 

@@ -217,6 +217,7 @@ pub(crate) fn registry() -> anyhow::Result<(CommandRegistry, Receiver<AppCommand
     for command in app_commands() {
         register(&mut registry, &sender, command)?;
     }
+    crate::mcp::register(&mut registry)?;
     Ok((registry, receiver))
 }
 

@@ -1,3 +1,4 @@
+mod agent;
 mod appearance;
 mod connections;
 mod graph;
