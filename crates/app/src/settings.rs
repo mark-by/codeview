@@ -1,6 +1,8 @@
+mod appearance;
 mod connections;
 mod graph;
 mod language_servers;
+mod shortcuts;
 mod view;
 
 #[cfg(test)]
@@ -75,8 +77,10 @@ impl CodeView {
         let canvas = self.canvas.clone();
         let settings = cx.new(|cx| view::SettingsView::new(owner, canvas, cx));
         let rem_size = window.rem_size();
-        let panel_width = rems(46.).to_pixels(rem_size);
-        let panel_height = rems(33.).to_pixels(rem_size).min(
+        let panel_width = rems(46.)
+            .to_pixels(rem_size)
+            .min(window.viewport_size().width);
+        let panel_height = rems(39.).to_pixels(rem_size).min(
             (window.viewport_size().height - rems(4.).to_pixels(rem_size))
                 .max(rems(1.).to_pixels(rem_size)),
         );
@@ -84,6 +88,7 @@ impl CodeView {
             let settings = settings.clone();
             dialog
                 .title("Settings")
+                .on_ok(|_, _, _| false)
                 .w(panel_width)
                 .h(panel_height)
                 .bg(cx.theme().popover)

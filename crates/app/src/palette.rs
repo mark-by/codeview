@@ -74,7 +74,11 @@ impl CodeView {
             .map(|descriptor| {
                 let id = descriptor.id();
                 let disabled_reason = self.command_disabled_reason(id, (&context, cx));
-                (id.clone(), command_item(descriptor, disabled_reason))
+                let shortcut = self.shortcuts.label(id.as_str());
+                (
+                    id.clone(),
+                    command_item(descriptor, disabled_reason, shortcut),
+                )
             })
             .unzip();
 
@@ -111,12 +115,14 @@ impl CodeView {
 fn command_item(
     descriptor: &CommandDescriptor,
     disabled_reason: Option<&'static str>,
+    shortcut: Option<&str>,
 ) -> CommandItem {
     let title: SharedString = descriptor.title().to_owned().into();
     let scope = command_scope(descriptor.id());
-    let detail = disabled_reason
-        .map(str::to_owned)
-        .or_else(|| descriptor.shortcut().map(str::to_owned));
+    let detail = match (disabled_reason, shortcut) {
+        (Some(reason), Some(key)) => Some(format!("{reason} · {key}")),
+        (reason, key) => reason.or(key).map(str::to_owned),
+    };
     let accessible_name = detail.as_ref().map_or_else(
         || format!("{title} — {scope}"),
         |detail| format!("{title} — {scope} — {detail}"),

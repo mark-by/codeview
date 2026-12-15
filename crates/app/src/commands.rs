@@ -1,11 +1,11 @@
 use std::sync::mpsc::{Receiver, Sender};
 
+use codeview_canvas::CanvasCommand;
 use codeview_commands::{
     Capability, CommandDescriptor, CommandExecutionError, CommandId, CommandOrigin,
     CommandRegistry, DispatchContext, EnabledPolicy, HumanOrigin, WorkspaceContext,
 };
-use gpui_kit::component::input::InputState;
-use gpui_kit::{App, Context, Entity, Focusable as _, Window};
+use gpui_kit::{App, Context, Focusable as _, Window};
 
 use super::shell::{CodeView, NavigationSection};
 
@@ -23,6 +23,9 @@ pub(crate) enum AppCommand {
     Rescan,
     Cancel,
     FocusSearch,
+    CommandPalette,
+    Canvas(CanvasCommand),
+    FocusSelection,
     TogglePanels,
     Settings,
     ShowLocalFiles,
@@ -41,6 +44,17 @@ impl AppCommand {
             Self::Rescan => "workspace.rescan",
             Self::Cancel => "workspace.cancel",
             Self::FocusSearch => "search.paths",
+            Self::CommandPalette => "workspace.command_palette",
+            Self::Canvas(command) => match command {
+                CanvasCommand::MaximumZoom => "canvas.zoom_maximum",
+                CanvasCommand::ZoomIn => "canvas.zoom_in",
+                CanvasCommand::ZoomOut => "canvas.zoom_out",
+                CanvasCommand::Fit => "canvas.fit",
+                CanvasCommand::Select => "canvas.tool_select",
+                CanvasCommand::Move => "canvas.tool_move",
+                CanvasCommand::Clear => "canvas.clear_selection",
+            },
+            Self::FocusSelection => "canvas.focus_selection",
             Self::TogglePanels => "workspace.toggle_panels",
             Self::Settings => "workspace.settings",
             Self::ShowLocalFiles => "panels.local_files",
@@ -60,6 +74,20 @@ impl AppCommand {
             Self::Rescan => ("Rescan", Capability::MutateWorkspace),
             Self::Cancel => ("Cancel scan", Capability::MutateWorkspace),
             Self::FocusSearch => ("Go to file…", Capability::ReadWorkspace),
+            Self::CommandPalette => ("Command palette", Capability::MutateView),
+            Self::FocusSelection => ("Focus selection", Capability::MutateView),
+            Self::Canvas(command) => (
+                match command {
+                    CanvasCommand::MaximumZoom => "Zoom to maximum",
+                    CanvasCommand::ZoomIn => "Zoom in",
+                    CanvasCommand::ZoomOut => "Zoom out",
+                    CanvasCommand::Select => "Select tool",
+                    CanvasCommand::Move => "Move tool",
+                    CanvasCommand::Clear => "Clear canvas selection",
+                    CanvasCommand::Fit => "Fit project",
+                },
+                Capability::MutateView,
+            ),
             Self::TogglePanels => ("Toggle panels", Capability::MutateView),
             Self::Settings => ("Settings…", Capability::MutateView),
             Self::ShowLocalFiles => ("Files", Capability::MutateView),
@@ -74,7 +102,11 @@ impl AppCommand {
         };
         let descriptor = CommandDescriptor::new(CommandId::new(self.id())?, title, capability);
         Ok(match self {
-            Self::Rescan | Self::Cancel | Self::ToggleGitignore => {
+            Self::Rescan
+            | Self::Cancel
+            | Self::ToggleGitignore
+            | Self::Canvas(_)
+            | Self::FocusSelection => {
                 descriptor.with_enabled_policy(EnabledPolicy::dynamic(|context| {
                     context.workspace().is_some()
                 }))
@@ -83,27 +115,33 @@ impl AppCommand {
         })
     }
 
-    const fn shortcut(self) -> Option<&'static str> {
+    pub(super) const fn shortcut(self) -> Option<&'static str> {
         match self {
-            Self::FocusSearch => Some("Cmd+P"),
-            Self::TogglePanels => Some("Cmd+."),
-            Self::Settings => Some("Cmd+,"),
-            Self::ShowLocalFiles => Some("Cmd+Shift+E"),
-            Self::ShowFindInCode => Some("Cmd+Shift+F"),
-            Self::ShowFindInFile => Some("Cmd+F"),
+            Self::FocusSearch => Some("cmd-p"),
+            Self::CommandPalette => Some("cmd-k"),
+            Self::TogglePanels => Some("cmd-."),
+            Self::Settings => Some("cmd-,"),
+            Self::ShowLocalFiles => Some("cmd-shift-e"),
+            Self::ShowFindInCode => Some("cmd-shift-f"),
+            Self::ShowFindInFile => Some("cmd-f"),
+            Self::Canvas(command) => Some(command.default_key()),
+            Self::Context(ContextCommand {
+                operation: contextual::Operation::Fit,
+                ..
+            }) => Some(CanvasCommand::Fit.default_key()),
             _ => None,
         }
     }
 }
 
-pub(crate) fn registry() -> anyhow::Result<(CommandRegistry, Receiver<AppCommand>)> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let mut registry = CommandRegistry::default();
-    for command in [
+pub(super) fn app_commands() -> impl Iterator<Item = AppCommand> {
+    [
         AppCommand::OpenFolder,
         AppCommand::Rescan,
         AppCommand::Cancel,
         AppCommand::FocusSearch,
+        AppCommand::CommandPalette,
+        AppCommand::FocusSelection,
         AppCommand::TogglePanels,
         AppCommand::Settings,
         AppCommand::ShowLocalFiles,
@@ -112,11 +150,18 @@ pub(crate) fn registry() -> anyhow::Result<(CommandRegistry, Receiver<AppCommand
         AppCommand::ShowFindInFile,
         AppCommand::GraphMode,
         AppCommand::ToggleGitignore,
-    ] {
+    ]
+    .into_iter()
+    // Fit уже зарегистрирован в контекстном меню фона.
+    .chain(CanvasCommand::ALL.into_iter().filter(|command| *command != CanvasCommand::Fit).map(AppCommand::Canvas))
+    .chain(CONTEXT_COMMANDS.iter().copied().map(AppCommand::Context))
+}
+
+pub(crate) fn registry() -> anyhow::Result<(CommandRegistry, Receiver<AppCommand>)> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut registry = CommandRegistry::default();
+    for command in app_commands() {
         register(&mut registry, &sender, command)?;
-    }
-    for &command in CONTEXT_COMMANDS {
-        register(&mut registry, &sender, AppCommand::Context(command))?;
     }
     Ok((registry, receiver))
 }
@@ -128,7 +173,7 @@ fn register(
 ) -> anyhow::Result<()> {
     let mut descriptor = command.descriptor()?;
     if let Some(shortcut) = command.shortcut() {
-        descriptor = descriptor.with_shortcut(shortcut);
+        descriptor = descriptor.with_shortcut(&crate::shortcuts::label(shortcut));
     }
     let id = descriptor.id().clone();
     let sender = sender.clone();
@@ -190,6 +235,14 @@ impl CodeView {
         }
         if let Some(command) = ContextCommand::lookup(id) {
             return self.palette_action(command, cx).err();
+        }
+        if id.as_str() == AppCommand::FocusSelection.id() {
+            let selection = self.canvas.read(cx).state().selection();
+            if selection.selected_files().next().is_none()
+                && selection.selected_folders().next().is_none()
+            {
+                return Some("Select a file or folder");
+            }
         }
         if id.as_str() == AppCommand::Cancel.id()
             && self
@@ -254,7 +307,7 @@ impl CodeView {
         if let Err(error) = result {
             self.error = Some(error.into());
         } else if let Ok(command) = self.command_receiver.try_recv() {
-            self.execute(command, (target, window, cx));
+            self.execute(command, (context.origin(), target, window, cx));
         }
         cx.notify();
     }
@@ -262,7 +315,12 @@ impl CodeView {
     fn execute(
         &mut self,
         command: AppCommand,
-        (target, window, cx): (Option<&ContextTarget>, &mut Window, &mut Context<'_, Self>),
+        (origin, target, window, cx): (
+            CommandOrigin,
+            Option<&ContextTarget>,
+            &mut Window,
+            &mut Context<'_, Self>,
+        ),
     ) {
         match command {
             AppCommand::Context(command) => self.execute_context(command, (target, window, cx)),
@@ -272,6 +330,19 @@ impl CodeView {
                 self.rescan(cx);
             }
             AppCommand::Cancel => self.cancel(cx),
+            AppCommand::CommandPalette => self.open_command_palette(window, cx),
+            AppCommand::FocusSelection => self
+                .canvas
+                .update(cx, codeview_canvas::CanvasView::focus_selection),
+            AppCommand::Canvas(command) => self.canvas.update(cx, |canvas, cx| {
+                if command == CanvasCommand::MaximumZoom
+                    && origin == CommandOrigin::Human(HumanOrigin::Palette)
+                {
+                    canvas.zoom_to_center(cx);
+                } else {
+                    canvas.run_command(command, cx);
+                }
+            }),
             AppCommand::FocusSearch => {
                 self.open_paths(window, cx);
             }
@@ -286,7 +357,7 @@ impl CodeView {
                 } else {
                     self.file_query.clone()
                 };
-                self.focus_input(&input, window, cx);
+                input.read(cx).focus_handle(cx).focus(window, cx);
             }
             AppCommand::GraphMode => self.set_mode(codeview_canvas::CanvasMode::Graph, cx),
             AppCommand::ToggleGitignore => self.toggle_gitignore(cx),
@@ -311,11 +382,6 @@ impl CodeView {
         cx.notify();
     }
 
-    fn focus_input(&mut self, input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
-        let focus = input.read(cx).focus_handle(cx).clone();
-        focus.focus(window, cx);
-    }
-
     pub(super) fn action(
         &mut self,
         command: AppCommand,
@@ -329,6 +395,28 @@ impl CodeView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_opens_via_the_shortcut_registry_without_a_workspace() {
+        // Arrange: приложение запущено без проекта.
+        let (registry, receiver) = registry().unwrap();
+        let origin = CommandOrigin::Human(HumanOrigin::Shortcut);
+        let palette = registry
+            .descriptors_for(origin)
+            .find(|command| command.shortcut() == Some("Cmd+K"))
+            .expect("Реестр должен предоставлять команду палитры");
+
+        // Act: запускаем команду через ту же проверку прав, что и другие сочетания.
+        registry
+            .dispatch(palette.id(), &DispatchContext::new(origin))
+            .unwrap();
+
+        // Assert: владелец получает именно открытие палитры.
+        assert_eq!(
+            receiver.try_recv().unwrap().id(),
+            "workspace.command_palette"
+        );
+    }
 
     #[test]
     fn palette_cannot_dispatch_callers_without_a_symbol() {

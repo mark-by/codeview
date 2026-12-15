@@ -8,6 +8,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Icon, Sizable as _, StyledExt as _, TitleBar, h_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::commands::AppCommand;
@@ -36,7 +37,10 @@ impl CodeView {
                                 .small()
                                 .icon(IconName::FolderOpen)
                                 .accessibility_label("Open folder…")
-                                .tooltip("Open folder")
+                                .tooltip(
+                                    self.shortcuts
+                                        .tooltip(AppCommand::OpenFolder, "Open folder"),
+                                )
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     view.dispatch(
                                         AppCommand::OpenFolder,
@@ -53,7 +57,10 @@ impl CodeView {
                                 .icon(IconName::RefreshCw)
                                 .disabled(self.coordinator.is_none())
                                 .accessibility_label("Rescan workspace")
-                                .tooltip("Rescan workspace")
+                                .tooltip(
+                                    self.shortcuts
+                                        .tooltip(AppCommand::Rescan, "Rescan workspace"),
+                                )
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     view.dispatch(
                                         AppCommand::Rescan,
@@ -95,7 +102,12 @@ impl CodeView {
                                     .small()
                                     .aria_label("Go to file, folder or symbol")
                                     .prefix(Icon::new(IconName::Search).small())
-                                    .suffix(Kbd::label("⌘P").appearance(false))
+                                    .when_some(
+                                        self.shortcuts.keycap(AppCommand::FocusSearch),
+                                        |input, key| {
+                                            input.suffix(Kbd::label(key).appearance(false))
+                                        },
+                                    )
                                     .cleanable(true),
                             ),
                     ),
@@ -111,9 +123,17 @@ impl CodeView {
                                 .small()
                                 .icon(IconName::Command)
                                 .accessibility_label("Command palette")
-                                .tooltip("Command palette (⌘K)")
+                                .tooltip(
+                                    self.shortcuts
+                                        .tooltip(AppCommand::CommandPalette, "Command palette"),
+                                )
                                 .on_click(cx.listener(|view, _, window, cx| {
-                                    view.open_command_palette(window, cx);
+                                    view.dispatch(
+                                        AppCommand::CommandPalette,
+                                        HumanOrigin::Panel,
+                                        window,
+                                        cx,
+                                    );
                                 })),
                         )
                         .child(panels::panels_menu(self, cx))
@@ -123,7 +143,7 @@ impl CodeView {
                                 .small()
                                 .icon(IconName::Settings)
                                 .accessibility_label("Settings…")
-                                .tooltip("Settings (⌘,)")
+                                .tooltip(self.shortcuts.tooltip(AppCommand::Settings, "Settings"))
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     view.dispatch(
                                         AppCommand::Settings,

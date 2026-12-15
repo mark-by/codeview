@@ -20,13 +20,16 @@ use gpui_kit::{
 
 use crate::{CodeView, bind_keys, install_theme};
 
+mod appearance;
 mod code_search;
 mod connections;
 mod context_actions;
 mod context_menu;
 mod file_tree;
+mod preferences;
 #[path = "../searching/quick_ui.rs"]
 mod quick_ui;
+mod shortcut_confirmation;
 mod symbol_click;
 mod title_bar;
 
@@ -47,7 +50,6 @@ impl Ui {
         let (window, view) = cx.update(|cx| {
             gpui_kit::init(cx);
             install_theme(cx);
-            codeview_canvas::bind_keys(cx);
             bind_keys(cx);
             gpui_kit::open_window(
                 WindowOptions {

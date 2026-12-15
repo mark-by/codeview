@@ -38,7 +38,6 @@ impl Ui {
         let (window, view) = cx.update(|cx| {
             gpui_kit::init(cx);
             install_theme(cx);
-            codeview_canvas::bind_keys(cx);
             bind_keys(cx);
             gpui_kit::open_window(
                 WindowOptions {

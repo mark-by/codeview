@@ -9,7 +9,7 @@ use codeview_canvas::SourceExcerpt;
 use codeview_graph::{FolderId, GraphDelta, StaticGraph};
 use codeview_lsp::{Language, ServerState};
 use codeview_model::{FileId, GraphRevision, RootRevision};
-use codeview_persistence::{AppDirectories, WorkspaceSettings, WorkspaceStore};
+use codeview_persistence::{AppDirectories, AppPreferences, WorkspaceSettings, WorkspaceStore};
 use codeview_search::SearchIndex;
 use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator};
 use tokio::sync::oneshot;
@@ -60,6 +60,8 @@ struct SettingsWriter {
 
 enum SettingsWrite {
     Save(Box<WorkspaceSettings>),
+    LoadPreferences(oneshot::Sender<anyhow::Result<AppPreferences>>),
+    Preferences(AppPreferences),
     Barrier(oneshot::Sender<()>),
 }
 
@@ -71,11 +73,26 @@ impl SettingsWriter {
             .spawn(move || {
                 for request in receiver {
                     match request {
+                        SettingsWrite::LoadPreferences(reply) => {
+                            let loaded = WorkspaceStore::open(&directories)
+                                .and_then(|store| store.load_preferences())
+                                .map_err(anyhow::Error::from);
+                            if reply.send(loaded).is_err() {
+                                tracing::debug!("Окно закрыто до чтения настроек");
+                            }
+                        }
                         SettingsWrite::Save(settings) => {
                             let result = WorkspaceStore::open(&directories)
                                 .and_then(|store| store.save(&settings));
                             if let Err(error) = result {
                                 tracing::warn!(%error, "workspace settings were not saved");
+                            }
+                        }
+                        SettingsWrite::Preferences(preferences) => {
+                            let result = WorkspaceStore::open(&directories)
+                                .and_then(|store| store.save_preferences(&preferences));
+                            if let Err(error) = result {
+                                tracing::warn!(%error, "Не удалось сохранить настройки приложения");
                             }
                         }
                         SettingsWrite::Barrier(sender) => {
@@ -168,6 +185,24 @@ impl WorkspaceRuntime {
             .as_ref()
             .map_err(Clone::clone)?
             .send(SettingsWrite::Save(Box::new(settings)))
+    }
+
+    pub(crate) fn load_preferences(
+        &self,
+    ) -> Result<oneshot::Receiver<anyhow::Result<AppPreferences>>, String> {
+        let (reply, loaded) = oneshot::channel();
+        self.settings_writer
+            .as_ref()
+            .map_err(Clone::clone)?
+            .send(SettingsWrite::LoadPreferences(reply))?;
+        Ok(loaded)
+    }
+
+    pub(crate) fn persist_preferences(&self, preferences: AppPreferences) -> Result<(), String> {
+        self.settings_writer
+            .as_ref()
+            .map_err(Clone::clone)?
+            .send(SettingsWrite::Preferences(preferences))
     }
 }
 

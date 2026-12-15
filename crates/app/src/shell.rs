@@ -5,7 +5,7 @@ use std::sync::Arc;
 use codeview_canvas::{BlockPressed, CanvasView};
 use codeview_commands::CommandRegistry;
 use codeview_lsp::{Language, ServerState};
-use codeview_persistence::{AppDirectories, WorkspaceSettings};
+use codeview_persistence::{AppDirectories, AppPreferences, WorkspaceSettings};
 use codeview_search::{CodeMatch, SearchIndex};
 use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -52,6 +52,9 @@ pub struct CodeView {
     pub(super) canvas: Entity<CanvasView>,
     pub(super) canvas_menu: Option<crate::context_menu::CanvasMenu>,
     pub(super) runtime: WorkspaceRuntime,
+    pub(crate) preferences: AppPreferences,
+    pub(crate) preferences_ready: bool,
+    pub(crate) shortcuts: crate::shortcuts::Shortcuts,
     pub(super) coordinator: Option<Arc<WorkspaceCoordinator>>,
     pub(super) snapshot: Option<Arc<RevisionSnapshot>>,
     pub(super) search_index: Option<Arc<SearchIndex>>,
@@ -184,6 +187,9 @@ impl CodeView {
             canvas,
             canvas_menu: None,
             runtime: WorkspaceRuntime::new(directories),
+            preferences: AppPreferences::default(),
+            preferences_ready: false,
+            shortcuts: Default::default(),
             coordinator: None,
             snapshot: None,
             search_index: None,
@@ -214,8 +220,50 @@ impl CodeView {
             _open_task: None,
             _snapshot_task: None,
         };
+        view.apply_shortcuts(window, cx);
+        let preferences = view.runtime.load_preferences();
         view.open_root(startup_root, cx);
+        match preferences {
+            Ok(loaded) => view.restore_preferences(loaded, window, cx),
+            Err(error) => view.error = Some(error.into()),
+        }
         view
+    }
+
+    fn restore_preferences(
+        &mut self,
+        loaded: tokio::sync::oneshot::Receiver<anyhow::Result<AppPreferences>>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        cx.spawn_in(window, async move |view, cx| {
+            let loaded = loaded
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result);
+            if let Err(error) = view.update_in(cx, |view, window, cx| {
+                match loaded {
+                    Ok(preferences) => {
+                        view.preferences_ready = true;
+                        view.preferences = preferences;
+                        super::theme::apply(&view.preferences.appearance, window, cx);
+                        view.apply_shortcuts(window, cx);
+                    }
+                    Err(error) => view.error = Some(error.to_string().into()),
+                }
+                cx.notify();
+            }) {
+                tracing::debug!(%error, "Окно закрыто до загрузки настроек");
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn save_preferences(&mut self, cx: &mut Context<'_, Self>) {
+        if let Err(error) = self.runtime.persist_preferences(self.preferences.clone()) {
+            self.error = Some(error.into());
+        }
+        cx.notify();
     }
 
     pub(super) fn set_navigation(
@@ -240,13 +288,4 @@ impl CodeView {
 /// Регистрирует общие клавиатурные команды приложения.
 pub fn bind_keys(cx: &mut App) {
     super::palette::bind_keys(cx);
-    cx.bind_keys([
-        KeyBinding::new("cmd-p", FocusSearch, Some(SHELL_KEY_CONTEXT)),
-        KeyBinding::new("cmd-k", OpenCommandPalette, Some(SHELL_KEY_CONTEXT)),
-        KeyBinding::new("cmd-,", OpenSettings, Some(SHELL_KEY_CONTEXT)),
-        KeyBinding::new("cmd-.", TogglePanels, Some(SHELL_KEY_CONTEXT)),
-        KeyBinding::new("cmd-shift-e", ShowLocalFiles, Some(SHELL_KEY_CONTEXT)),
-        KeyBinding::new("cmd-shift-f", ShowFindInCode, Some(SHELL_KEY_CONTEXT)),
-        KeyBinding::new("cmd-f", ShowFindInFile, Some(SHELL_KEY_CONTEXT)),
-    ]);
 }

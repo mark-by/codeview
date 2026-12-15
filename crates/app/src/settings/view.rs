@@ -1,6 +1,6 @@
 use codeview_canvas::CanvasView;
 use gpui_kit::component::{
-    ActiveTheme, Selectable as _, Sizable as _, StyledExt as _,
+    ActiveTheme, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
@@ -9,11 +9,14 @@ use gpui_kit::component::{
 use gpui_kit::{assets::IconName as AssetIconName, prelude::FluentBuilder as _, *};
 
 use super::super::shell::CodeView;
+use super::shortcuts::ShortcutEditor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Graph,
     LanguageServers,
+    Appearance,
+    Shortcuts,
 }
 
 impl Section {
@@ -21,6 +24,8 @@ impl Section {
         match self {
             Self::Graph => "settings-nav-graph",
             Self::LanguageServers => "settings-nav-language-servers",
+            Self::Appearance => "settings-nav-appearance",
+            Self::Shortcuts => "settings-nav-shortcuts",
         }
     }
 
@@ -28,6 +33,8 @@ impl Section {
         match self {
             Self::Graph => "Graph",
             Self::LanguageServers => "Language servers",
+            Self::Appearance => "Appearance",
+            Self::Shortcuts => "Shortcuts",
         }
     }
 
@@ -35,6 +42,8 @@ impl Section {
         match self {
             Self::Graph => AssetIconName::Workflow,
             Self::LanguageServers => AssetIconName::Server,
+            Self::Appearance => AssetIconName::Palette,
+            Self::Shortcuts => AssetIconName::Keyboard,
         }
     }
 }
@@ -42,6 +51,7 @@ impl Section {
 pub(super) struct SettingsView {
     owner: WeakEntity<CodeView>,
     section: Section,
+    shortcuts: Option<Entity<ShortcutEditor>>,
     _owner_subscription: Subscription,
     _canvas_subscription: Subscription,
 }
@@ -57,6 +67,7 @@ impl SettingsView {
         Self {
             owner: owner.downgrade(),
             section: Section::Graph,
+            shortcuts: None,
             _owner_subscription: owner_subscription,
             _canvas_subscription: canvas_subscription,
         }
@@ -69,6 +80,7 @@ impl SettingsView {
             .when(narrow, |navigation| {
                 navigation
                     .flex_row()
+                    .flex_wrap()
                     .w_full()
                     .gap_2()
                     .p_3()
@@ -84,15 +96,33 @@ impl SettingsView {
                     .border_r_1()
                     .border_color(cx.theme().border)
             })
-            .child(self.navigation_button(Section::Graph, cx))
-            .child(self.navigation_button(Section::LanguageServers, cx))
+            .children(
+                [
+                    Section::Graph,
+                    Section::LanguageServers,
+                    Section::Appearance,
+                    Section::Shortcuts,
+                ]
+                .into_iter()
+                .map(|section| self.navigation_button((section, narrow), cx)),
+            )
     }
 
-    fn navigation_button(&self, section: Section, cx: &mut Context<'_, Self>) -> Button {
+    fn navigation_button(
+        &self,
+        (section, narrow): (Section, bool),
+        cx: &mut Context<'_, Self>,
+    ) -> Button {
+        let needs_preferences = matches!(section, Section::Appearance | Section::Shortcuts);
+        let ready = self
+            .owner
+            .upgrade()
+            .is_some_and(|owner| owner.read(cx).preferences_ready);
         Button::new(section.id())
             .small()
             .ghost()
-            .w_full()
+            .when(!narrow, |button| button.w_full())
+            .disabled(needs_preferences && !ready)
             .icon(section.icon())
             .label(section.label())
             .selected(self.section == section)
@@ -101,7 +131,14 @@ impl SettingsView {
                     "Servers start on symbol selection. Each workspace root has isolated sessions.",
                 )
             })
-            .on_click(cx.listener(move |view, _, _, cx| {
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if view.section == section {
+                    return;
+                }
+                view.shortcuts = (section == Section::Shortcuts).then(|| {
+                    let owner = view.owner.clone();
+                    cx.new(|cx| ShortcutEditor::new(owner, window, cx))
+                });
                 view.section = section;
                 cx.notify();
             }))
@@ -113,9 +150,17 @@ impl SettingsView {
             match self.section {
                 Section::Graph => view.graph_controls(&owner, cx),
                 Section::LanguageServers => view.language_servers_controls(cx),
+                Section::Appearance => view.appearance_controls(&owner, cx),
+                Section::Shortcuts => v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .children(self.shortcuts.clone()),
             }
         });
         let body = v_flex()
+            .size_full()
+            .min_h_0()
             .p_5()
             .when(narrow, |content| content.p_4())
             .child(
@@ -126,10 +171,16 @@ impl SettingsView {
                     .child(match self.section {
                         Section::Graph => "Graph",
                         Section::LanguageServers => "Language servers",
+                        Section::Appearance => "Appearance",
+                        Section::Shortcuts => "Keyboard shortcuts",
                     }),
             )
-            .children(section)
-            .overflow_y_scrollbar();
+            .children(section);
+        let body = if self.section == Section::Shortcuts {
+            body.into_any_element()
+        } else {
+            body.overflow_y_scrollbar().into_any_element()
+        };
         v_flex()
             .id("settings-content")
             .test_support()

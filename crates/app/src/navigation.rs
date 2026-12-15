@@ -16,7 +16,7 @@ use super::shell::{CodeView, NavigationSection};
 impl CodeView {
     pub(super) fn render_navigation(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let sidebar = v_flex()
-            .w(rems(17.5))
+            .w(px(280.))
             .h_full()
             .flex_shrink_0()
             .gap_3()

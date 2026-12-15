@@ -15,7 +15,6 @@ fn main() -> anyhow::Result<()> {
     application().with_assets(assets::AllAssets).run(move |cx| {
         init(cx);
         install_theme(cx);
-        codeview_canvas::bind_keys(cx);
         bind_keys(cx);
         let directories = directories.clone();
         let startup_root = startup_root.clone();

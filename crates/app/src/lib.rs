@@ -15,6 +15,7 @@ mod runtime;
 mod searching;
 mod settings;
 mod shell;
+mod shortcuts;
 mod snapshot;
 mod status;
 mod symbol_layer;

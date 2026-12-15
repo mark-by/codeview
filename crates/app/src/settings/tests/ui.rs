@@ -36,7 +36,6 @@ fn settings_controls_update_live_canvas_and_reset_only_connections() -> anyhow::
     let (window, view) = cx.update(|cx| {
         gpui_kit::init(cx);
         install_theme(cx);
-        codeview_canvas::bind_keys(cx);
         bind_keys(cx);
         gpui_kit::open_window(
             WindowOptions {

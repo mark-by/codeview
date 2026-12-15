@@ -15,8 +15,11 @@ impl Render for CodeView {
         div()
             .track_focus(&self.focus_handle)
             .key_context(SHELL_KEY_CONTEXT)
+            .on_key_down(cx.listener(|view, event, window, cx| {
+                view.handle_shortcut(event, (window, cx));
+            }))
             .on_action(cx.listener(|view, _: &OpenCommandPalette, window, cx| {
-                view.open_command_palette(window, cx);
+                view.action(AppCommand::CommandPalette, window, cx);
             }))
             .on_action(cx.listener(|view, _: &OpenSettings, window, cx| {
                 view.action(AppCommand::Settings, window, cx);
@@ -65,6 +68,8 @@ impl Render for CodeView {
                     })
                     .child(
                         div()
+                            .id("workspace-viewport")
+                            .test_support()
                             .v_flex()
                             .relative()
                             .flex_1()
