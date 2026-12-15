@@ -225,6 +225,9 @@ impl CodeView {
     ) -> codeview_canvas::CanvasVisibility {
         let mut visibility =
             codeview_canvas::CanvasVisibility::from(self.files.workspace_visibility());
+        if self.changes.only_changed {
+            visibility.only_changed(Arc::clone(&self.changes.changed_files));
+        }
         if let Some(settings) = &self.settings {
             for root in settings.roots() {
                 if let Some(name) = index

@@ -25,6 +25,7 @@ pub(crate) enum AppCommand {
     SaveWorkspace,
     ShowWorkspace,
     ShowSavedViews,
+    ShowChanges,
     Rescan,
     Cancel,
     FocusSearch,
@@ -51,6 +52,7 @@ impl AppCommand {
             Self::SaveWorkspace => "workspace.save",
             Self::ShowWorkspace => "panel.workspace",
             Self::ShowSavedViews => "panel.saved_views",
+            Self::ShowChanges => "panel.changes",
             Self::Rescan => "workspace.rescan",
             Self::Cancel => "workspace.cancel",
             Self::FocusSearch => "search.paths",
@@ -86,6 +88,7 @@ impl AppCommand {
             Self::AddFolder => ("Add folder…", Capability::MutateWorkspace),
             Self::ShowWorkspace => ("Workspace", Capability::MutateView),
             Self::ShowSavedViews => ("Saved views", Capability::MutateView),
+            Self::ShowChanges => ("Changes", Capability::MutateView),
             Self::Rescan => ("Rescan", Capability::MutateWorkspace),
             Self::Cancel => ("Cancel scan", Capability::MutateWorkspace),
             Self::FocusSearch => ("Go to file…", Capability::ReadWorkspace),
@@ -118,6 +121,7 @@ impl AppCommand {
         let descriptor = CommandDescriptor::new(CommandId::new(self.id())?, title, capability);
         Ok(match self {
             Self::Rescan
+            | Self::ShowChanges
             | Self::SaveWorkspace
             | Self::Cancel
             | Self::ToggleGitignore
@@ -158,6 +162,7 @@ pub(super) fn app_commands() -> impl Iterator<Item = AppCommand> {
         AppCommand::SaveWorkspace,
         AppCommand::ShowWorkspace,
         AppCommand::ShowSavedViews,
+        AppCommand::ShowChanges,
         AppCommand::Rescan,
         AppCommand::Cancel,
         AppCommand::FocusSearch,
@@ -351,6 +356,7 @@ impl CodeView {
             AppCommand::SaveWorkspace => self.choose_save_path(cx),
             AppCommand::ShowWorkspace => self.set_navigation(NavigationSection::Workspace, cx),
             AppCommand::ShowSavedViews => self.set_navigation(NavigationSection::SavedViews, cx),
+            AppCommand::ShowChanges => self.set_navigation(NavigationSection::Changes, cx),
             AppCommand::Rescan => {
                 self.error = None;
                 self.rescan(cx);

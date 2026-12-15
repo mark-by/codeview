@@ -1,0 +1,137 @@
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    menu::{DropdownMenu as _, PopupMenuItem},
+    switch::Switch,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::ChangeAction;
+use crate::CodeView;
+
+impl CodeView {
+    pub(crate) fn changes_bar(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        let visible = self.canvas.read(cx).diff_visible();
+        let owner = cx.weak_entity();
+        let toggle = Switch::new("git-diff")
+            .accessibility_label("Diff")
+            .checked(visible)
+            .on_change(move |checked, _, cx| {
+                if let Some(owner) = owner.upgrade() {
+                    owner.update(cx, |view, cx| {
+                        view.change_action(ChangeAction::Diff(*checked), cx)
+                    });
+                }
+            });
+
+        h_flex()
+            .w_full()
+            .h_12()
+            .flex_shrink_0()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .border_b_1()
+            .border_color(cx.theme().title_bar_border)
+            .bg(cx.theme().title_bar)
+            .text_sm()
+            .child(div().flex_shrink_0().child("Diff"))
+            .child(toggle)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("HEAD → Working tree"),
+            )
+            .when(visible, |bar| {
+                bar.child(div().flex_shrink_0().font_semibold().child("Changes"))
+                    .child(self.change_block_controls(cx))
+            })
+            .child(div().flex_1())
+            .child(self.changed_files_menu(cx))
+    }
+
+    fn change_block_controls(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        let count = self.changes.blocks.len();
+        let position = (self.changes.active + 1).min(count);
+
+        h_flex()
+            .flex_shrink_0()
+            .gap_1()
+            .child(
+                Button::new("git-diff-previous")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ChevronUp)
+                    .disabled(count == 0)
+                    .accessibility_label("Previous change block")
+                    .tooltip("Previous change block")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.change_action(ChangeAction::Previous, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{position} / {count}")),
+            )
+            .child(
+                Button::new("git-diff-next")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ChevronDown)
+                    .disabled(count == 0)
+                    .accessibility_label("Next change block")
+                    .tooltip("Next change block")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.change_action(ChangeAction::Next, cx);
+                    })),
+            )
+    }
+
+    fn changed_files_menu(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        let owner = cx.weak_entity();
+        let only_changed = self.changes.only_changed;
+        let choices = [("All files", false), ("Only changed files", true)];
+
+        Button::new("git-diff-file-filter")
+            .ghost()
+            .small()
+            .flex_shrink_0()
+            .icon(IconName::ListFilter)
+            .label(if only_changed {
+                choices[1].0
+            } else {
+                choices[0].0
+            })
+            .accessibility_label("Filter graph files")
+            .tooltip("Filter graph files")
+            .dropdown_menu(move |menu, _, _| {
+                choices.into_iter().fold(
+                    menu.accessibility_label("Filter graph files"),
+                    |menu, (label, changed)| {
+                        let owner = owner.clone();
+                        menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(changed == only_changed)
+                                .on_click(move |_, _, cx| {
+                                    if let Some(owner) = owner.upgrade() {
+                                        owner.update(cx, |view, cx| {
+                                            view.change_action(
+                                                ChangeAction::OnlyChanged(changed),
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                        )
+                    },
+                )
+            })
+    }
+}

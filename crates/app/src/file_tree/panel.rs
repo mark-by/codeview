@@ -283,7 +283,24 @@ impl CodeView {
             .child(check)
             .child(name)
             .when(workspace && node.is_none(), |row| {
-                row.child(self.workspace_root_menu(root, cx))
+                let repo = self.changes.data.repositories.get(&root);
+                row.children(repo.map(|repo| {
+                    let branch = if repo.branch == "(detached)" {
+                        repo.head
+                            .as_deref()
+                            .and_then(|oid| oid.get(..8))
+                            .unwrap_or("HEAD")
+                    } else {
+                        &repo.branch
+                    };
+                    div()
+                        .text_xs()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(branch.to_owned())
+                }))
+                .child(self.workspace_root_menu(root, cx))
             })
             .context_menu(move |menu, _, cx| {
                 crate::context_menu::tree_menu(menu, (&owner, &target), cx)

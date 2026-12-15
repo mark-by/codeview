@@ -45,6 +45,7 @@ impl CodeView {
 
     pub(super) fn open_root(&mut self, root: Option<PathBuf>, cx: &mut Context<'_, Self>) {
         self.clear_roots();
+        self.changes = Default::default();
         self.opening = true;
         self.lsp = None;
         self.symbols.clear();
@@ -98,6 +99,7 @@ impl CodeView {
 
     pub(crate) fn attach(&mut self, opened: OpenedWorkspace, cx: &mut Context<'_, Self>) {
         self.clear_roots();
+        self.changes = Default::default();
         let OpenedWorkspace {
             profiles,
             additional,

@@ -21,6 +21,11 @@ impl Render for CodeView {
                 }),
             )
             .on_action(
+                cx.listener(|view, _: &super::shell::ShowChanges, window, cx| {
+                    view.action(AppCommand::ShowChanges, window, cx);
+                }),
+            )
+            .on_action(
                 cx.listener(|view, _: &super::shell::ShowSavedViews, window, cx| {
                     view.action(AppCommand::ShowSavedViews, window, cx);
                 }),
@@ -62,6 +67,9 @@ impl Render for CodeView {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_title_bar(cx))
+            .when(self.changes.has_git(), |root| {
+                root.child(self.changes_bar(cx))
+            })
             .children(
                 self.canvas_menu
                     .as_ref()

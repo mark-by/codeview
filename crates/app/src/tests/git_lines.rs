@@ -9,7 +9,7 @@ use crate::{
     workspace::prepare_snapshot_for_operation,
 };
 
-fn git(path: &Path, args: &[&str]) {
+pub(crate) fn git(path: &Path, args: &[&str]) {
     let output = Command::new("git")
         .args([
             "-c",

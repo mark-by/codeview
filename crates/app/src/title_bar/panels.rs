@@ -52,6 +52,11 @@ pub(super) fn panels_menu(view: &CodeView, cx: &mut Context<'_, CodeView>) -> im
                     Box::new(ShowSymbols),
                 )
                 .menu_with_check(
+                    "Changes",
+                    navigation == NavigationSection::Changes,
+                    Box::new(crate::shell::ShowChanges),
+                )
+                .menu_with_check(
                     "Saved views",
                     navigation == NavigationSection::SavedViews,
                     Box::new(ShowSavedViews),

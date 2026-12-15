@@ -21,6 +21,7 @@ use gpui_kit::{
 use crate::{CodeView, bind_keys, install_theme};
 
 mod appearance;
+mod changes;
 mod code_search;
 mod connections;
 mod context_actions;

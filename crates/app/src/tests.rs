@@ -10,7 +10,7 @@ use crate::runtime::{open_workspace, prepare_snapshot};
 mod dual;
 mod dual_ui;
 mod file_tree;
-mod git_lines;
+pub(crate) mod git_lines;
 mod lockfile_metrics;
 mod lsp_real;
 mod lsp_sync;

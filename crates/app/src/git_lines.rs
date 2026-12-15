@@ -1,31 +1,61 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read, Write},
     ops::Range,
     path::Path,
     process::{ChildStdin, ChildStdout, Command, Output, Stdio},
+    sync::Arc,
 };
 
 use anyhow::{Context, ensure};
 use codeview_canvas::LineChange;
-use codeview_model::FileId;
+use codeview_graph::FolderId;
+use codeview_model::{FileId, RootId};
 use codeview_workspace::RevisionSnapshot;
 use similar::{Algorithm, DiffOp, capture_diff_slices};
 
-type ChangedRows = Vec<(Range<usize>, LineChange)>;
-type Changes = BTreeMap<FileId, ChangedRows>;
+type Changes = BTreeMap<FileId, FileChange>;
 
-pub(super) mod folders;
+#[derive(Default, Debug)]
+pub(crate) struct WorkingChanges {
+    pub(crate) repositories: BTreeMap<RootId, Repository>,
+    pub(crate) files: Changes,
+    pub(crate) dirty_folders: BTreeSet<FolderId>,
+    pub(crate) errors: BTreeMap<RootId, String>,
+}
 
-pub(super) fn collect(snapshot: &RevisionSnapshot) -> Changes {
-    if snapshot.source().is_empty() {
-        return Changes::new();
-    }
-    let mut changes = Changes::new();
+#[derive(Debug)]
+pub(crate) struct Repository {
+    pub(crate) branch: String,
+    pub(crate) head: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct FileChange {
+    pub(crate) base: Option<Arc<str>>,
+    pub(crate) current: Option<Arc<str>>,
+    pub(crate) hunks: Vec<Hunk>,
+    pub(crate) added: usize,
+    pub(crate) removed: usize,
+    pub(crate) binary: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Hunk {
+    pub(crate) old: Range<usize>,
+    pub(crate) new: Range<usize>,
+}
+
+mod folders;
+mod status;
+#[cfg(test)]
+mod tests;
+
+pub(crate) fn collect(snapshot: &RevisionSnapshot) -> WorkingChanges {
+    let mut changes = WorkingChanges::default();
     for root in snapshot.roots() {
-        match collect_worktree(snapshot, root) {
-            Ok(rows) => changes.extend(rows),
-            Err(error) => tracing::debug!(%error, "не удалось прочитать изменения Git"),
+        if let Err(error) = collect_worktree(snapshot, root, &mut changes) {
+            changes.errors.insert(root.id(), error.to_string());
         }
     }
     changes
@@ -34,27 +64,21 @@ pub(super) fn collect(snapshot: &RevisionSnapshot) -> Changes {
 fn collect_worktree(
     snapshot: &RevisionSnapshot,
     folder: &codeview_persistence::WorkspaceRoot,
-) -> anyhow::Result<Changes> {
+    changes: &mut WorkingChanges,
+) -> anyhow::Result<()> {
     let root = folder.path();
-    let worktree = git(root)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .output()?;
-    if !worktree.status.success() || worktree.stdout != b"true\n" {
-        return Ok(Changes::new());
+    let Some(status) = status::read(folder)? else {
+        return Ok(());
+    };
+    changes.repositories.insert(folder.id(), status.repository);
+    changes.dirty_folders.extend(status.folders);
+    if !status.files.is_empty() {
+        let files = with_blob_reader(root, |reader| {
+            compare_snapshot(snapshot, status.files, reader)
+        })?;
+        changes.files.extend(files);
     }
-    let tree = head_tree(root)?;
-    let files = tree_entries(&tree)?;
-    if files.is_empty() {
-        return compare_snapshot(snapshot, folder.id(), |_, _| Ok(()));
-    }
-    with_blob_reader(root, |reader| {
-        compare_snapshot(snapshot, folder.id(), |path, blob| {
-            if let Some(oid) = files.get(path) {
-                reader.read_blob(oid, blob)?;
-            }
-            Ok(())
-        })
-    })
+    Ok(())
 }
 
 fn git(root: &Path) -> Command {
@@ -62,23 +86,11 @@ fn git(root: &Path) -> Command {
     command
         .current_dir(root)
         .arg("--no-optional-locks")
+        .env("LC_ALL", "C")
+        .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
     command
-}
-
-fn head_tree(root: &Path) -> anyhow::Result<Vec<u8>> {
-    // ls-tree применяет префикс текущего каталога и возвращает пути относительно него.
-    let tree = git(root).args(["ls-tree", "-rz", "HEAD"]).output()?;
-    if !tree.status.success() {
-        let head = git(root)
-            .args(["rev-parse", "--verify", "--quiet", "HEAD"])
-            .output()?;
-        if head.status.code() == Some(1) {
-            return Ok(Vec::new());
-        }
-    }
-    git_stdout(tree)
 }
 
 fn git_stdout(output: Output) -> anyhow::Result<Vec<u8>> {
@@ -89,32 +101,6 @@ fn git_stdout(output: Output) -> anyhow::Result<Vec<u8>> {
         String::from_utf8_lossy(&output.stderr)
     );
     Ok(output.stdout)
-}
-
-fn tree_entries(tree: &[u8]) -> anyhow::Result<HashMap<&[u8], &str>> {
-    let mut files = HashMap::new();
-    for record in tree
-        .split(|byte| *byte == 0)
-        .filter(|record| !record.is_empty())
-    {
-        let separator = record
-            .iter()
-            .position(|byte| *byte == b'\t')
-            .context("Git tree entry has no path separator")?;
-        let (header, suffix) = record.split_at(separator);
-        let path = suffix
-            .strip_prefix(b"\t")
-            .context("Git tree entry has no path")?;
-        let header = std::str::from_utf8(header)?;
-        let mut fields = header.split(' ');
-        let mode = fields.next();
-        let kind = fields.next();
-        let oid = fields.next().context("Git tree entry has no object ID")?;
-        if matches!(mode, Some("100644" | "100755")) && kind == Some("blob") {
-            files.insert(path, oid);
-        }
-    }
-    Ok(files)
 }
 
 fn with_blob_reader<T>(
@@ -160,61 +146,113 @@ impl BlobReader {
         self.output.read_exact(blob)?;
         let mut terminator = [0];
         self.output.read_exact(&mut terminator)?;
-        ensure!(terminator == [b'\n'], "Git blob has no terminator");
+        ensure!(
+            &terminator == b"\n",
+            "Git не вернул разделитель после содержимого файла"
+        );
         Ok(())
     }
 }
 
 fn compare_snapshot(
     snapshot: &RevisionSnapshot,
-    root: codeview_model::RootId,
-    mut load: impl FnMut(&[u8], &mut Vec<u8>) -> anyhow::Result<()>,
+    files: BTreeMap<FileId, status::Entry>,
+    reader: &mut BlobReader,
 ) -> anyhow::Result<Changes> {
     let mut changes = Changes::new();
     let mut blob = Vec::new();
-    for source in snapshot.source().files() {
-        if source.metadata().id().root() != root {
+    for (file, entry) in files {
+        let current = snapshot
+            .source()
+            .get_file(&file)
+            .map(|source| source.content().as_ref());
+        if current.is_none() && snapshot.inventory().contains_key(&file) {
+            changes.insert(file, FileChange::binary());
             continue;
         }
-        let Ok(current) = std::str::from_utf8(source.content()) else {
+        // Маска сканера тоже может исключить файл из снимка.
+        if current.is_none() && !entry.deleted {
             continue;
+        }
+        let base = if let Some(oid) = entry.oid {
+            reader.read_blob(&oid, &mut blob)?;
+            Some(blob.as_slice())
+        } else {
+            None
         };
-        let file = source.metadata().id();
-        blob.clear();
-        load(file.path().as_str().as_bytes(), &mut blob)?;
-        if blob != current.as_bytes() {
-            let rows = changed_rows(&blob, current);
-            if !rows.is_empty() {
-                changes.insert(file.clone(), rows);
-            }
+        if base != current {
+            changes.insert(file, FileChange::compare(base, current));
         }
     }
     Ok(changes)
 }
 
-fn changed_rows(base: &[u8], current: &str) -> ChangedRows {
-    let base = base
-        .split_inclusive(|byte| *byte == b'\n')
-        .collect::<Vec<_>>();
-    let current = current
-        .split_inclusive('\n')
-        .map(str::as_bytes)
-        .collect::<Vec<_>>();
-    let mut changes = Vec::new();
-    for op in capture_diff_slices(Algorithm::Myers, &base, &current) {
-        let range = op.new_range();
-        let replaced = match op {
-            DiffOp::Replace { old_len, .. } => old_len,
-            DiffOp::Insert { .. } => 0,
-            DiffOp::Delete { .. } | DiffOp::Equal { .. } => continue,
-        };
-        let split = range.start + replaced.min(range.len());
-        if range.start < split {
-            changes.push((range.start..split, LineChange::Modified));
-        }
-        if split < range.end {
-            changes.push((split..range.end, LineChange::Added));
+impl FileChange {
+    const fn binary() -> Self {
+        Self {
+            base: None,
+            current: None,
+            hunks: Vec::new(),
+            added: 0,
+            removed: 0,
+            binary: true,
         }
     }
-    changes
+
+    fn compare(base: Option<&[u8]>, current: Option<&[u8]>) -> Self {
+        let (Ok(base), Ok(current)) = (
+            base.map(std::str::from_utf8).transpose(),
+            current.map(std::str::from_utf8).transpose(),
+        ) else {
+            return Self::binary();
+        };
+        if base.into_iter().chain(current).any(|s| s.contains('\0')) {
+            return Self::binary();
+        }
+        let base = base.map(Arc::<str>::from);
+        let current = current.map(Arc::<str>::from);
+        let old = base
+            .as_deref()
+            .unwrap_or_default()
+            .split_inclusive('\n')
+            .collect::<Vec<_>>();
+        let new = current
+            .as_deref()
+            .unwrap_or_default()
+            .split_inclusive('\n')
+            .collect::<Vec<_>>();
+        let hunks: Vec<_> = capture_diff_slices(Algorithm::Myers, &old, &new)
+            .into_iter()
+            .filter(|op| !matches!(op, DiffOp::Equal { .. }))
+            .map(|op| Hunk {
+                old: op.old_range(),
+                new: op.new_range(),
+            })
+            .collect();
+        let added = hunks.iter().map(|h| h.new.len()).sum();
+        let removed = hunks.iter().map(|h| h.old.len()).sum();
+        Self {
+            base,
+            current,
+            hunks,
+            added,
+            removed,
+            binary: false,
+        }
+    }
+
+    pub(crate) fn rows(&self) -> Vec<(Range<usize>, LineChange)> {
+        let mut changes = Vec::new();
+        for hunk in &self.hunks {
+            let range = &hunk.new;
+            let split = range.start.saturating_add(hunk.old.len()).min(range.end);
+            if range.start < split {
+                changes.push((range.start..split, LineChange::Modified));
+            }
+            if split < range.end {
+                changes.push((split..range.end, LineChange::Added));
+            }
+        }
+        changes
+    }
 }

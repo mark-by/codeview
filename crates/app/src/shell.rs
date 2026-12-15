@@ -28,6 +28,7 @@ actions!(
         ShowLocalFiles,
         ShowWorkspace,
         ShowSavedViews,
+        ShowChanges,
         ShowSymbols,
         ShowFindInCode,
         ShowFindInFile
@@ -40,6 +41,7 @@ pub(super) enum NavigationSection {
     LocalFiles,
     Workspace,
     SavedViews,
+    Changes,
     FindInCode,
     Symbols,
 }
@@ -73,6 +75,7 @@ pub struct CodeView {
     pub(super) servers: BTreeMap<Language, ServerState>,
     pub(super) lsp: Option<Arc<LspWorkspace>>,
     pub(super) source_graph: Arc<codeview_graph::StaticGraph>,
+    pub(crate) changes: crate::changes::Changes,
     pub(super) documents: BTreeMap<codeview_model::FileId, Arc<str>>,
     pub(super) symbols: SymbolController,
     pub(super) symbol_anchors: super::symbol_layer::Anchors,
@@ -211,6 +214,7 @@ impl CodeView {
             servers: BTreeMap::new(),
             lsp: None,
             source_graph: Arc::default(),
+            changes: Default::default(),
             documents: BTreeMap::new(),
             symbols: SymbolController::default(),
             symbol_anchors: super::symbol_layer::Anchors::default(),

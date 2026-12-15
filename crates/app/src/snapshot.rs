@@ -140,6 +140,7 @@ impl CodeView {
             (root, tree, state)
         });
         self.files.load_roots(trees);
+        self.changes.replace(prepared.changes);
         let visibility = self.root_visibility(Some(&prepared.search));
         self.refresh_tree(cx);
         let expansion = SnapshotExpansion::new(restore, self.last_persisted.as_ref());
@@ -150,7 +151,11 @@ impl CodeView {
         self.source_graph = Arc::clone(&prepared.graph);
         self.documents = prepared.documents;
         let new_roots = &mut self.roots.expand_new;
+        let reset_diff = restore || !self.changes.has_git();
         self.canvas.update(cx, |canvas, cx| {
+            if reset_diff && canvas.diff_visible() {
+                canvas.set_diff_visible(false, cx);
+            }
             let previous = *canvas.state().camera();
             let keep_fit = canvas.is_fitted();
             if let Some(settings) = settings.as_ref().filter(|_| restore) {

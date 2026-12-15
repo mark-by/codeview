@@ -45,6 +45,7 @@ pub(crate) struct RootSession {
 }
 
 pub(crate) struct PreparedSnapshot {
+    pub(crate) changes: crate::changes::Changes,
     pub(crate) trees: Vec<(
         codeview_persistence::WorkspaceRoot,
         Arc<super::file_tree::Tree>,
@@ -318,12 +319,9 @@ async fn discover_servers(lsp: &LspWorkspace) -> anyhow::Result<BTreeMap<Languag
 
 pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<PreparedSnapshot> {
     let graph = snapshot.graph().static_graph()?;
-    let mut changes = git_lines::collect(snapshot);
-    let dirty_folders = snapshot
-        .roots()
-        .iter()
-        .flat_map(|root| git_lines::folders::collect(root.path(), root.id()))
-        .collect();
+    let mut data = git_lines::collect(snapshot);
+    let dirty_folders = std::mem::take(&mut data.dirty_folders);
+    let changes = crate::changes::Changes::new(data);
     let mut documents = BTreeMap::new();
     let sources = snapshot
         .source()
@@ -339,8 +337,11 @@ pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<Pr
             });
             let mut source =
                 SourceExcerpt::for_path(text, file.path().as_str()).with_blocks(blocks);
-            if let Some(rows) = changes.remove(&file) {
-                source = source.with_line_change_runs(rows);
+            if let Some(change) = changes.data.files.get(&file) {
+                let counts = (change.added, change.removed);
+                source = source
+                    .with_line_change_runs(change.rows())
+                    .with_change_counts(counts, change.base.is_none());
             }
             Some((file, Arc::new(source)))
         })
@@ -366,6 +367,7 @@ pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<Pr
         })
         .collect();
     Ok(PreparedSnapshot {
+        changes,
         trees,
         inventory: snapshot.inventory().clone(),
         revision: snapshot.root_revision(),

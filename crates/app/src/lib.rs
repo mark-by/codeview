@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod changes;
 mod commands;
 mod context_menu;
 mod file_outline;
