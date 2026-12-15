@@ -15,7 +15,7 @@ use super::shell::{CodeView, NavigationSection};
 
 impl CodeView {
     pub(super) fn render_navigation(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        v_flex()
+        let sidebar = v_flex()
             .w(rems(17.5))
             .h_full()
             .flex_shrink_0()
@@ -33,54 +33,58 @@ impl CodeView {
                     .px_1()
                     .rounded(cx.theme().radius)
                     .bg(cx.theme().tab_bar_segmented)
-                    .child(self.navigation_tab(NavigationSection::LocalFiles, cx))
-                    .child(self.navigation_tab(NavigationSection::FindInCode, cx)),
-            )
-            .child(match self.navigation {
-                NavigationSection::LocalFiles => self.local_files(cx),
-                NavigationSection::FindInCode => self.find_controls(cx),
-            })
-            .children(self.render_status(cx))
+                    .children(self.navigation_tabs(cx)),
+            );
+        let sidebar = match self.navigation {
+            NavigationSection::LocalFiles => sidebar.child(self.local_files(cx)),
+            NavigationSection::FindInCode => sidebar.child(self.find_controls(cx)),
+            NavigationSection::Symbols => sidebar.child(self.render_selected_symbols(cx)),
+        };
+        sidebar.children(self.render_status(cx))
     }
 
-    fn navigation_tab(&self, section: NavigationSection, cx: &Context<'_, Self>) -> Tab {
-        let (id, label, icon, command) = match section {
-            NavigationSection::LocalFiles => (
+    fn navigation_tabs(&self, cx: &Context<'_, Self>) -> [Tab; 2] {
+        [
+            (
+                NavigationSection::LocalFiles,
                 "navigation-local-files",
                 "Files",
                 IconName::Files,
                 AppCommand::ShowLocalFiles,
             ),
-            NavigationSection::FindInCode => (
+            (
+                NavigationSection::FindInCode,
                 "navigation-find-in-code",
                 "Search",
                 IconName::Search,
                 AppCommand::ShowFindInCode,
             ),
-        };
-        let selected = self.navigation == section;
-        Tab::new(id)
-            .flex_1()
-            .h(rems(1.625))
-            .gap_2()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().transparent)
-            .focus_visible(|style| style.border_color(cx.theme().ring))
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .hover(|style| style.text_color(cx.theme().foreground))
-            .when(selected, |tab| {
-                tab.bg(cx.theme().sidebar_border)
-                    .text_color(cx.theme().foreground)
-            })
-            .accessibility_label(label)
-            .selected(selected)
-            .child(Icon::new(icon).small())
-            .child(label)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                view.dispatch(command, HumanOrigin::Panel, window, cx);
-            }))
+        ]
+        .map(|(section, id, label, icon, command)| {
+            let selected = self.navigation == section;
+            Tab::new(id)
+                .flex_1()
+                .h(rems(1.625))
+                .gap_2()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(cx.theme().transparent)
+                .focus_visible(|style| style.border_color(cx.theme().ring))
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .hover(|style| style.text_color(cx.theme().foreground))
+                .when(selected, |tab| {
+                    tab.bg(cx.theme().sidebar_border)
+                        .text_color(cx.theme().foreground)
+                })
+                .accessibility_label(label)
+                .selected(selected)
+                .child(Icon::new(icon).small())
+                .child(label)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.dispatch(command, HumanOrigin::Panel, window, cx);
+                }))
+        })
     }
 
     fn local_files(&self, cx: &mut Context<'_, Self>) -> Div {

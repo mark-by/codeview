@@ -54,6 +54,7 @@ pub(crate) struct SymbolController {
     pending: BTreeMap<QueryId, PendingQuery>,
     active: HashMap<SymbolId, ActiveSelection>,
     generation: u64,
+    card_dismissed: bool,
 }
 
 impl SymbolController {
@@ -63,6 +64,7 @@ impl SymbolController {
         class: SymbolClass,
         mode: SelectionMode,
     ) -> SelectionChange {
+        self.card_dismissed = false;
         let change = self.state.select(symbol.clone(), mode);
         match change {
             SelectionChange::Replaced | SelectionChange::Added => {
@@ -189,6 +191,14 @@ impl SymbolController {
 
     pub(crate) const fn state(&self) -> &SymbolsState {
         &self.state
+    }
+
+    pub(crate) const fn is_card_dismissed(&self) -> bool {
+        self.card_dismissed
+    }
+
+    pub(crate) fn dismiss_card(&mut self) {
+        self.card_dismissed = true;
     }
 
     pub(crate) fn pending(&self) -> impl DoubleEndedIterator<Item = &PendingQuery> {

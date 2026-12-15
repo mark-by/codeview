@@ -181,7 +181,16 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
         ui.view
             .update(cx, |view, _| view.lsp = Some(Arc::clone(&lsp)));
     })?;
-    let offset = text.find("edit(").expect("имя метода");
+    let offset = u32::try_from(text.find("edit(").expect("имя метода"))?;
+    let target = ui.frame(|view, _, cx| {
+        let card = view.canvas.read(cx).code_card(&file).expect("карточка");
+        let block = card
+            .source()
+            .declaration(ByteOffset::new(offset))
+            .expect("объявление метода");
+        crate::symbol_targets::SymbolTarget::declaration((&file, text), card.source(), block)
+            .expect("цель метода")
+    });
     // Act: кликаем по свободному месту справа от вызова в теле метода.
     let body = ByteOffset::new(u32::try_from(text.find("one();").expect("вызов"))?);
     let position = ui.frame(|view, window, cx| {
@@ -193,37 +202,41 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
         let top = select.bottom() + window.rem_size() * 1.25 - px(canvas.visible_bounds().height());
         point(select.center().x, top + px(row.center().y()))
     });
-    ui.cx.update_window(ui.window, |_, window, cx| {
-        window.dispatch_event(
-            MouseMoveEvent {
-                position,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
-        window.render_frame(cx);
-        window.dispatch_event(
-            MouseDownEvent {
-                position,
-                button: MouseButton::Left,
-                click_count: 1,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
-        window.dispatch_event(
-            MouseUpEvent {
-                position,
-                button: MouseButton::Left,
-                click_count: 1,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
-    })?;
+    let click_body = |ui: &mut Ui| -> anyhow::Result<()> {
+        ui.cx.update_window(ui.window, |_, window, cx| {
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            window.dispatch_event(
+                MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseUpEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })?;
+        Ok(())
+    };
+    click_body(&mut ui)?;
     ui.frame(|_, window, _| {
         let progress = window
             .try_find(LOADER)
@@ -241,7 +254,7 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
         let state = view.symbols.state();
         let symbol = state.selection().symbols().first().expect("выбор");
         assert_eq!(symbol.id().path(), ["Editor", "edit"]);
-        assert_eq!(symbol.offset().get() as usize, offset);
+        assert_eq!(symbol.offset().get(), offset);
         assert!(state.overlay().navigation_targets().any(|target| {
             target.kind() == QueryKind::Definition
                 && matches!(target.location().location(), SourceLocation::Workspace(loc)
@@ -254,6 +267,60 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
         assert!(links.contains(&(first, declaration)));
         assert!(links.contains(&(second, declaration)));
         assert!(!view.render_symbol_layer(window, cx).is_empty());
+    });
+
+    // Act: открываем расширенные ответы через явную команду карточки.
+    ui.click("symbol-card-details");
+    ui.frame(|view, window, cx| {
+        // Assert: singular forms и порядок групп не зависят от завершения запросов.
+        assert_eq!(
+            window.find("symbol-selection-summary").label(),
+            Some("0 files | 1 symbol")
+        );
+        let group_top = |kind| {
+            let answer = view
+                .symbols
+                .state()
+                .overlay()
+                .answers()
+                .iter()
+                .find(|answer| answer.kind() == kind)
+                .expect("ответ группы");
+            let id = format!("symbol-answer-filter:{}", answer.query_id().as_uuid());
+            window.find(id).bounds().top()
+        };
+        let definition = group_top(QueryKind::Definition);
+        let references = group_top(QueryKind::References);
+        let callers = group_top(QueryKind::Callers);
+        let callees = group_top(QueryKind::Callees);
+        assert!(definition < references);
+        assert!(references < callers);
+        assert!(callers < callees);
+        let callers_answer = view
+            .symbols
+            .state()
+            .overlay()
+            .answers()
+            .iter()
+            .find(|answer| answer.kind() == QueryKind::Callers)
+            .expect("callers");
+        let callers_id = format!(
+            "symbol-answer-filter:{}",
+            callers_answer.query_id().as_uuid()
+        );
+        assert_eq!(
+            window.find(callers_id).label(),
+            Some("Callers · 1 location")
+        );
+        assert!(
+            view.canvas
+                .read(cx)
+                .state()
+                .selection()
+                .selected_symbols()
+                .next()
+                .is_some()
+        );
     });
     // Завершение инвентаризации повторно публикует ту же ревизию после клика.
     let snapshot = ui.frame(|view, _, _| view.snapshot.clone().expect("снимок проекта"));
@@ -284,6 +351,56 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
             .expect("выбор после отдаления");
         assert_eq!(selected.id().path(), ["Editor", "edit"]);
         assert!(!view.render_symbol_layer(window, cx).is_empty());
+    });
+
+    // Act: закрываем только карточку, затем повторно открываем её тем же символом.
+    let camera_before_close = ui.frame(|view, _, cx| *view.canvas.read(cx).state().camera());
+    ui.cx.update_window(ui.window, |_, window, cx| {
+        let card = window.find("symbol-card").bounds();
+        let close = window.find("symbol-card-close").bounds();
+        assert!(close.left() >= card.left() && close.right() <= card.right());
+        for _ in 0..64 {
+            if window.find("symbol-card-close").focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert_eq!(window.find("symbol-card-close").focused(), Some(true));
+        window.press("enter", cx);
+    })?;
+    ui.frame(|view, window, cx| {
+        // Assert: закрытие сохраняет камеру, выбор, ответы и display filters.
+        assert!(window.try_find("symbol-card").is_none());
+        assert_eq!(view.canvas.read(cx).state().camera(), &camera_before_close);
+        assert_eq!(view.symbols.state().selection().symbols().len(), 1);
+        assert_eq!(view.symbols.state().overlay().answers().len(), 4);
+        assert!(
+            view.symbols
+                .state()
+                .overlay()
+                .kind_enabled(QueryKind::Definition)
+        );
+    });
+    ui.cx.update_window(ui.window, |_, _, cx| {
+        ui.view
+            .update(cx, |view, cx| view.select_symbol(target, true, cx));
+    })?;
+    let camera_before_navigation = ui.frame(|view, window, cx| {
+        assert!(window.find("symbol-card").visible());
+        let definition = window.find("symbol-card:Definition:editor.rs:3");
+        assert!(definition.visible());
+        assert_eq!(definition.label(), Some("editor.rs:1"));
+        *view.canvas.read(cx).state().camera()
+    });
+
+    // Act: переходим по фактической строке Definition из карточки.
+    ui.click("symbol-card:Definition:editor.rs:3");
+    ui.frame(|view, _, cx| {
+        // Assert: переход использует существующий navigation seam и двигает камеру к файлу.
+        assert_ne!(
+            view.canvas.read(cx).state().camera(),
+            &camera_before_navigation
+        );
     });
     ui.press(&["escape"]);
     ui.frame(|view, _, _| {

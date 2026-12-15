@@ -34,6 +34,7 @@ impl CodeView {
         };
         let change = self.symbols.select(selected, target.class(), mode);
         if change == SelectionChange::AlreadySelected {
+            cx.notify();
             return;
         }
         self.canvas.update(cx, |canvas, cx| {

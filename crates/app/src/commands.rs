@@ -18,6 +18,7 @@ pub(crate) enum AppCommand {
     TogglePanels,
     Settings,
     ShowLocalFiles,
+    ShowSymbols,
     ShowFindInCode,
     ShowFindInFile,
     GraphMode,
@@ -34,6 +35,7 @@ impl AppCommand {
             Self::TogglePanels => "workspace.toggle_panels",
             Self::Settings => "workspace.settings",
             Self::ShowLocalFiles => "panels.local_files",
+            Self::ShowSymbols => "panels.symbols",
             Self::ShowFindInCode => "search.code",
             Self::ShowFindInFile => "search.file",
             Self::GraphMode => "canvas.graph",
@@ -50,6 +52,7 @@ impl AppCommand {
             Self::TogglePanels => ("Toggle panels", Capability::MutateView),
             Self::Settings => ("Settings…", Capability::MutateView),
             Self::ShowLocalFiles => ("Files", Capability::MutateView),
+            Self::ShowSymbols => ("Symbols", Capability::MutateView),
             Self::ShowFindInCode => ("Find in code", Capability::ReadWorkspace),
             Self::ShowFindInFile => ("Find in file", Capability::ReadWorkspace),
             Self::GraphMode => ("Show code graph", Capability::MutateView),
@@ -93,6 +96,7 @@ pub(crate) fn registry() -> anyhow::Result<(CommandRegistry, Receiver<AppCommand
         AppCommand::TogglePanels,
         AppCommand::Settings,
         AppCommand::ShowLocalFiles,
+        AppCommand::ShowSymbols,
         AppCommand::ShowFindInCode,
         AppCommand::ShowFindInFile,
         AppCommand::GraphMode,
@@ -216,6 +220,7 @@ impl CodeView {
             AppCommand::TogglePanels => self.toggle_panels(cx),
             AppCommand::Settings => self.open_settings(window, cx),
             AppCommand::ShowLocalFiles => self.set_navigation(NavigationSection::LocalFiles, cx),
+            AppCommand::ShowSymbols => self.set_navigation(NavigationSection::Symbols, cx),
             AppCommand::ShowFindInCode | AppCommand::ShowFindInFile => {
                 self.set_navigation(NavigationSection::FindInCode, cx);
                 let input = if command == AppCommand::ShowFindInCode {

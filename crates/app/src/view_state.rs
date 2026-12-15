@@ -16,18 +16,10 @@ const CODE_ONLY_FILTER: &str = "code-files-only";
 impl CodeView {
     pub(super) fn restore_panels(&mut self, settings: &WorkspaceSettings) {
         let panels = settings.panels();
-        if all_hidden(panels) {
-            self.left_visible = true;
-            self.right_visible = true;
-            self.navigation = NavigationSection::LocalFiles;
-            return;
-        }
-        self.left_visible =
-            panels.is_visible(Panel::LocalFiles) || panels.is_visible(Panel::TreeMap);
-        self.right_visible = panels.is_visible(Panel::Layout)
-            || panels.is_visible(Panel::Edges)
-            || panels.is_visible(Panel::SelectedSymbols)
-            || panels.is_visible(Panel::LanguageServers);
+        // Пустой набор означает первый запуск. Явно скрытая панель остаётся скрытой.
+        self.left_visible = panels == &PanelStates::default()
+            || panels.is_visible(Panel::LocalFiles)
+            || panels.is_visible(Panel::TreeMap);
         self.navigation = NavigationSection::LocalFiles;
     }
 
@@ -112,7 +104,7 @@ impl CodeView {
         settings.set_camera(camera);
         save_expansion(&mut settings, canvas);
         save_filters(settings.filters_mut(), canvas);
-        save_panels(settings.panels_mut(), self.left_visible, self.right_visible);
+        save_panels(settings.panels_mut(), self.left_visible);
         if self.last_persisted.as_ref() == Some(&settings) {
             return;
         }
@@ -166,19 +158,6 @@ pub(super) fn apply_snapshot_expansion<'a>(
     }
 }
 
-fn all_hidden(panels: &PanelStates) -> bool {
-    [
-        Panel::LocalFiles,
-        Panel::TreeMap,
-        Panel::Layout,
-        Panel::Edges,
-        Panel::SelectedSymbols,
-        Panel::LanguageServers,
-    ]
-    .into_iter()
-    .all(|panel| !panels.is_visible(panel))
-}
-
 fn parent_paths(path: &RelativePath) -> Vec<RelativePath> {
     path.as_str()
         .match_indices('/')
@@ -212,11 +191,7 @@ fn save_filters(filters: &mut WorkspaceFilters, canvas: &CanvasView) {
     }
 }
 
-fn save_panels(panels: &mut PanelStates, left: bool, right: bool) {
+fn save_panels(panels: &mut PanelStates, left: bool) {
     panels.set_visible(Panel::LocalFiles, left);
     panels.set_visible(Panel::TreeMap, false);
-    panels.set_visible(Panel::Layout, right);
-    panels.set_visible(Panel::Edges, right);
-    panels.set_visible(Panel::SelectedSymbols, right);
-    panels.set_visible(Panel::LanguageServers, right);
 }

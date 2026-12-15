@@ -6,13 +6,15 @@ use gpui_kit::component::{
     ActiveTheme, Disableable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    h_flex,
     scroll::ScrollableElement as _,
     v_flex,
 };
 use gpui_kit::*;
 
 use super::{shell::CodeView, symbols::QUERY_KINDS};
+
+mod card;
+mod details;
 
 impl CodeView {
     pub(super) fn render_selected_symbols(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -25,6 +27,11 @@ impl CodeView {
             .count();
         let symbols = self.symbols.state().selection().symbols();
         let answers = self.symbols.state().overlay().answers();
+        let summary = format!(
+            "{} | {}",
+            count_label(file_count, "file", "files"),
+            count_label(symbols.len(), "symbol", "symbols")
+        );
         let mut panel = v_flex()
             .gap_3()
             .p_4()
@@ -36,9 +43,12 @@ impl CodeView {
             .child(div().text_sm().font_semibold().child("Selected symbols"))
             .child(
                 div()
+                    .id("symbol-selection-summary")
+                    .test_support()
+                    .aria_label(summary.clone())
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("{file_count} files | {} symbols", symbols.len())),
+                    .child(summary),
             )
             .child(
                 Button::new("clear-canvas-selection")
@@ -48,30 +58,20 @@ impl CodeView {
                     .disabled(file_count == 0 && symbols.is_empty())
                     .on_click(cx.listener(|view, _, _, cx| view.clear_symbols(cx))),
             )
-            .children(symbols.iter().map(|symbol| {
-                let id = symbol.id().clone();
-                h_flex()
-                    .gap_2()
-                    .justify_between()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_xs()
-                            .child(symbol.id().path().join("::")),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!(
-                            "remove-symbol:{}:{}",
-                            id.file().path().as_str(),
-                            id.path().join("::")
-                        )))
-                        .ghost()
-                        .xsmall()
-                        .label("Remove")
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.remove_symbol(&id, cx);
-                        })),
-                    )
+            .children(
+                symbols
+                    .iter()
+                    .map(|symbol| self.render_symbol_answers(symbol, cx)),
+            )
+            .children(self.symbols.pending().rev().map(|pending| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "{} · {} · Loading",
+                        pending.symbol.path().join("::"),
+                        kind_label(pending.kind)
+                    ))
                     .into_any_element()
             }))
             .child(
@@ -95,24 +95,7 @@ impl CodeView {
                         cx.notify();
                     }))
                     .into_any_element()
-            }))
-            .children(self.symbols.pending().rev().map(|pending| {
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "{} · {} · Loading",
-                        pending.symbol.path().join("::"),
-                        kind_label(pending.kind)
-                    ))
-                    .into_any_element()
-            }))
-            .children(
-                answers
-                    .iter()
-                    .map(|answer| render_answer(answer, cx))
-                    .collect::<Vec<_>>(),
-            );
+            }));
         if let Some(error) = &self.symbol_error {
             panel = panel.child(
                 div()
@@ -140,51 +123,33 @@ impl CodeView {
             SourceLocation::External(location) => cx.open_url(location.url().as_str()),
         }
     }
+
+    fn location_label(&self, location: &SourceLocation) -> String {
+        match location {
+            SourceLocation::Workspace(location) => {
+                let path = location.file().path().as_str();
+                let Some(line) = self
+                    .search_index
+                    .as_ref()
+                    .and_then(|index| index.line_number(location))
+                else {
+                    return path.to_owned();
+                };
+                format!("{path}:{}", line.get())
+            }
+            SourceLocation::External(location) => location.url().to_string(),
+        }
+    }
 }
 
-fn render_answer(answer: &SymbolAnswer, cx: &mut Context<'_, CodeView>) -> AnyElement {
-    let query_id = answer.query_id();
-    let status = answer_status(answer);
-    let mut row = v_flex().gap_1().child(
-        Checkbox::new(answer_filter_id(query_id))
-            .small()
-            .checked(answer.enabled())
-            .label(format!(
-                "{} · {} · {status}",
-                answer.symbol().id().path().join("::"),
-                kind_label(answer.kind())
-            ))
-            .on_click(cx.listener(move |view, checked, _, cx| {
-                view.symbols.set_answer_enabled(query_id, *checked);
-                cx.notify();
-            })),
-    );
-    if let AnswerState::Failed { reason } = answer.state() {
-        row = row.child(
-            div()
-                .pl_6()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(reason.clone()),
-        );
-    }
-    row.children(answer.locations().iter().map(|location| {
-        let source = location.location().clone();
-        Button::new(location_button_id(query_id, &source))
-            .ghost()
-            .xsmall()
-            .label(location_label(&source))
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.navigate_answer_location(&source, cx);
-            }))
-            .into_any_element()
-    }))
-    .into_any_element()
+fn count_label(count: usize, singular: &str, plural: &str) -> String {
+    let noun = if count == 1 { singular } else { plural };
+    format!("{count} {noun}")
 }
 
 fn answer_status(answer: &SymbolAnswer) -> String {
     match answer.state() {
-        AnswerState::Success => format!("{} locations", answer.locations().len()),
+        AnswerState::Success => count_label(answer.locations().len(), "location", "locations"),
         AnswerState::Unsupported(capability) => format!("Unsupported · {capability:?}"),
         AnswerState::Failed { .. } => "Failed".to_owned(),
         AnswerState::Cancelled => "Cancelled".to_owned(),
@@ -232,14 +197,4 @@ fn location_button_id(id: QueryId, location: &SourceLocation) -> SharedString {
         id.as_uuid(),
         range.start().get()
     ))
-}
-
-fn location_label(location: &SourceLocation) -> String {
-    let (target, range) = match location {
-        SourceLocation::Workspace(location) => {
-            (location.file().path().as_str().to_owned(), location.range())
-        }
-        SourceLocation::External(location) => (location.url().to_string(), location.range()),
-    };
-    format!("{target}:{}-{}", range.start().get(), range.end().get())
 }

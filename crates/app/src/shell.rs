@@ -26,6 +26,7 @@ actions!(
         OpenSettings,
         TogglePanels,
         ShowLocalFiles,
+        ShowSymbols,
         ShowFindInCode,
         ShowFindInFile
     ]
@@ -36,12 +37,7 @@ pub(super) enum NavigationSection {
     #[default]
     LocalFiles,
     FindInCode,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) enum PanelSide {
-    Left,
-    Right,
+    Symbols,
 }
 
 /// Главное окно локального workspace и владелец прикладных подписок.
@@ -78,8 +74,6 @@ pub struct CodeView {
     pub(super) command_receiver: std::sync::mpsc::Receiver<AppCommand>,
     pub(super) navigation: NavigationSection,
     pub(super) left_visible: bool,
-    pub(super) right_visible: bool,
-    hidden_panels: Option<(bool, bool)>,
     pub(super) focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
     pub(super) _open_task: Option<Task<()>>,
@@ -190,8 +184,6 @@ impl CodeView {
             command_receiver,
             navigation: NavigationSection::LocalFiles,
             left_visible: true,
-            right_visible: true,
-            hidden_panels: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
             _open_task: None,
@@ -208,31 +200,12 @@ impl CodeView {
     ) {
         self.navigation = navigation;
         self.left_visible = true;
-        self.hidden_panels = None;
-        self.view_state_changed(cx);
-        cx.notify();
-    }
-
-    pub(super) fn toggle_panel(&mut self, side: PanelSide, cx: &mut Context<'_, Self>) {
-        match side {
-            PanelSide::Left => self.left_visible = !self.left_visible,
-            PanelSide::Right => self.right_visible = !self.right_visible,
-        }
-        self.hidden_panels = None;
         self.view_state_changed(cx);
         cx.notify();
     }
 
     pub(super) fn toggle_panels(&mut self, cx: &mut Context<'_, Self>) {
-        if self.left_visible || self.right_visible {
-            self.hidden_panels = Some((self.left_visible, self.right_visible));
-            self.left_visible = false;
-            self.right_visible = false;
-        } else {
-            let (left, right) = self.hidden_panels.take().unwrap_or((true, true));
-            self.left_visible = left;
-            self.right_visible = right;
-        }
+        self.left_visible = !self.left_visible;
         self.view_state_changed(cx);
         cx.notify();
     }

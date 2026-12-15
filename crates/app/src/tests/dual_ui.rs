@@ -1,17 +1,18 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use codeview_canvas::{CanvasMode, CanvasStatus};
 use codeview_graph::NodeId;
+use codeview_lsp::{Language, ServerState};
 use codeview_model::RootId;
 use codeview_persistence::{
     AppDirectories, Panel, WorkspaceMode, WorkspaceRoot, WorkspaceSettings, WorkspaceStore,
 };
 use codeview_search::SearchOutcome;
 use gpui_kit::assets::AllAssets;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, HeadlessAppContext, NoopTextSystem,
     Window, WindowBounds, WindowOptions, px, size,
@@ -224,6 +225,35 @@ fn find_in_file_accepts_input_only_after_selecting_a_code_file() -> anyhow::Resu
 }
 
 #[test]
+fn files_sidebar_hides_and_returns_before_opening_a_project() -> anyhow::Result<()> {
+    // Arrange: окно без проекта показывает Files и кнопку открытия папки.
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let mut ui = Ui::start(dirs, None);
+    let files_visible = |_: &CodeView, window: &mut Window, _: &App| {
+        assert_eq!(window.find("navigation-local-files").selected(), Some(true));
+        assert!(window.find("navigation-open-folder").visible());
+    };
+    ui.frame(files_visible);
+    ui.click("workspace-search");
+
+    // Act: скрываем единственную панель и возвращаем её тем же сочетанием.
+    ui.press(&["cmd-."]);
+    ui.frame(|_, window, _| {
+        assert!(window.try_find("navigation-local-files").is_none());
+        assert!(window.try_find("navigation-open-folder").is_none());
+    });
+    ui.press(&["cmd-."]);
+
+    // Assert: снова доступно открытие папки из Files.
+    ui.frame(files_visible);
+    Ok(())
+}
+
+#[test]
 fn files_and_search_share_a_row_above_the_workspace_status() -> anyhow::Result<()> {
     // Arrange: открываем проект с одним файлом.
     let project = tempfile::tempdir()?;
@@ -314,21 +344,30 @@ fn ordinary_edge_limit_controls_share_state_and_restore_after_restart() -> anyho
     let root = WorkspaceRoot::new(RootId::new(), project.path().to_path_buf())?;
     // Снимок без переопределения кодируется так же, как до появления лимита.
     store.save(&WorkspaceSettings::new(root))?;
-    let inspector = "inspector-ordinary-edge-limit";
+    let connections = "connections-ordinary-edge-limit";
     let dialog = "settings-ordinary-edge-limit";
     let ready = |view: &CodeView, cx: &App| view.canvas.read(cx).status() == CanvasStatus::Ready;
 
     let mut ui = Ui::start(dirs.clone(), None);
     ui.wait_for(ready);
+    ui.click("canvas-quick-settings");
     ui.frame(|_, window, _| {
         assert_eq!(
-            window.find(inspector).label(),
+            window.find(connections).label(),
             Some("Max visible edges: 128")
         );
     });
-    ui.click(inspector);
+    // Act: меняем лимит в быстрых настройках и проверяем его в Graph.
+    ui.click(connections);
     ui.press(&["down", "enter"]);
-    ui.click("canvas-quick-settings");
+    ui.frame(|_, window, _| {
+        assert_eq!(
+            window.find(connections).label(),
+            Some("Max visible edges: 32")
+        );
+    });
+    ui.press(&["escape"]);
+    ui.click("open-settings");
     ui.frame(|_, window, _| {
         assert_eq!(window.find(dialog).label(), Some("Max visible edges: 32"));
     });
@@ -336,8 +375,13 @@ fn ordinary_edge_limit_controls_share_state_and_restore_after_restart() -> anyho
     ui.press(&["down", "down", "enter"]);
     ui.frame(|_, window, _| {
         assert_eq!(window.find(dialog).label(), Some("Max visible edges: 64"));
+    });
+    // Assert: обратное изменение видно сразу и после перезапуска.
+    ui.press(&["escape"]);
+    ui.click("canvas-quick-settings");
+    ui.frame(|_, window, _| {
         assert_eq!(
-            window.find(inspector).label(),
+            window.find(connections).label(),
             Some("Max visible edges: 64")
         );
     });
@@ -353,12 +397,111 @@ fn ordinary_edge_limit_controls_share_state_and_restore_after_restart() -> anyho
     );
     let mut ui = Ui::start(dirs, None);
     ui.wait_for(ready);
+    ui.click("canvas-quick-settings");
     ui.frame(|_, window, _| {
         assert_eq!(
-            window.find(inspector).label(),
+            window.find(connections).label(),
             Some("Max visible edges: 64")
         );
     });
+    Ok(())
+}
+
+#[test]
+fn language_servers_navigation_shows_all_states_without_executable_paths() -> anyhow::Result<()> {
+    // Arrange: в открытом Settings есть Graph и два языка с фиктивными путями серверов.
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let executable = PathBuf::from("/opt/codeview-private/rust-analyzer");
+    let executable_text = executable.to_string_lossy();
+    let mut ui = Ui::start(dirs, None);
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            for language in [Language::CSharp, Language::Rust] {
+                view.servers.insert(
+                    language,
+                    ServerState::Ready {
+                        executable: executable.clone(),
+                    },
+                );
+            }
+            cx.notify();
+        });
+    });
+    ui.click("open-settings");
+    ui.frame(|_, window, _| {
+        assert!(window.find("settings-ordinary-edge-limit").visible());
+    });
+
+    // Act: пользователь переходит из Graph в Language servers.
+    ui.click("settings-nav-language-servers");
+
+    // Assert: навигация заменяет Graph списком языков с человекочитаемыми именами.
+    ui.frame(|_, window, _| {
+        assert!(window.try_find("settings-ordinary-edge-limit").is_none());
+        assert_eq!(
+            window.find("language-server-name:csharp").label(),
+            Some("C#")
+        );
+        assert_eq!(
+            window.find("language-server-name:rust").label(),
+            Some("Rust")
+        );
+    });
+
+    let states = [
+        (ServerState::NotInstalled, "Not installed"),
+        (
+            ServerState::Ready {
+                executable: executable.clone(),
+            },
+            "Ready",
+        ),
+        (ServerState::Starting, "Starting"),
+        (ServerState::Running, "Running"),
+        (
+            ServerState::Failed {
+                reason: "Handshake failed".to_owned(),
+            },
+            "Failed",
+        ),
+    ];
+    for (state, expected) in states {
+        // Act: владелец меняет состояние Rust, пока Language servers открыт.
+        ui.cx.update(|cx| {
+            ui.view.update(cx, |view, cx| {
+                view.servers.insert(Language::Rust, state);
+                cx.notify();
+            });
+        });
+
+        // Assert: открытый список показывает новый статус, но не раскрывает executable path.
+        ui.frame(|_, window, _| {
+            assert_eq!(
+                window.find("language-server-status:rust").label(),
+                Some(expected)
+            );
+            let labels = window
+                .elements()
+                .into_iter()
+                .filter_map(|element| element.label().map(str::to_owned))
+                .collect::<Vec<_>>();
+            assert!(
+                !labels
+                    .iter()
+                    .any(|label| label.contains(executable_text.as_ref())),
+                "executable path leaked into accessibility labels: {labels:?}"
+            );
+            let failure = window.try_find("language-server-failure:rust");
+            assert_eq!(
+                failure.as_ref().and_then(|element| element.label()),
+                (expected == "Failed").then_some("Handshake failed")
+            );
+        });
+    }
     Ok(())
 }
 
