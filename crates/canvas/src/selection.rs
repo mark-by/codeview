@@ -4,7 +4,7 @@ use codeview_graph::{FolderId, NodeId};
 use codeview_model::{FileId, SymbolId};
 
 /// Выделение файлов и символов по стабильным доменным идентификаторам.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Selection {
     files: BTreeSet<FileId>,
     folders: BTreeSet<FolderId>,

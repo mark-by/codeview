@@ -54,9 +54,27 @@ impl CodeView {
                             .min_w_0()
                             .truncate()
                             .text_color(cx.theme().muted_foreground)
-                            .child("HEAD → Working tree"),
+                            .child(self.history.label()),
                     ),
             )
+            .when(self.history.previewing(), |bar| {
+                bar.child(
+                    Button::new("git-compare-revisions")
+                        .small()
+                        .label("Compare…")
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.compare_dialog(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("git-exit-comparison")
+                        .small()
+                        .label("Exit comparison")
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.history_action(crate::history::HistoryAction::Exit, cx);
+                        })),
+                )
+            })
             .when(visible, |bar| {
                 bar.child(self.diff_modes(cx)).child(
                     h_flex()

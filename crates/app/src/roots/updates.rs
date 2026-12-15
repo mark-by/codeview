@@ -43,7 +43,7 @@ impl CodeView {
         self.subscribe_roots(cx);
     }
 
-    pub(super) fn subscribe_roots(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn subscribe_roots(&mut self, cx: &mut Context<'_, Self>) {
         self._snapshot_task = None;
         self.roots.subscriptions.clear();
         if self.roots.additional.is_empty() {

@@ -319,8 +319,14 @@ async fn discover_servers(lsp: &LspWorkspace) -> anyhow::Result<BTreeMap<Languag
 }
 
 pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<PreparedSnapshot> {
+    prepare_comparison(snapshot, git_lines::collect(snapshot))
+}
+
+pub(crate) fn prepare_comparison(
+    snapshot: &RevisionSnapshot,
+    mut data: git_lines::WorkingChanges,
+) -> anyhow::Result<PreparedSnapshot> {
     let graph = snapshot.graph().static_graph()?;
-    let mut data = git_lines::collect(snapshot);
     let dirty_folders = std::mem::take(&mut data.dirty_folders);
     let changes = crate::changes::Changes::new(data);
     let removed = changes

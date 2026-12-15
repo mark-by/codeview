@@ -21,6 +21,11 @@ impl Render for CodeView {
                 }),
             )
             .on_action(
+                cx.listener(|view, _: &super::shell::ShowHistory, window, cx| {
+                    view.action(AppCommand::ShowHistory, window, cx);
+                }),
+            )
+            .on_action(
                 cx.listener(|view, _: &super::shell::ShowChanges, window, cx| {
                     view.action(AppCommand::ShowChanges, window, cx);
                 }),

@@ -24,7 +24,7 @@ pub(crate) struct WorkingChanges {
     pub(crate) errors: BTreeMap<RootId, String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Repository {
     pub(crate) branch: String,
     pub(crate) head: Option<String>,
@@ -47,6 +47,7 @@ pub(crate) struct Hunk {
 }
 
 mod folders;
+pub(crate) mod history;
 mod status;
 #[cfg(test)]
 mod tests;

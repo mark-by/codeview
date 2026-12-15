@@ -256,6 +256,7 @@ impl CodeView {
     }
 
     fn roots_changed(&mut self, cx: &mut Context<'_, Self>) {
+        self.history = Default::default();
         if let Some(settings) = self.settings.clone()
             && let Err(error) = self.runtime.persist(settings)
         {
@@ -280,6 +281,7 @@ impl CodeView {
     }
 
     pub(crate) fn clear_roots(&mut self) {
+        self.history = Default::default();
         self._snapshot_task = None;
         self.roots.subscriptions.clear();
         self.roots.snapshots.clear();

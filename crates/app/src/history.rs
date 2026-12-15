@@ -1,0 +1,233 @@
+use std::collections::BTreeSet;
+
+use codeview_model::RootId;
+use codeview_persistence::WorkspaceRoot;
+use gpui_kit::{AnyWindowHandle, AppContext as _, Context, Task, Window};
+
+use crate::{
+    CodeView,
+    git_lines::history::{self as git, Commit, Revision},
+    shell::NavigationSection,
+};
+
+mod comparison;
+mod panel;
+
+#[derive(Default)]
+pub(crate) struct History {
+    pub(crate) root: Option<RootId>,
+    branch: Option<String>,
+    branches: Vec<String>,
+    pub(crate) commits: Vec<Commit>,
+    selected: BTreeSet<String>,
+    more: bool,
+    pub(crate) busy: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) comparison: Option<(Revision, Revision)>,
+    task: Option<Task<()>>,
+    dialog: Option<AnyWindowHandle>,
+    previous_diff: Option<LiveView>,
+}
+
+struct LiveView {
+    visible: bool,
+    options: codeview_canvas::DiffOptions,
+    state: codeview_canvas::CanvasState,
+    only_changed: bool,
+}
+
+pub(crate) enum HistoryAction {
+    Project(RootId),
+    Branch(String),
+    More,
+    Select(String),
+    Snapshot,
+    Compare(Revision, Revision),
+    Exit,
+}
+
+impl History {
+    fn sides(&self) -> (Revision, Revision) {
+        if let Some(pair) = &self.comparison {
+            return pair.clone();
+        }
+        let mut selected = self
+            .commits
+            .iter()
+            .filter(|commit| self.selected.contains(&commit.oid));
+        if let Some(newest) = selected.next() {
+            let oldest = selected.next_back().unwrap_or(newest);
+            let base = oldest
+                .parent
+                .clone()
+                .map_or(Revision::Empty, Revision::Commit);
+            return (base, Revision::Commit(newest.oid.clone()));
+        }
+        let base = self
+            .branch
+            .clone()
+            .map(Revision::Branch)
+            .or_else(|| {
+                self.commits
+                    .first()
+                    .map(|commit| Revision::Commit(commit.oid.clone()))
+            })
+            .unwrap_or(Revision::Empty);
+        (base, Revision::Working)
+    }
+
+    pub(crate) fn label(&self) -> String {
+        self.comparison.as_ref().map_or_else(
+            || "HEAD → Working tree".to_owned(),
+            |(base, target)| format!("{} → {}", base.label(), target.label()),
+        )
+    }
+
+    pub(crate) fn previewing(&self) -> bool {
+        self.comparison.is_some()
+    }
+}
+
+impl CodeView {
+    pub(crate) fn show_history(&mut self, cx: &mut Context<'_, Self>) {
+        self.set_navigation(NavigationSection::History, cx);
+        if self.history.busy || self.history.comparison.is_some() {
+            return;
+        }
+        let root = self.history.root.or_else(|| {
+            self.settings
+                .as_ref()?
+                .roots()
+                .iter()
+                .find(|root| self.changes.data.repositories.contains_key(&root.id()))
+                .map(WorkspaceRoot::id)
+        });
+        if let Some(root) = root {
+            self.history_action(HistoryAction::Project(root), cx);
+        }
+    }
+
+    pub(crate) fn open_comparison(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.history.root.is_some() && !self.history.busy {
+            self.compare_dialog(window, cx);
+        } else {
+            self.show_history(cx);
+            if self.history.busy {
+                self.history.dialog = Some(window.window_handle());
+            }
+        }
+    }
+
+    pub(crate) fn history_action(&mut self, action: HistoryAction, cx: &mut Context<'_, Self>) {
+        self.history.error = None;
+        match action {
+            HistoryAction::Project(root) => {
+                if self.history.comparison.is_some() {
+                    self.exit_comparison(cx);
+                }
+                self.history.root = Some(root);
+                self.history.branch = self
+                    .changes
+                    .data
+                    .repositories
+                    .get(&root)
+                    .filter(|repo| repo.branch != "(detached)" && repo.head.is_some())
+                    .map(|repo| repo.branch.clone());
+                self.load_history(false, cx);
+            }
+            HistoryAction::Branch(branch) => {
+                self.history.branch = Some(branch);
+                self.load_history(false, cx);
+            }
+            HistoryAction::More => self.load_history(true, cx),
+            HistoryAction::Select(oid) => {
+                if !self.history.selected.remove(&oid) {
+                    self.history.selected.insert(oid);
+                }
+            }
+            HistoryAction::Snapshot => {
+                let pair = self.history.sides();
+                self.start_comparison(pair, cx);
+            }
+            HistoryAction::Compare(base, target) => self.start_comparison((base, target), cx),
+            HistoryAction::Exit => self.exit_comparison(cx),
+        }
+        cx.notify();
+    }
+
+    fn history_root(&self) -> Option<WorkspaceRoot> {
+        let id = self.history.root?;
+        self.settings
+            .as_ref()?
+            .roots()
+            .iter()
+            .find(|root| root.id() == id)
+            .cloned()
+    }
+
+    fn load_history(&mut self, more: bool, cx: &mut Context<'_, Self>) {
+        let Some(root) = self.history_root() else {
+            return;
+        };
+        if !more {
+            self.history.selected.clear();
+            self.history.commits.clear();
+            self.history.branches.clear();
+            self.history.more = false;
+        }
+        let skip = self.history.commits.len();
+        let branch = self.history.branch.clone();
+        self.history.busy = true;
+        self.history.task = Some(cx.spawn(async move |owner, cx| {
+            let page = cx
+                .background_spawn(async move { git::page(&root, branch.as_deref(), skip) })
+                .await;
+            let result = owner.update(cx, |view, cx| {
+                let history = &mut view.history;
+                history.busy = false;
+                match page {
+                    Ok(page) => {
+                        history.more = page.more;
+                        history.branches = page.branches;
+                        history.commits.extend(page.commits);
+                    }
+                    Err(error) => history.error = Some(error.to_string()),
+                }
+                cx.notify();
+                history.dialog.take().filter(|_| history.error.is_none())
+            });
+            if let Ok(Some(handle)) = result {
+                let opened = cx.update_window(handle, |_, window, cx| {
+                    owner.update(cx, |view, cx| view.compare_dialog(window, cx))
+                });
+                if let Err(error) = opened {
+                    tracing::debug!(%error, "Окно закрыто до выбора ревизий");
+                }
+            }
+        }));
+    }
+
+    fn exit_comparison(&mut self, cx: &mut Context<'_, Self>) {
+        self.history.task = None;
+        self.history.busy = false;
+        self.history.dialog = None;
+        self.history.selected.clear();
+        if self.history.comparison.take().is_none() {
+            return;
+        }
+        self.prepared_revision = None;
+        self.snapshot = None;
+        self.outline = None;
+        self.symbols.clear();
+        if let Some(previous) = self.history.previous_diff.take() {
+            self.changes.only_changed = previous.only_changed;
+            self.canvas.update(cx, |canvas, cx| {
+                *canvas.state_mut() = previous.state;
+                canvas.set_diff_options(previous.options, cx);
+                canvas.set_diff_visible(previous.visible, cx);
+            });
+        }
+        self.subscribe_roots(cx);
+        cx.notify();
+    }
+}

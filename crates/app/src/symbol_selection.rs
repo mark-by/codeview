@@ -62,6 +62,13 @@ impl CodeView {
         });
         self.symbol_error = None;
         let generation = self.symbols.generation();
+        if self.history.comparison.is_some() {
+            self.fail_symbol(
+                "Return to the working tree for language server queries".into(),
+                cx,
+            );
+            return;
+        }
         let Some(language) = language_for(target.id().file()) else {
             self.symbol_error = Some("No language server for this file type".into());
             cx.notify();

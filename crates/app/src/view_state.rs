@@ -93,7 +93,11 @@ impl CodeView {
 
     pub(super) fn view_state_changed(&mut self, cx: &mut Context<'_, Self>) {
         let canvas = self.canvas.read(cx);
-        if self.restore_view || self.settings.is_none() || canvas.status() != CanvasStatus::Ready {
+        if self.restore_view
+            || self.history.previewing()
+            || self.settings.is_none()
+            || canvas.status() != CanvasStatus::Ready
+        {
             return;
         }
         let settings = match self.current_view_settings(canvas) {

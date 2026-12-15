@@ -26,6 +26,8 @@ pub(crate) enum AppCommand {
     ShowWorkspace,
     ShowSavedViews,
     ShowChanges,
+    ShowHistory,
+    CompareRevisions,
     NextDiffMode,
     PreviousDiffMode,
     ToggleContext,
@@ -56,6 +58,8 @@ impl AppCommand {
             Self::ShowWorkspace => "panel.workspace",
             Self::ShowSavedViews => "panel.saved_views",
             Self::ShowChanges => "panel.changes",
+            Self::ShowHistory => "panel.history",
+            Self::CompareRevisions => "git.compare",
             Self::NextDiffMode => "git.next_diff_mode",
             Self::PreviousDiffMode => "git.previous_diff_mode",
             Self::ToggleContext => "git.toggle_context",
@@ -95,6 +99,8 @@ impl AppCommand {
             Self::ShowWorkspace => ("Workspace", Capability::MutateView),
             Self::ShowSavedViews => ("Saved views", Capability::MutateView),
             Self::ShowChanges => ("Changes", Capability::MutateView),
+            Self::ShowHistory => ("History", Capability::MutateView),
+            Self::CompareRevisions => ("Compare revisions…", Capability::MutateView),
             Self::NextDiffMode => ("Next diff mode", Capability::MutateView),
             Self::PreviousDiffMode => ("Previous diff mode", Capability::MutateView),
             Self::ToggleContext => ("Collapse or expand unchanged lines", Capability::MutateView),
@@ -131,6 +137,8 @@ impl AppCommand {
         Ok(match self {
             Self::Rescan
             | Self::ShowChanges
+            | Self::ShowHistory
+            | Self::CompareRevisions
             | Self::NextDiffMode
             | Self::PreviousDiffMode
             | Self::ToggleContext
@@ -178,6 +186,8 @@ pub(super) fn app_commands() -> impl Iterator<Item = AppCommand> {
         AppCommand::ShowWorkspace,
         AppCommand::ShowSavedViews,
         AppCommand::ShowChanges,
+        AppCommand::ShowHistory,
+        AppCommand::CompareRevisions,
         AppCommand::NextDiffMode,
         AppCommand::PreviousDiffMode,
         AppCommand::ToggleContext,
@@ -279,6 +289,13 @@ impl CodeView {
         }
         if let Some(command) = ContextCommand::lookup(id) {
             return self.palette_action(command, cx).err();
+        }
+        if [AppCommand::ShowHistory, AppCommand::CompareRevisions]
+            .iter()
+            .any(|command| command.id() == id.as_str())
+            && self.changes.data.repositories.is_empty()
+        {
+            return Some("Open a Git repository");
         }
         if [
             AppCommand::NextDiffMode,
@@ -386,6 +403,8 @@ impl CodeView {
             AppCommand::ShowWorkspace => self.set_navigation(NavigationSection::Workspace, cx),
             AppCommand::ShowSavedViews => self.set_navigation(NavigationSection::SavedViews, cx),
             AppCommand::ShowChanges => self.set_navigation(NavigationSection::Changes, cx),
+            AppCommand::ShowHistory => self.show_history(cx),
+            AppCommand::CompareRevisions => self.open_comparison(window, cx),
             AppCommand::NextDiffMode => self.cycle_diff(false, cx),
             AppCommand::PreviousDiffMode => self.cycle_diff(true, cx),
             AppCommand::ToggleContext => {

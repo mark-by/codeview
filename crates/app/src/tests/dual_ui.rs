@@ -27,6 +27,7 @@ mod connections;
 mod context_actions;
 mod context_menu;
 mod file_tree;
+mod history;
 mod preferences;
 #[path = "../searching/quick_ui.rs"]
 mod quick_ui;

@@ -27,7 +27,9 @@ impl CodeView {
         let sidebar = sidebar.when(
             !matches!(
                 self.navigation,
-                NavigationSection::SavedViews | NavigationSection::Changes
+                NavigationSection::SavedViews
+                    | NavigationSection::Changes
+                    | NavigationSection::History
             ),
             |sidebar| {
                 sidebar.child(
@@ -46,6 +48,7 @@ impl CodeView {
         let sidebar = match self.navigation {
             NavigationSection::SavedViews => sidebar.child(self.saved_views_panel(cx)),
             NavigationSection::Changes => sidebar.child(self.changes_panel(cx)),
+            NavigationSection::History => sidebar.child(self.history_panel(cx)),
             NavigationSection::Workspace => sidebar.child(self.workspace_panel(cx)),
             NavigationSection::LocalFiles if self.outline.is_some() => {
                 sidebar.children(self.outline.clone())

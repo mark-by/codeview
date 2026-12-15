@@ -24,6 +24,18 @@ pub struct CanvasState {
 }
 
 impl CanvasState {
+    /// Сохраняет вид перед открытием ревизии без временного наведения мыши.
+    pub fn checkpoint(&self) -> Self {
+        Self {
+            camera: self.camera,
+            selection: self.selection.clone(),
+            hovered_file: None,
+            expansion: self.expansion.clone(),
+            filters: self.filters,
+            tool: self.tool,
+        }
+    }
+
     /// Файл под указателем; это состояние не сохраняется.
     pub const fn hovered_file(&self) -> Option<&FileId> {
         self.hovered_file.as_ref()

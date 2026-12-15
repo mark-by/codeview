@@ -8,6 +8,7 @@ mod context_menu;
 mod file_outline;
 mod file_tree;
 mod git_lines;
+mod history;
 mod indexing;
 mod lsp_workspace;
 mod managed_server;

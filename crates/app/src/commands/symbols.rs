@@ -54,6 +54,9 @@ impl CodeView {
     }
 
     fn language_server_reason(&self, file: &FileId) -> Option<&'static str> {
+        if self.history.comparison.is_some() {
+            return Some("Return to the working tree for language server queries");
+        }
         let Some(language) = language_for(file) else {
             return Some("No language server for this file type");
         };

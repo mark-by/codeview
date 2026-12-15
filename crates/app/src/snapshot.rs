@@ -16,6 +16,9 @@ impl CodeView {
         snapshot: &Arc<codeview_workspace::RevisionSnapshot>,
         cx: &mut Context<'_, Self>,
     ) -> bool {
+        if self.history.comparison.is_some() {
+            return false;
+        }
         let changed_source = self
             .snapshot
             .as_ref()
@@ -103,6 +106,9 @@ impl CodeView {
         prepared: anyhow::Result<PreparedSnapshot>,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.history.comparison.is_some() {
+            return;
+        }
         let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -124,7 +130,11 @@ impl CodeView {
         self.publish_snapshot(prepared, cx);
     }
 
-    fn publish_snapshot(&mut self, prepared: PreparedSnapshot, cx: &mut Context<'_, Self>) {
+    pub(crate) fn publish_snapshot(
+        &mut self,
+        prepared: PreparedSnapshot,
+        cx: &mut Context<'_, Self>,
+    ) {
         let same_source = self
             .prepared_revision
             .is_some_and(|(revision, _)| revision == prepared.revision);
