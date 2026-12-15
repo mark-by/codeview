@@ -29,6 +29,7 @@ impl Render for Workspace {
 
 enum Action {
     Reveal,
+    FocusSelection,
     RevealLocation,
     DoubleClick,
     StandaloneReveal,
@@ -37,6 +38,11 @@ enum Action {
 #[test]
 fn navigation_keeps_the_whole_card_centered_when_the_match_is_near_the_left_edge() {
     check_fit((1536.0, 1256.0), 896.0, Action::RevealLocation);
+}
+
+#[test]
+fn focusing_a_selected_file_respects_the_workspace_width_limit() {
+    check_fit((1536.0, 1256.0), 896.0, Action::FocusSelection);
 }
 
 #[test]
@@ -91,9 +97,10 @@ fn check_fit((window_width, canvas_width): (f32, f32), expected_width: f32, acti
                 let canvas = CanvasView::new(window, cx);
                 match action {
                     Action::StandaloneReveal => canvas,
-                    Action::Reveal | Action::RevealLocation | Action::DoubleClick => {
-                        canvas.with_workspace_file_fit(window)
-                    }
+                    Action::Reveal
+                    | Action::FocusSelection
+                    | Action::RevealLocation
+                    | Action::DoubleClick => canvas.with_workspace_file_fit(window),
                 }
             });
             cx.new(|_| Workspace {
@@ -103,7 +110,7 @@ fn check_fit((window_width, canvas_width): (f32, f32), expected_width: f32, acti
         })
         .expect("окно с холстом")
     });
-    cx.update_window(handle.into(), |_, window, cx| {
+    cx.update_window(handle, |_, window, cx| {
         let canvas = workspace.read(cx).canvas.clone();
         canvas.update(cx, |view, cx| view.set_content(content, cx));
         window.render_frame(cx);
@@ -139,6 +146,15 @@ fn check_fit((window_width, canvas_width): (f32, f32), expected_width: f32, acti
                 }
                 .to_platform_input(),
                 cx,
+            );
+        } else if matches!(action, Action::FocusSelection) {
+            canvas.update(cx, |view, cx| {
+                view.update_selection(|selection| selection.replace_file(file.clone()), cx);
+                view.focus_selection(cx);
+            });
+            assert_eq!(
+                canvas.read(cx).state().selection().selected_files().next(),
+                Some(&file)
             );
         } else if matches!(action, Action::RevealLocation) {
             let range = TextRange::new(ByteOffset::new(3), ByteOffset::new(7)).expect("main");

@@ -3,6 +3,7 @@
 
 mod camera;
 mod card_source;
+mod command;
 mod context;
 mod controls;
 mod edge;
@@ -30,6 +31,7 @@ mod view;
 
 pub use camera::{Camera, CanvasDelta};
 pub use card_source::CodeRow;
+pub use command::CanvasCommand;
 pub use context::{CanvasContextRequested, CanvasContextTarget};
 pub use expansion::{ExpansionState, FolderId};
 pub use filter::{CanvasFilters, DisplayFilters, LayoutFilters};

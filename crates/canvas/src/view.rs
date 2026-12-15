@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,8 +16,8 @@ use crate::interaction::DragState;
 use crate::node::render_node;
 use crate::surface::CanvasSurface;
 use crate::{
-    CanvasContent, CanvasMode, CanvasPoint, CanvasScene, CanvasState, CanvasTool, CodeRow,
-    Selection, Viewport, graph_labels,
+    CanvasCommand, CanvasContent, CanvasMode, CanvasPoint, CanvasScene, CanvasState, CanvasTool,
+    CodeRow, Selection, Viewport, graph_labels,
 };
 
 pub(super) const CANVAS_KEY_CONTEXT: &str = "CodeViewCanvas";
@@ -33,12 +34,6 @@ fn workspace_file_width(window: &Window) -> f32 {
 actions!(
     codeview_canvas,
     [
-        SelectTool,
-        MoveTool,
-        FitAll,
-        ClearSelection,
-        ZoomIn,
-        ZoomOut,
         /// Просит родительский view открыть quick settings.
         OpenQuickSettings
     ]
@@ -70,6 +65,7 @@ pub struct CanvasView {
     pub(crate) drag: Option<DragState>,
     pub(crate) pointer: Option<CanvasPoint>,
     pub(super) focus_handle: FocusHandle,
+    pub(super) shortcut_labels: BTreeMap<CanvasCommand, SharedString>,
     pub(crate) code_targets: Option<CodeTargets>,
     edge_view: Entity<EdgeView>,
     bundle_wait: Option<(crate::index::PendingBand, Task<()>)>,
@@ -103,6 +99,7 @@ impl CanvasView {
             drag: None,
             pointer: None,
             focus_handle,
+            shortcut_labels: BTreeMap::new(),
             code_targets: None,
             edge_view: cx.new(|cx| EdgeView::new(cx)),
             bundle_wait: None,
@@ -430,32 +427,6 @@ impl CanvasView {
         self.refresh(cx);
     }
 
-    fn select_action(&mut self, _: &SelectTool, _: &mut Window, cx: &mut Context<'_, Self>) {
-        self.set_tool(CanvasTool::Select, cx);
-    }
-
-    fn move_action(&mut self, _: &MoveTool, _: &mut Window, cx: &mut Context<'_, Self>) {
-        self.set_tool(CanvasTool::Move, cx);
-    }
-
-    fn fit_action(&mut self, _: &FitAll, _: &mut Window, cx: &mut Context<'_, Self>) {
-        self.fit_all(cx);
-    }
-
-    fn clear_action(&mut self, _: &ClearSelection, _: &mut Window, cx: &mut Context<'_, Self>) {
-        self.navigation = None;
-        self.state.selection_mut().clear();
-        self.refresh(cx);
-    }
-
-    fn zoom_in_action(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<'_, Self>) {
-        self.zoom(1.25, cx);
-    }
-
-    fn zoom_out_action(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<'_, Self>) {
-        self.zoom(0.8, cx);
-    }
-
     fn render_scene(
         &mut self,
         window: &Window,
@@ -522,12 +493,9 @@ impl Render for CanvasView {
         div()
             .track_focus(&self.focus_handle)
             .key_context(CANVAS_KEY_CONTEXT)
-            .on_action(cx.listener(Self::select_action))
-            .on_action(cx.listener(Self::move_action))
-            .on_action(cx.listener(Self::fit_action))
-            .on_action(cx.listener(Self::clear_action))
-            .on_action(cx.listener(Self::zoom_in_action))
-            .on_action(cx.listener(Self::zoom_out_action))
+            .on_action(cx.listener(|view, command: &CanvasCommand, _, cx| {
+                view.run_command(*command, cx);
+            }))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if !window.default_prevented() {
                     focus_handle.focus(window, cx);
@@ -553,12 +521,9 @@ impl Render for CanvasView {
 
 /// Регистрирует keyboard commands canvas до создания окна.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("v", SelectTool, Some(CANVAS_KEY_CONTEXT)),
-        KeyBinding::new("m", MoveTool, Some(CANVAS_KEY_CONTEXT)),
-        KeyBinding::new("shift-f", FitAll, Some(CANVAS_KEY_CONTEXT)),
-        KeyBinding::new("escape", ClearSelection, Some(CANVAS_KEY_CONTEXT)),
-        KeyBinding::new("cmd-=", ZoomIn, Some(CANVAS_KEY_CONTEXT)),
-        KeyBinding::new("cmd--", ZoomOut, Some(CANVAS_KEY_CONTEXT)),
-    ]);
+    cx.bind_keys(
+        CanvasCommand::ALL.map(|command| {
+            KeyBinding::new(command.default_key(), command, Some(CANVAS_KEY_CONTEXT))
+        }),
+    );
 }

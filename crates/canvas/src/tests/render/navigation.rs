@@ -1,6 +1,34 @@
 use super::*;
 use codeview_model::{Location, RootRevision};
 
+#[test]
+fn maximum_zoom_keeps_the_world_point_under_the_pointer() {
+    // Arrange: указатель смещён от центра холста по обеим осям.
+    let Fixture { scene, state, .. } = fixture(CanvasMode::Graph, true);
+    let (mut app, handle, view) = open_canvas(scene, state);
+    app.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let pointer = CanvasPoint::new(319., 213.);
+        move_pointer(window, cx, (pointer, Modifiers::default()));
+        let before = *view.read(cx).state().camera();
+
+        // Act: клавиша F включает максимальный масштаб.
+        window.press("f", cx);
+
+        // Assert: координаты под указателем не меняются.
+        let after = view.read(cx).state().camera();
+        assert!((after.zoom() - 16.).abs() < 0.001);
+        for (position, old, new) in [
+            (pointer.x(), before.offset().x(), after.offset().x()),
+            (pointer.y(), before.offset().y(), after.offset().y()),
+        ] {
+            let world = (position - old) / before.zoom();
+            assert!((world.mul_add(after.zoom(), new) - position).abs() < 0.01);
+        }
+    })
+    .expect("Окно холста");
+}
+
 fn content(file: &FileId, text: Option<&str>, revision: u64) -> CanvasContent {
     let mut delta = GraphDelta::default();
     delta.set_file(

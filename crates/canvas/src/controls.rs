@@ -4,9 +4,15 @@ use gpui_kit::component::{ActiveTheme, Disableable as _, Selectable as _, Sizabl
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
 use crate::view::CanvasView;
-use crate::{CanvasMode, CanvasStatus, CanvasTool};
+use crate::{CanvasCommand, CanvasMode, CanvasStatus, CanvasTool};
 
 impl CanvasView {
+    fn shortcut_tooltip(&self, command: CanvasCommand, title: &'static str) -> SharedString {
+        self.shortcut_labels
+            .get(&command)
+            .map_or_else(|| title.into(), |label| format!("{title} ({label})").into())
+    }
+
     pub(super) fn render_controls(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let enabled = self.status() == CanvasStatus::Ready;
         let selected_tool = self.state().tool();
@@ -58,7 +64,7 @@ impl CanvasView {
                             .small()
                             .icon(IconName::MousePointer2)
                             .accessibility_label("Select")
-                            .tooltip("Select (V)")
+                            .tooltip(self.shortcut_tooltip(CanvasCommand::Select, "Select"))
                             .selected(select_active)
                             .toggled(select_active)
                             .disabled(!enabled)
@@ -72,7 +78,7 @@ impl CanvasView {
                             .small()
                             .icon(IconName::Hand)
                             .accessibility_label("Move")
-                            .tooltip("Move (M)")
+                            .tooltip(self.shortcut_tooltip(CanvasCommand::Move, "Move"))
                             .selected(move_active)
                             .toggled(move_active)
                             .disabled(!enabled)
@@ -110,9 +116,11 @@ impl CanvasView {
                             .small()
                             .icon(IconName::Minus)
                             .accessibility_label("Zoom out")
-                            .tooltip("Zoom out (Cmd+-)")
+                            .tooltip(self.shortcut_tooltip(CanvasCommand::ZoomOut, "Zoom out"))
                             .disabled(!enabled)
-                            .on_click(cx.listener(|view, _, _, cx| view.zoom(0.8, cx))),
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.run_command(CanvasCommand::ZoomOut, cx);
+                            })),
                     )
                     .child(
                         div()
@@ -132,9 +140,11 @@ impl CanvasView {
                             .small()
                             .icon(IconName::Plus)
                             .accessibility_label("Zoom in")
-                            .tooltip("Zoom in (Cmd+=)")
+                            .tooltip(self.shortcut_tooltip(CanvasCommand::ZoomIn, "Zoom in"))
                             .disabled(!enabled)
-                            .on_click(cx.listener(|view, _, _, cx| view.zoom(1.25, cx))),
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.run_command(CanvasCommand::ZoomIn, cx);
+                            })),
                     )
                     .child(
                         Button::new("canvas-fit-all")
@@ -142,7 +152,7 @@ impl CanvasView {
                             .small()
                             .icon(IconName::Scan)
                             .accessibility_label("Fit all")
-                            .tooltip("Fit all (Shift+F)")
+                            .tooltip(self.shortcut_tooltip(CanvasCommand::Fit, "Fit all"))
                             .disabled(!enabled)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.fit_all(cx);

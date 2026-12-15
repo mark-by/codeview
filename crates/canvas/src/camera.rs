@@ -44,6 +44,8 @@ pub struct Camera {
 }
 
 impl Camera {
+    pub(crate) const MAX_ZOOM: f32 = 16.0;
+
     /// Возвращает текущее смещение viewport.
     pub const fn offset(&self) -> CanvasDelta {
         self.offset
@@ -102,7 +104,7 @@ impl Camera {
         let available_height = (viewport.height() - 64.0).max(1.0);
         let zoom = (available_width / content.width())
             .min(available_height / content.height())
-            .min(16.0);
+            .min(Self::MAX_ZOOM);
         let center = content.center();
         let offset = CanvasDelta::new(
             viewport.width() * 0.5 - center.x() * zoom,
