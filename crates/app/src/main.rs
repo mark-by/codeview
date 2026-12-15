@@ -12,7 +12,7 @@ fn main() -> anyhow::Result<()> {
     let startup_root = std::env::args_os().nth(1).map(PathBuf::from);
     let startup_error = Rc::new(RefCell::new(None));
     let app_startup_error = Rc::clone(&startup_error);
-    application().with_assets(assets::Assets).run(move |cx| {
+    application().with_assets(assets::AllAssets).run(move |cx| {
         init(cx);
         install_theme(cx);
         codeview_canvas::bind_keys(cx);
