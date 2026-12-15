@@ -77,7 +77,7 @@ impl RenderNode {
         self.source.as_deref()
     }
 
-    /// Уникальные индексы строк с видимыми исходящими связями, с нуля.
+    /// Уникальные индексы строк с видимыми входящими и исходящими связями, с нуля.
     pub fn dependency_rows(&self) -> &[usize] {
         self.dependency_rows.as_deref().unwrap_or_default()
     }
@@ -93,6 +93,7 @@ pub struct RenderEdge {
     pub(crate) geometry: EdgePathGeometry,
     pub(crate) count: usize,
     pub(crate) source_row: Option<usize>,
+    pub(crate) target_row: Option<usize>,
 }
 
 impl RenderEdge {
@@ -111,7 +112,7 @@ impl RenderEdge {
         self.geometry.endpoints()[0]
     }
 
-    /// Левая середина цели.
+    /// Левая граница цели на уровне строки или середины свёрнутого узла.
     pub const fn end(&self) -> CanvasPoint {
         self.geometry.endpoints()[1]
     }
@@ -124,5 +125,10 @@ impl RenderEdge {
     /// Индекс строки импортёра с нуля, если она представлена на карточке.
     pub const fn source_row(&self) -> Option<usize> {
         self.source_row
+    }
+
+    /// Индекс строки целевого объявления с нуля, если она представлена на карточке.
+    pub const fn target_row(&self) -> Option<usize> {
+        self.target_row
     }
 }

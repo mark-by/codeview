@@ -3,7 +3,6 @@ use std::{collections::BTreeMap, sync::Arc};
 use codeview_graph::{NodeId, Projection};
 use codeview_layout::LayoutSnapshot;
 use codeview_model::FileId;
-use smallvec::SmallVec;
 
 use crate::{
     Camera, CanvasPoint, CanvasRect, RenderEdge, SourceExcerpt, card_source::edit_row_center,
@@ -23,6 +22,7 @@ pub(crate) struct EdgeGeometry {
     count: usize,
     pair_count: usize,
     source_row: Option<usize>,
+    target_row: Option<usize>,
     width: f32,
     crowd: crowd::Levels,
 }
@@ -43,14 +43,18 @@ impl EdgeGeometry {
             let source = CanvasRect::from_world(source);
             let target = CanvasRect::from_world(target);
             let pair_count = edge.source_ranges().len();
-            let mut add_route = |source_row: Option<usize>, count| {
-                let y = source_row.map_or_else(
+            let mut add_route = |source_row: Option<usize>, target_row: Option<usize>, count| {
+                let source_y = source_row.map_or_else(
                     || source.center().y(),
                     |row| source.origin().y() + edit_row_center(row),
                 );
+                let target_y = target_row.map_or_else(
+                    || target.center().y(),
+                    |row| target.origin().y() + edit_row_center(row),
+                );
                 let endpoints = [
-                    CanvasPoint::new(source.right(), y),
-                    CanvasPoint::new(target.origin().x(), target.center().y()),
+                    CanvasPoint::new(source.right(), source_y),
+                    CanvasPoint::new(target.origin().x(), target_y),
                 ];
                 edges.push(Self {
                     world: EdgeCurve::new(endpoints, 1.0),
@@ -60,27 +64,30 @@ impl EdgeGeometry {
                     count,
                     pair_count,
                     source_row,
+                    target_row,
                     width: stroke_width(count),
                     crowd: [0; 5],
                 });
             };
-            let excerpt = match edge.source() {
+            let source_excerpt = match edge.source() {
                 NodeId::File(file) => sources.and_then(|sources| sources.get(file)),
                 NodeId::Folder(_) => None,
             };
-            if let Some(excerpt) = excerpt {
-                let mut rows: SmallVec<[_; 4]> = edge
-                    .source_ranges()
-                    .map(|range| excerpt.reference_row(range))
-                    .collect();
-                rows.sort_unstable();
-                for group in rows.chunk_by(|a, b| a == b) {
-                    if let Some(&row) = group.first() {
-                        add_route(row, group.len());
-                    }
-                }
-            } else {
-                add_route(None, pair_count);
+            let target_excerpt = match edge.target() {
+                NodeId::File(file) => sources.and_then(|sources| sources.get(file)),
+                NodeId::Folder(_) => None,
+            };
+            let mut rows = BTreeMap::new();
+            for (source_range, target_range) in edge.source_ranges().zip(edge.target_ranges()) {
+                let source_row =
+                    source_excerpt.and_then(|excerpt| excerpt.reference_row(source_range));
+                let target_row = target_range.and_then(|range| {
+                    target_excerpt.and_then(|excerpt| excerpt.reference_row(range))
+                });
+                *rows.entry((source_row, target_row)).or_insert(0) += 1;
+            }
+            for ((source_row, target_row), count) in rows {
+                add_route(source_row, target_row, count);
             }
         }
         let bends = lanes::offsets(edges.iter().map(|edge| edge.world.endpoints()));
@@ -96,6 +103,13 @@ impl EdgeGeometry {
 
     pub(super) const fn world_endpoints(&self) -> [CanvasPoint; 2] {
         self.world.endpoints()
+    }
+
+    pub(super) const fn row_endpoints(&self) -> [(&NodeId, Option<usize>); 2] {
+        [
+            (&self.source, self.source_row),
+            (&self.target, self.target_row),
+        ]
     }
 
     pub(super) fn polygon(&self) -> [CanvasPoint; 4] {
@@ -209,6 +223,7 @@ impl EdgeGeometry {
             geometry,
             count: self.count,
             source_row: self.source_row,
+            target_row: self.target_row,
         }
     }
 }
@@ -460,6 +475,7 @@ pub(crate) mod tests {
             count,
             pair_count: count,
             source_row: None,
+            target_row: None,
             width: stroke_width(count),
             crowd: [0; 5],
         }

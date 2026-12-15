@@ -1,4 +1,4 @@
-use codeview_model::DependencyKind;
+use codeview_model::{DependencyKind, TextRange};
 use tree_sitter::Node;
 
 use crate::{
@@ -17,6 +17,7 @@ pub(crate) enum Item {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Surface {
     pub(crate) items: BTreeMap<String, (Item, bool)>,
+    pub(crate) ranges: BTreeMap<String, TextRange>,
     pub(crate) imports: Vec<(String, String)>,
     pub(crate) exports: Vec<(String, String)>,
 }
@@ -33,11 +34,13 @@ pub(crate) fn collect_items(node: Node<'_>, source: &str, surface: &mut Surface)
     };
     if let Some(name) = node.child_by_field_name("name")
         && let Ok(name) = node_text(name, source)
+        && let Ok(range) = node_range(node)
     {
-        surface.items.insert(
-            name.trim_start_matches("r#").into(),
-            (kind, is_public(node, source)),
-        );
+        let name = name.trim_start_matches("r#");
+        surface
+            .items
+            .insert(name.into(), (kind, is_public(node, source)));
+        surface.ranges.insert(name.into(), range);
     }
 }
 

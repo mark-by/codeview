@@ -1,7 +1,9 @@
-use std::{cmp::Reverse, sync::Arc};
+use std::{cmp::Reverse, collections::BTreeMap, sync::Arc};
 
 use codeview_graph::NodeId;
+use codeview_model::FileId;
 use rstar::{AABB, PointDistance, RTree, RTreeObject};
+use smallvec::SmallVec;
 
 use crate::{
     CanvasPoint, CanvasRect, RenderEdge, Selection,
@@ -61,6 +63,7 @@ fn keep_best_routes(routes: &mut Vec<VisibleRoute<'_>>, limit: usize, viewport: 
 pub(crate) struct IndexedEdges {
     edges: Arc<Vec<EdgeGeometry>>,
     bounds: RTree<EdgeBounds>,
+    incident: BTreeMap<FileId, SmallVec<[usize; 2]>>,
     bundles: bundles::Cache,
 }
 
@@ -101,11 +104,34 @@ impl IndexedEdges {
                 })
                 .collect(),
         );
+        let mut incident = BTreeMap::<_, SmallVec<[usize; 2]>>::new();
+        for (position, edge) in edges.iter().enumerate() {
+            for (id, row) in edge.row_endpoints() {
+                if row.is_some()
+                    && let NodeId::File(file) = id
+                {
+                    incident.entry(file.clone()).or_default().push(position);
+                }
+            }
+        }
         Self {
             edges: Arc::new(edges),
             bounds,
+            incident,
             bundles: bundles::Cache::default(),
         }
+    }
+
+    pub(super) fn selected_dependency_rows<'a>(
+        &'a self,
+        selection: &'a Selection,
+    ) -> impl Iterator<Item = (&'a NodeId, Option<usize>)> + 'a {
+        selection
+            .selected_files()
+            .filter_map(|file| self.incident.get(file))
+            .flatten()
+            .filter_map(|position| self.edges.get(*position))
+            .flat_map(EdgeGeometry::row_endpoints)
     }
 
     #[cfg(test)]

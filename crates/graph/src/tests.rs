@@ -30,7 +30,8 @@ fn projection_keeps_occurrence_locations_independent_of_edge_keys()
     for (start, end) in [(10, 11), (40, 41)] {
         let range = TextRange::new(ByteOffset::new(start), ByteOffset::new(end))?;
         let reference = DependencyRecord::new(a.clone(), "guide.md".into(), range)
-            .with_target(DependencyTarget::Resolved(b.clone()));
+            .with_target(DependencyTarget::Resolved(b.clone()))
+            .with_target_range(Some(range));
         let mut delta = GraphDelta::default();
         delta.set_file(
             a.clone(),
@@ -46,6 +47,7 @@ fn projection_keeps_occurrence_locations_independent_of_edge_keys()
         let edge = projection.edges().next().ok_or("в проекции нет связи")?;
         assert!(edge.source_edge_ids().eq([&id]));
         assert!(edge.source_ranges().eq([range]));
+        assert!(edge.target_ranges().eq([Some(range)]));
     }
     Ok(())
 }

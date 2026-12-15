@@ -71,7 +71,10 @@ impl RenderSnapshot {
         nodes.sort_by(|a, b| a.depth.cmp(&b.depth).then_with(|| a.id.cmp(&b.id)));
         let (edges, pending_band) = prepare_edges(&input);
         if input.mode == CanvasMode::Graph && input.camera.zoom() >= EDIT_DETAIL_ZOOM {
-            assign_dependency_rows(&mut nodes, &edges);
+            let selected = (input.display.dependencies_visible()
+                && input.selection.has_selection())
+            .then(|| input.edges.selected_dependency_rows(input.selection));
+            assign_dependency_rows(&mut nodes, &edges, selected.into_iter().flatten());
         }
         let content = input
             .layout
@@ -209,21 +212,30 @@ fn make_node(id: NodeId, bounds: CanvasRect, input: &Prepare<'_>) -> RenderNode 
     }
 }
 
-fn assign_dependency_rows(nodes: &mut [RenderNode], edges: &[RenderEdge]) {
-    let mut by_importer = BTreeMap::<_, smallvec::SmallVec<[usize; 4]>>::new();
-    for edge in edges {
-        let Some(row) = edge.source_row() else {
+fn assign_dependency_rows<'a>(
+    nodes: &mut [RenderNode],
+    edges: &'a [RenderEdge],
+    selected: impl Iterator<Item = (&'a NodeId, Option<usize>)> + 'a,
+) {
+    let mut by_file = BTreeMap::<_, smallvec::SmallVec<[usize; 4]>>::new();
+    let visible = edges.iter().flat_map(|edge| {
+        [
+            (edge.source(), edge.source_row()),
+            (edge.target(), edge.target_row()),
+        ]
+    });
+    for (id, row) in visible.chain(selected) {
+        let Some(row) = row else {
             continue;
         };
-        let id = edge.source();
         let depth = node_depth(id);
         if let Ok(index) = nodes.binary_search_by(|node| (node.depth, &node.id).cmp(&(depth, id)))
             && nodes.get(index).is_some_and(|node| node.source.is_some())
         {
-            by_importer.entry(index).or_default().push(row);
+            by_file.entry(index).or_default().push(row);
         }
     }
-    for (index, mut rows) in by_importer {
+    for (index, mut rows) in by_file {
         rows.sort_unstable();
         rows.dedup();
         if let Some(node) = nodes.get_mut(index) {

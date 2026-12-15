@@ -157,7 +157,7 @@ impl SourceGeometry {
 
     fn dependency_mark(&self, index: usize) -> Option<Bounds<Pixels>> {
         let bounds = Bounds::from_corners(
-            point(self.code_x.min(self.card_right), self.y(index)),
+            point(self.content.left().min(self.card_right), self.y(index)),
             point(
                 self.card_right,
                 (self.y(index) + self.row).min(self.content.bottom()),
@@ -193,9 +193,9 @@ mod tests {
     use gpui_kit::{Bounds, point, px, size};
 
     #[test]
-    fn dependency_marks_align_with_code_rows_and_clip_to_viewport() {
+    fn dependency_marks_cover_line_numbers_and_clip_to_viewport() {
         let body = Bounds::new(point(px(100.), px(10.)), size(px(200.), px(150.)));
-        let clip = Bounds::new(point(px(145.), px(65.)), size(px(115.), px(31.)));
+        let clip = Bounds::new(point(px(100.), px(65.)), size(px(160.), px(31.)));
         let geometry = SourceGeometry::new(
             body,
             clip,
@@ -213,11 +213,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 Bounds::from_corners(
-                    point(px(145.), px(65.)),
+                    point(px(108.), px(65.)),
                     point(px(260.), geometry.code_row(1).bottom()),
                 ),
                 Bounds::from_corners(
-                    point(px(145.), geometry.code_row(3).top()),
+                    point(px(108.), geometry.code_row(3).top()),
                     point(px(260.), px(96.)),
                 ),
             ],

@@ -64,6 +64,7 @@ struct Member {
     id: EdgeId,
     kind: DependencyKind,
     range: TextRange,
+    target_range: Option<TextRange>,
 }
 
 impl ProjectedEdge {
@@ -85,6 +86,11 @@ impl ProjectedEdge {
     /// Диапазоны ссылок в исходных файлах в том же порядке, что и `source_edge_ids`.
     pub fn source_ranges(&self) -> impl ExactSizeIterator<Item = TextRange> + '_ {
         self.members.iter().map(|member| member.range)
+    }
+
+    /// Диапазоны объявлений в целевых файлах в порядке `source_edge_ids`.
+    pub fn target_ranges(&self) -> impl ExactSizeIterator<Item = Option<TextRange>> + '_ {
+        self.members.iter().map(|member| member.target_range)
     }
 
     /// Проверяет тип хотя бы одной записи, включённой в пару проекции.
@@ -169,6 +175,7 @@ impl StaticGraph {
                             id: EdgeId::new(file.clone(), *local),
                             kind: record.kind(),
                             range: record.range(),
+                            target_range: record.target_range(),
                         });
                     }
                 }

@@ -46,6 +46,8 @@ pub struct DependencyRecord {
     kind: DependencyKind,
     target: DependencyTarget,
     range: TextRange,
+    #[serde(default)]
+    target_range: Option<TextRange>,
 }
 
 impl DependencyRecord {
@@ -57,6 +59,7 @@ impl DependencyRecord {
             kind: DependencyKind::Import,
             target: DependencyTarget::Unresolved,
             range,
+            target_range: None,
         }
     }
 
@@ -71,6 +74,12 @@ impl DependencyRecord {
         target,
         DependencyTarget,
         "Заменяет результат разрешения без изменения source и specifier."
+    );
+    replacing_builder!(
+        with_target_range,
+        target_range,
+        Option<TextRange>,
+        "Заменяет диапазон целевого объявления, если resolver его установил."
     );
 
     /// Возвращает файл, содержащий dependency specifier.
@@ -96,5 +105,10 @@ impl DependencyRecord {
     /// Возвращает диапазон specifier в исходном файле.
     pub const fn range(&self) -> TextRange {
         self.range
+    }
+
+    /// Возвращает диапазон объявления в целевом файле, если он известен.
+    pub const fn target_range(&self) -> Option<TextRange> {
+        self.target_range
     }
 }

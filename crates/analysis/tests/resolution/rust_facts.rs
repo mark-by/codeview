@@ -1,5 +1,5 @@
 use super::{Language, Project, ProjectIndex, TestResult};
-use codeview_model::{DependencyKind, DependencyTarget};
+use codeview_model::{DependencyKind, DependencyRecord, DependencyTarget};
 
 #[test]
 fn links_qualified_values_and_types_through_declared_modules_and_reexports() -> TestResult {
@@ -55,6 +55,21 @@ fn links_qualified_values_and_types_through_declared_modules_and_reexports() -> 
             ("demo_api::LIMIT", "src/engine.rs"),
         ]
     );
+    let engine = "pub struct Driver; pub const LIMIT: usize = 3;";
+    for (specifier, declaration) in [
+        ("demo_api::Driver", "pub struct Driver;"),
+        ("demo_api::LIMIT", "pub const LIMIT: usize = 3;"),
+    ] {
+        let range = resolution
+            .dependencies()
+            .iter()
+            .find(|record| record.specifier() == specifier)
+            .and_then(DependencyRecord::target_range)
+            .ok_or("диапазон целевого объявления")?;
+        let start = usize::try_from(range.start().get())?;
+        let end = usize::try_from(range.end().get())?;
+        assert_eq!(engine.get(start..end), Some(declaration));
+    }
     Ok(())
 }
 
@@ -65,7 +80,7 @@ fn links_glob_imported_types_and_associated_paths() -> TestResult {
         ("src/lib.rs", "mod api; mod engine;"),
         (
             "src/engine.rs",
-            "pub struct Driver; pub enum Mode { Fast } pub enum Other { Fast } pub fn make() {}",
+            "pub struct Driver; pub enum Mode { Fast } pub enum Other { Fast } pub fn make() {} pub fn default() {} pub fn Fast() {}",
         ),
         (
             "src/api.rs",
@@ -112,6 +127,21 @@ fn links_glob_imported_types_and_associated_paths() -> TestResult {
             ("Other::Fast", "src/engine.rs"),
         ]
     );
+    for specifier in ["Driver::default", "Other::Fast"] {
+        let range = resolution
+            .dependencies()
+            .iter()
+            .find(|record| record.specifier() == specifier)
+            .and_then(DependencyRecord::target_range);
+        assert_eq!(range, None, "{specifier} не получает чужой top-level range");
+    }
+    let driver = resolution
+        .dependencies()
+        .iter()
+        .find(|record| record.specifier() == "Driver")
+        .and_then(DependencyRecord::target_range)
+        .ok_or("диапазон непосредственного объявления Driver")?;
+    assert_eq!((driver.start().get(), driver.end().get()), (0, 18));
     Ok(())
 }
 

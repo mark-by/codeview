@@ -11,9 +11,14 @@ mod rust;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use codeview_model::{DependencyRecord, DependencyTarget, DocumentRevision, FileId, RootId};
+use codeview_model::{
+    DependencyRecord, DependencyTarget, DocumentRevision, FileId, RootId, TextRange,
+};
 
-use crate::{AnalysisDelta, Language, UnresolvedReference};
+use crate::{
+    AnalysisDelta, Language, UnresolvedReference,
+    languages::rust::{Item, Surface},
+};
 use config::Config;
 use index::RootIndex;
 
@@ -85,11 +90,20 @@ impl ProjectIndex {
             if targets.is_empty() {
                 dependencies.push(reference.dependency().clone());
             } else {
-                dependencies.extend(
-                    targets
-                        .into_iter()
-                        .map(|target| reference.dependency().clone().with_target(target)),
-                );
+                dependencies.extend(targets.into_iter().map(|target| {
+                    let surface = match (delta.language(), &target) {
+                        (Language::Rust, DependencyTarget::Resolved(file)) => {
+                            lookup.rust_surface(file)
+                        }
+                        _ => None,
+                    };
+                    let target_range = rust_target_range(reference, surface);
+                    reference
+                        .dependency()
+                        .clone()
+                        .with_target(target)
+                        .with_target_range(target_range)
+                }));
             }
         }
         Some(Resolution {
@@ -166,6 +180,24 @@ impl<'a> Lookup<'a> {
         self.observed.insert(Key::RustOutline(path.to_owned()));
         self.root.rust_surface(path)
     }
+}
+
+fn rust_target_range(
+    reference: UnresolvedReference<'_>,
+    surface: Option<&Surface>,
+) -> Option<TextRange> {
+    let surface = surface?;
+    let mut segments = reference.specifier().rsplit("::");
+    let name = segments.next()?.trim_start_matches("r#");
+    if segments.next().is_some_and(|parent| {
+        matches!(
+            surface.items.get(parent.trim_start_matches("r#")),
+            Some((Item::Associated, _))
+        )
+    }) {
+        return None;
+    }
+    surface.ranges.get(name).copied()
 }
 
 fn target(file: Option<FileId>) -> Vec<DependencyTarget> {

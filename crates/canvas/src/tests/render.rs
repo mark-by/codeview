@@ -95,19 +95,27 @@ fn fixture(mode: CanvasMode, expanded: bool) -> Fixture {
 }
 
 #[test]
-fn repeated_references_leave_each_displayed_source_row_but_share_a_file_target() {
+fn repeated_references_leave_each_displayed_source_and_target_row() {
     let a = file("README.md");
     let b = file("guide.md");
     let text = "# 猫\r\n[one](guide.md) [two](guide.md)\r\n\r\n[last](guide.md)";
-    let references = text.match_indices('[').enumerate().map(|(key, (byte, _))| {
+    let target_text = "\nsymbol\nsymbol\n\nsymbol";
+    let target_ranges = target_text.match_indices("symbol").map(|(byte, _)| {
         let start = u32::try_from(byte).unwrap();
-        let range = TextRange::new(ByteOffset::new(start), ByteOffset::new(start + 1)).unwrap();
-        (
-            u32::try_from(key).unwrap(),
-            DependencyRecord::new(a.clone(), "guide.md".into(), range)
-                .with_target(DependencyTarget::Resolved(b.clone())),
-        )
+        TextRange::new(ByteOffset::new(start), ByteOffset::new(start + 6)).unwrap()
     });
+    let references = text.match_indices('[').zip(target_ranges).enumerate().map(
+        |(key, ((byte, _), target_range))| {
+            let start = u32::try_from(byte).unwrap();
+            let range = TextRange::new(ByteOffset::new(start), ByteOffset::new(start + 1)).unwrap();
+            (
+                u32::try_from(key).unwrap(),
+                DependencyRecord::new(a.clone(), "guide.md".into(), range)
+                    .with_target(DependencyTarget::Resolved(b.clone()))
+                    .with_target_range(Some(target_range)),
+            )
+        },
+    );
     let mut delta = GraphDelta::default();
     delta.set_file(
         a.clone(),
@@ -119,23 +127,104 @@ fn repeated_references_leave_each_displayed_source_row_but_share_a_file_target()
     );
     let mut graph = StaticGraph::default();
     graph.apply(GraphRevision::INITIAL, delta).unwrap();
-    let sources = [(a.clone(), Arc::new(SourceExcerpt::new(text)))].into();
+    let sources = [
+        (a.clone(), Arc::new(SourceExcerpt::new(text))),
+        (b.clone(), Arc::new(SourceExcerpt::new(target_text))),
+    ]
+    .into();
     let scene = CanvasScene::new(Arc::new(graph), sources, Viewport::new(4000., 4000.)).unwrap();
     let snapshot = scene.snapshot();
     let bounds = |file| CanvasRect::from_world(scene.node(&NodeId::File(file)).unwrap());
-    let (source, target) = (bounds(a), bounds(b));
+    let (source, target) = (bounds(a.clone()), bounds(b.clone()));
     let mut routes = snapshot.edges().to_vec();
-    routes.sort_by(|a, b| a.start().y().total_cmp(&b.start().y()));
-    assert_eq!(routes.len(), 2);
-    for (edge, (local_y, count)) in routes.iter().zip([(54.89, 2), (96.29, 1)]) {
-        assert_eq!(edge.count(), count);
+    routes.sort_by(|a, b| {
+        a.start()
+            .y()
+            .total_cmp(&b.start().y())
+            .then_with(|| a.end().y().total_cmp(&b.end().y()))
+    });
+    assert_eq!(routes.len(), 3);
+    for (edge, (source_y, target_y)) in
+        routes
+            .iter()
+            .zip([(54.89, 54.89), (54.89, 75.59), (96.29, 116.99)])
+    {
+        assert_eq!(edge.count(), 1);
         assert!((edge.start().x() - source.right()).abs() < 0.001);
-        assert!((edge.start().y() - source.origin().y() - local_y).abs() < 0.001);
-        assert_eq!(
-            edge.end(),
-            CanvasPoint::new(target.origin().x(), target.center().y())
-        );
+        assert!((edge.start().y() - source.origin().y() - source_y).abs() < 0.001);
+        assert_eq!(edge.end().x(), target.origin().x());
+        assert!((edge.end().y() - target.origin().y() - target_y).abs() < 0.001);
     }
+    let rows = |file: FileId| {
+        snapshot
+            .nodes()
+            .iter()
+            .find(|node| node.id() == &NodeId::File(file.clone()))
+            .expect("видимая карточка")
+            .dependency_rows()
+    };
+    assert_eq!(rows(a), [1, 3]);
+    assert_eq!(rows(b), [1, 2, 4]);
+}
+
+#[test]
+fn selected_file_keeps_dependency_rows_when_incident_edges_leave_viewport() {
+    let mut fixture = fixture(CanvasMode::Graph, true);
+    fixture
+        .state
+        .selection_mut()
+        .replace_file(fixture.a.clone());
+    fixture.refresh_full_graph_at_current_camera();
+    let selected = fixture
+        .scene
+        .snapshot()
+        .nodes()
+        .iter()
+        .find(|node| node.id() == &NodeId::File(fixture.a.clone()))
+        .expect("выбранная карточка");
+    let bounds = selected.bounds();
+    assert_eq!(selected.dependency_rows(), [0]);
+
+    assert!(fixture.state.camera_mut().pan_by(CanvasDelta::new(
+        -(bounds.origin().x() + bounds.width() / 4.0),
+        -bounds.origin().y(),
+    )));
+    fixture
+        .scene
+        .refresh(
+            &fixture.state,
+            Viewport::new(bounds.width() / 2.0, bounds.height()),
+        )
+        .expect("видна правая половина выбранной карточки без endpoints");
+    let snapshot = fixture.scene.snapshot();
+    assert!(snapshot.edges().is_empty());
+    let selected = snapshot
+        .nodes()
+        .iter()
+        .find(|node| node.id() == &NodeId::File(fixture.a.clone()))
+        .expect("выбранная карточка остаётся на экране");
+    assert_eq!(selected.dependency_rows(), [0]);
+
+    fixture
+        .state
+        .filters_mut()
+        .display_mut()
+        .set_dependencies_visible(false);
+    fixture
+        .scene
+        .refresh(
+            &fixture.state,
+            Viewport::new(bounds.width() / 2.0, bounds.height()),
+        )
+        .expect("скрытие зависимостей");
+    let selected = fixture
+        .scene
+        .snapshot()
+        .nodes()
+        .iter()
+        .find(|node| node.id() == &NodeId::File(fixture.a.clone()))
+        .expect("выбранная карточка остаётся на экране");
+    assert!(selected.dependency_rows().is_empty());
 }
 
 #[test]

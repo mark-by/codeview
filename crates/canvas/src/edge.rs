@@ -555,6 +555,7 @@ mod tests {
             world_endpoints,
             count: 1,
             source_row: None,
+            target_row: None,
         }
     }
 
