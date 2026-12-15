@@ -101,6 +101,9 @@ impl CodeView {
         let operation = command.operation;
         match target {
             Some(ContextTarget::File(file)) => self.execute_file((file, operation), (window, cx)),
+            Some(ContextTarget::Folder(folder)) if operation == Operation::ExcludeFolder => {
+                self.open_exclusion(folder, (window, cx));
+            }
             Some(ContextTarget::Folder(folder)) => self.execute_folder((folder, operation), cx),
             Some(ContextTarget::Background) => self.execute_background(operation, (window, cx)),
             Some(ContextTarget::Symbol { .. }) if operation == Operation::ClearSymbols => {

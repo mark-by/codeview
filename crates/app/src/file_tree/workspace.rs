@@ -52,7 +52,7 @@ impl CodeView {
             .settings
             .as_ref()
             .and_then(|settings| settings.options_for(root))
-            .copied()
+            .cloned()
             .unwrap_or_default();
         let owner = cx.weak_entity();
         let multi_root = self.files.is_multi_root();

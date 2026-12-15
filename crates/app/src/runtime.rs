@@ -250,10 +250,10 @@ pub(crate) async fn start_workspace(
     directories: &AppDirectories,
     previously_saved: bool,
 ) -> anyhow::Result<OpenedWorkspace> {
-    let primary = start_root(settings.root(), directories, settings.skip_gitignore()).await?;
+    let primary = start_root(settings.root(), directories, &settings).await?;
     let mut additional = Vec::new();
     for root in settings.roots().iter().skip(1) {
-        additional.push(start_root(root, directories, settings.skip_gitignore()).await?);
+        additional.push(start_root(root, directories, &settings).await?);
     }
     Ok(OpenedWorkspace {
         coordinator: primary.coordinator,
@@ -268,9 +268,12 @@ pub(crate) async fn start_workspace(
 pub(crate) async fn start_root(
     root: &codeview_persistence::WorkspaceRoot,
     directories: &AppDirectories,
-    skip: bool,
+    settings: &WorkspaceSettings,
 ) -> anyhow::Result<RootSession> {
-    let coordinator = WorkspaceCoordinator::open_root(root, directories, skip).await?;
+    let rules = crate::indexing::Rules::from_settings(settings, root.id());
+    let indexing = (rules.respect_gitignore, rules.patterns);
+    let coordinator =
+        WorkspaceCoordinator::open_root_with_indexing(root, directories, indexing).await?;
     let lsp = Arc::new(
         LspWorkspace::open(
             coordinator.root().id(),

@@ -9,12 +9,14 @@ use gpui_kit::component::{
 use gpui_kit::{assets::IconName as AssetIconName, prelude::FluentBuilder as _, *};
 
 use super::super::shell::CodeView;
+use super::indexing::IndexingEditor;
 use super::shortcuts::ShortcutEditor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Graph,
     LanguageServers,
+    Indexing,
     Appearance,
     Shortcuts,
 }
@@ -24,6 +26,7 @@ impl Section {
         match self {
             Self::Graph => "settings-nav-graph",
             Self::LanguageServers => "settings-nav-language-servers",
+            Self::Indexing => "settings-nav-indexing",
             Self::Appearance => "settings-nav-appearance",
             Self::Shortcuts => "settings-nav-shortcuts",
         }
@@ -33,6 +36,7 @@ impl Section {
         match self {
             Self::Graph => "Graph",
             Self::LanguageServers => "Language servers",
+            Self::Indexing => "Indexing",
             Self::Appearance => "Appearance",
             Self::Shortcuts => "Shortcuts",
         }
@@ -42,6 +46,7 @@ impl Section {
         match self {
             Self::Graph => AssetIconName::Workflow,
             Self::LanguageServers => AssetIconName::Server,
+            Self::Indexing => AssetIconName::Database,
             Self::Appearance => AssetIconName::Palette,
             Self::Shortcuts => AssetIconName::Keyboard,
         }
@@ -52,6 +57,8 @@ pub(super) struct SettingsView {
     owner: WeakEntity<CodeView>,
     section: Section,
     shortcuts: Option<Entity<ShortcutEditor>>,
+    indexing: Option<Entity<IndexingEditor>>,
+    exclusion: Option<(codeview_model::RootId, String)>,
     _owner_subscription: Subscription,
     _canvas_subscription: Subscription,
 }
@@ -59,6 +66,24 @@ pub(super) struct SettingsView {
 impl SettingsView {
     pub(super) fn show_servers(&mut self) {
         self.section = Section::LanguageServers;
+    }
+
+    pub(super) fn show_indexing(&mut self, exclusion: Option<(codeview_model::RootId, String)>) {
+        self.section = Section::Indexing;
+        self.exclusion = exclusion;
+    }
+
+    fn create_indexing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let owner = self.owner.clone();
+        let exclusion = self.exclusion.take();
+        self.indexing = Some(cx.new(|cx| {
+            let mut editor = IndexingEditor::new(owner, window, cx);
+            if let Some((id, pattern)) = exclusion {
+                editor.select_root(id, cx);
+                editor.add_exclusion(pattern, cx);
+            }
+            editor
+        }));
     }
 
     pub(super) fn new(
@@ -72,6 +97,8 @@ impl SettingsView {
             owner: owner.downgrade(),
             section: Section::Graph,
             shortcuts: None,
+            indexing: None,
+            exclusion: None,
             _owner_subscription: owner_subscription,
             _canvas_subscription: canvas_subscription,
         }
@@ -104,6 +131,7 @@ impl SettingsView {
                 [
                     Section::Graph,
                     Section::LanguageServers,
+                    Section::Indexing,
                     Section::Appearance,
                     Section::Shortcuts,
                 ]
@@ -154,6 +182,7 @@ impl SettingsView {
             match self.section {
                 Section::Graph => view.graph_controls(&owner, cx),
                 Section::LanguageServers => view.language_servers_controls(cx),
+                Section::Indexing => v_flex().flex_1().min_h_0().children(self.indexing.clone()),
                 Section::Appearance => view.appearance_controls(&owner, cx),
                 Section::Shortcuts => v_flex()
                     .flex_1()
@@ -175,12 +204,13 @@ impl SettingsView {
                     .child(match self.section {
                         Section::Graph => "Graph",
                         Section::LanguageServers => "Language servers",
+                        Section::Indexing => "Indexing",
                         Section::Appearance => "Appearance",
                         Section::Shortcuts => "Keyboard shortcuts",
                     }),
             )
             .children(section);
-        let body = if self.section == Section::Shortcuts {
+        let body = if matches!(self.section, Section::Shortcuts | Section::Indexing) {
             body.into_any_element()
         } else {
             body.overflow_y_scrollbar().into_any_element()
@@ -198,6 +228,9 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        if self.section == Section::Indexing && self.indexing.is_none() {
+            self.create_indexing(window, cx);
+        }
         let narrow = window.viewport_size().width < rems(36.).to_pixels(window.rem_size());
         let navigation = self.navigation(narrow, cx);
         let content = self.content(narrow, cx);

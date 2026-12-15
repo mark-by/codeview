@@ -386,19 +386,14 @@ impl CodeView {
     }
 
     fn toggle_gitignore(&mut self, cx: &mut Context<'_, Self>) {
-        let (Some(settings), Some(coordinator)) = (&mut self.settings, &self.coordinator) else {
+        let Some(settings) = &self.settings else {
             return;
         };
-        let enabled = !settings.skip_gitignore();
-        match coordinator.set_skip_gitignore(enabled) {
-            Ok(_) => {
-                settings.set_skip_gitignore(enabled);
-                match self.runtime.persist(settings.clone()) {
-                    Ok(()) => self.last_persisted = Some(settings.clone()),
-                    Err(error) => self.error = Some(error.into()),
-                }
-            }
-            Err(error) => self.error = Some(error.to_string().into()),
+        let id = settings.root().id();
+        let mut rules = crate::indexing::Rules::from_settings(settings, id);
+        rules.respect_gitignore = !rules.respect_gitignore;
+        if let Err(error) = self.apply_indexing((id, rules), cx) {
+            self.error = Some(error.into());
         }
         cx.notify();
     }

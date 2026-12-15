@@ -65,9 +65,12 @@ impl CodeView {
                 while receiver.changed().await.is_ok() {
                     let next = receiver.borrow_and_update().clone();
                     let updated = owner.update(cx, |view, cx| {
+                        view.indexing_completed(&next, cx);
                         let previous = view.roots.snapshots.insert(id, next.clone());
                         if previous.as_ref().is_none_or(|old| changed(old, &next)) {
                             view.combine_roots(cx);
+                        } else {
+                            cx.notify();
                         }
                     });
                     if updated.is_err() {

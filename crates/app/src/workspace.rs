@@ -127,8 +127,10 @@ impl CodeView {
             let mut last_terminal = None;
             loop {
                 let snapshot = snapshots.borrow_and_update().clone();
-                let prepare = match view.update(cx, |view, cx| view.accept_snapshot(&snapshot, cx))
-                {
+                let prepare = match view.update(cx, |view, cx| {
+                    view.indexing_completed(&snapshot, cx);
+                    view.accept_snapshot(&snapshot, cx)
+                }) {
                     Ok(prepare) => prepare,
                     Err(error) => {
                         tracing::debug!(%error, "snapshot subscription belongs to a closed view");
@@ -165,37 +167,22 @@ impl CodeView {
     }
 
     pub(super) fn rescan(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(coordinator) = self.coordinator.clone() else {
+        let Some(settings) = self.settings.as_ref() else {
             self.error = Some("Open a folder before rescanning".into());
             cx.notify();
             return;
         };
-        let worker = match self
-            .runtime
-            .spawn(async move { coordinator.rescan().await })
-        {
-            Ok(worker) => worker,
-            Err(error) => {
-                self.error = Some(error.into());
-                cx.notify();
-                return;
-            }
-        };
-        self._open_task = Some(cx.spawn(async move |view, cx| {
-            let error = match worker.await {
-                Ok(Ok(_)) => None,
-                Ok(Err(error)) => Some(error.to_string()),
-                Err(error) => Some(error.to_string()),
-            };
-            if let Some(error) = error {
-                update_open_error(&view, cx, error);
-            }
-        }));
+        let ids: Vec<_> = settings.roots().iter().map(|root| root.id()).collect();
+        for id in ids {
+            self.retry_root(id, cx);
+        }
     }
 
     pub(super) fn cancel(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(coordinator) = &self.coordinator {
-            coordinator.cancel_current();
+        if let Some(settings) = &self.settings {
+            for root in settings.roots() {
+                self.cancel_root(root.id(), cx);
+            }
         }
         cx.notify();
     }

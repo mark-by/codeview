@@ -1,6 +1,7 @@
 mod appearance;
 mod connections;
 mod graph;
+mod indexing;
 mod language_servers;
 mod shortcuts;
 mod view;
@@ -67,7 +68,11 @@ impl CodeView {
     }
 
     pub(super) fn open_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.show_settings(false, (window, cx));
+        self.show_settings(None, (window, cx));
+    }
+
+    pub(crate) fn open_indexing(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.show_settings(Some(SettingsTarget::Indexing), (window, cx));
     }
 
     pub(crate) fn open_root_servers(
@@ -76,10 +81,30 @@ impl CodeView {
         cx: &mut Context<'_, Self>,
     ) {
         self.root_action((root, crate::roots::RootAction::Servers), cx);
-        self.show_settings(true, (window, cx));
+        self.show_settings(Some(SettingsTarget::Servers), (window, cx));
     }
 
-    fn show_settings(&self, servers: bool, (window, cx): (&mut Window, &mut Context<'_, Self>)) {
+    pub(crate) fn open_exclusion(
+        &self,
+        folder: &codeview_graph::FolderId,
+        ui: (&mut Window, &mut Context<'_, Self>),
+    ) {
+        let mut pattern = String::new();
+        for ch in folder.path().as_str().chars() {
+            if matches!(ch, '*' | '?' | '[' | ']' | '{' | '}' | '\\') {
+                pattern.push('\\');
+            }
+            pattern.push(ch);
+        }
+        pattern.push_str("/**");
+        self.show_settings(Some(SettingsTarget::Exclude(folder.root(), pattern)), ui);
+    }
+
+    fn show_settings(
+        &self,
+        target: Option<SettingsTarget>,
+        (window, cx): (&mut Window, &mut Context<'_, Self>),
+    ) {
         if window.has_active_dialog(cx) {
             return;
         }
@@ -90,8 +115,13 @@ impl CodeView {
         let canvas = self.canvas.clone();
         let settings = cx.new(|cx| {
             let mut view = view::SettingsView::new(owner, canvas, cx);
-            if servers {
-                view.show_servers();
+            match target {
+                Some(SettingsTarget::Servers) => view.show_servers(),
+                Some(SettingsTarget::Indexing) => view.show_indexing(None),
+                Some(SettingsTarget::Exclude(root, pattern)) => {
+                    view.show_indexing(Some((root, pattern)));
+                }
+                None => {}
             }
             view
         });
@@ -169,4 +199,10 @@ impl CodeView {
                     })
             })
     }
+}
+
+enum SettingsTarget {
+    Servers,
+    Indexing,
+    Exclude(codeview_model::RootId, String),
 }

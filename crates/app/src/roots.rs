@@ -27,6 +27,8 @@ pub(crate) enum RootAction {
 
 #[derive(Default)]
 pub(crate) struct RootSessions {
+    pub(crate) pending_rules:
+        BTreeMap<RootId, (codeview_model::OperationId, crate::indexing::Rules)>,
     additional: BTreeMap<RootId, RootSession>,
     subscriptions: Vec<Task<()>>,
     snapshots: BTreeMap<RootId, Arc<RevisionSnapshot>>,
@@ -100,7 +102,7 @@ impl CodeView {
         let worker = self.runtime.spawn(async move {
             let root = WorkspaceRoot::new(RootId::new(), path.canonicalize()?)?;
             settings.add_root(root.clone())?;
-            let session = start_root(&root, &directories, settings.skip_gitignore()).await?;
+            let session = start_root(&root, &directories, &settings).await?;
             Ok::<_, anyhow::Error>((settings, session))
         });
         let worker = match worker {
@@ -197,6 +199,7 @@ impl CodeView {
             self.server_selection = None;
         }
         self.roots.snapshots.remove(&id);
+        self.roots.pending_rules.remove(&id);
         let old = if let Some(session) = self.roots.additional.remove(&id) {
             Some(session.coordinator)
         } else if let Some(next) = self.roots.additional.remove(&settings.root().id()) {
@@ -274,6 +277,7 @@ impl CodeView {
         self._snapshot_task = None;
         self.roots.subscriptions.clear();
         self.roots.snapshots.clear();
+        self.roots.pending_rules.clear();
         self.roots.revision = None;
         self.roots.expand_new.clear();
         self.server_selection = None;

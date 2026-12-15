@@ -2,13 +2,15 @@ use codeview_commands::HumanOrigin;
 use codeview_workspace::WorkspaceStatus;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::commands::AppCommand;
 use super::shell::CodeView;
+
+#[path = "tasks.rs"]
+mod tasks;
 
 enum Status {
     Ready(usize),
@@ -138,15 +140,7 @@ impl CodeView {
                             .text_color(cx.theme().success),
                     )
                 })
-                .child(
-                    div()
-                        .id("workspace-status-detail")
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(label.clone())
-                        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx)),
-                )
+                .child(tasks::analysis_popover(cx.entity().downgrade(), label))
                 .when_some(action, |element, (id, title, command)| {
                     element.child(Button::new(id).ghost().xsmall().label(title).on_click(
                         cx.listener(move |view, _, window, cx| {

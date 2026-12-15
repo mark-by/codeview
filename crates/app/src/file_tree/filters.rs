@@ -43,6 +43,7 @@ fn is_code(name: &str) -> bool {
 
 #[derive(Clone, Copy)]
 enum FilterAction {
+    Exclusions,
     OnlyCode,
     ShowHidden,
     Expand,
@@ -77,6 +78,7 @@ impl CodeView {
                             .checked(!filters.hide_dotfiles),
                     )
                     .separator()
+                    .item(item("Excluded folders…", FilterAction::Exclusions))
                     .item(item("Expand all", FilterAction::Expand))
                     .item(item("Collapse all", FilterAction::Collapse))
                     .separator()
@@ -91,6 +93,7 @@ impl CodeView {
     ) {
         let filters = &mut self.files.filters;
         match action {
+            FilterAction::Exclusions => return self.open_indexing(window, cx),
             FilterAction::OnlyCode => filters.only_code = !filters.only_code,
             FilterAction::ShowHidden => filters.hide_dotfiles = !filters.hide_dotfiles,
             FilterAction::Expand | FilterAction::Collapse => {

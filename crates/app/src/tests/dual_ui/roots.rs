@@ -6,6 +6,92 @@ use gpui_kit::test::TestWindowExt as _;
 use super::Ui;
 
 #[test]
+fn applying_exclusions_to_one_root_keeps_the_other_root_and_its_index() -> anyhow::Result<()> {
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let first = storage.path().join("first");
+    let second = storage.path().join("second");
+    for root in [&first, &second] {
+        fs::create_dir_all(root.join("generated"))?;
+        fs::write(root.join("generated/data.rs"), "fn generated() {}")?;
+        fs::write(root.join("main.rs"), "fn main() {}")?;
+    }
+    let mut ui = Ui::start(dirs.clone(), Some(&first));
+    ui.wait_for(|view, _| view.documents.len() == 2);
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| view.add_folder(second, cx));
+    });
+    ui.wait_for(|view, _| view.documents.len() == 4);
+    let (first_id, second_id) = ui.frame(|view, _, _| {
+        let [first, second] = view.settings.as_ref().unwrap().roots() else {
+            panic!("ожидаются два корня")
+        };
+        (first.id(), second.id())
+    });
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            let mut draft =
+                crate::indexing::Rules::from_settings(view.settings.as_ref().unwrap(), first_id);
+            draft.patterns.push("generated/**".into());
+            view.apply_indexing((first_id, draft), cx)
+                .expect("запустить анализ первой папки");
+            view.cancel_root(first_id, cx);
+        });
+    });
+    ui.wait_for(|view, _| {
+        view.snapshot_for(first_id).is_some_and(|snapshot| {
+            matches!(
+                snapshot.status(),
+                codeview_workspace::WorkspaceStatus::Cancelled { .. }
+            )
+        })
+    });
+    ui.frame(|view, _, _| {
+        assert!(
+            view.settings
+                .as_ref()
+                .unwrap()
+                .excluded_patterns(first_id)
+                .is_empty()
+        );
+        assert_eq!(view.documents.len(), 4);
+    });
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            let mut rules =
+                crate::indexing::Rules::from_settings(view.settings.as_ref().unwrap(), second_id);
+            rules.patterns.push("generated/**".into());
+            view.apply_indexing((second_id, rules), cx)
+                .expect("применить маску");
+        });
+    });
+    let matches = |view: &crate::CodeView, _: &gpui_kit::App| {
+        view.documents.len() == 3
+            && view
+                .documents
+                .keys()
+                .any(|id| id.root() == first_id && id.path().as_str() == "generated/data.rs")
+            && !view
+                .documents
+                .keys()
+                .any(|id| id.root() == second_id && id.path().as_str() == "generated/data.rs")
+    };
+    ui.wait_for(matches);
+    drop(ui);
+    let mut restored = Ui::start(dirs, None);
+    restored.wait_for(matches);
+    restored.frame(|view, _, _| {
+        let settings = view.settings.as_ref().unwrap();
+        assert!(settings.excluded_patterns(first_id).is_empty());
+        assert_eq!(settings.excluded_patterns(second_id), ["generated/**"]);
+    });
+    Ok(())
+}
+
+#[test]
 fn root_code_switch_keeps_documents_and_other_cards_available() -> anyhow::Result<()> {
     let storage = tempfile::tempdir()?;
     let dirs = AppDirectories::from_roots(

@@ -95,6 +95,30 @@ impl Project {
 }
 
 #[test]
+fn exclude_folder_waits_for_apply_and_keeps_source_files() -> anyhow::Result<()> {
+    let mut project = Project::open()?;
+    project.run(
+        ContextTarget::Folder(project.src.clone()),
+        "Exclude from index…",
+    );
+    project
+        .ui
+        .frame(|view, _, _| assert!(view.documents.contains_key(&project.lib)));
+    project.ui.press(&["escape"]);
+    assert!(!project.hidden("src"));
+    project.run(
+        ContextTarget::Folder(project.src.clone()),
+        "Exclude from index…",
+    );
+    project.ui.click("indexing-apply");
+    project.ui.wait_for(|view, _| {
+        view.documents.contains_key(&project.main) && !view.documents.contains_key(&project.lib)
+    });
+    assert_eq!(fs::read_to_string(project.root.path().join(LIB))?, SOURCE);
+    Ok(())
+}
+
+#[test]
 fn command_focus_uses_clicked_file_instead_of_selection() -> anyhow::Result<()> {
     // Arrange: меню открыто на lib.rs, но выделен main.rs.
     let mut project = Project::open()?;
