@@ -6,6 +6,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use codeview_model::FileId;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -45,13 +46,27 @@ pub enum NoteSource {
     Agent(String),
 }
 
-/// Заметка хранит ссылки в Markdown, без копий кода и геометрии холста.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Vec<FileId>")]
+struct NoteFiles(Arc<[FileId]>);
+
+impl From<Vec<FileId>> for NoteFiles {
+    fn from(mut files: Vec<FileId>) -> Self {
+        files.sort_unstable();
+        files.dedup();
+        Self(files.into())
+    }
+}
+
+/// Заметка хранит ссылки в Markdown отдельно от файлов для показа на холсте.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Note {
     id: NoteId,
     title: String,
     body: Arc<str>,
+    #[serde(default)]
+    files: NoteFiles,
     source: NoteSource,
     trashed: bool,
     created_at: i64,
@@ -71,6 +86,11 @@ impl Note {
     /// Исходный Markdown со ссылками на код.
     pub fn body(&self) -> &str {
         &self.body
+    }
+
+    /// Файлы для показа на холсте. Ссылки в Markdown не меняют этот список.
+    pub fn files(&self) -> &[FileId] {
+        &self.files.0
     }
 
     /// Автор при создании заметки.
@@ -173,6 +193,7 @@ impl WorkspaceSettings {
             id,
             title,
             body: body.into(),
+            files: NoteFiles::default(),
             source,
             trashed: false,
             created_at,
@@ -194,6 +215,26 @@ impl WorkspaceSettings {
         validate(note.source(), &title, &body)?;
         note.title = title;
         note.body = body.into();
+        Ok(())
+    }
+
+    /// Заменяет набор файлов заметки. Пустой список снимает привязку.
+    ///
+    /// # Errors
+    /// Отклоняет неизвестную заметку или корень вне рабочей области.
+    pub fn set_note_files(
+        &mut self,
+        id: NoteId,
+        files: Vec<FileId>,
+    ) -> Result<(), PersistenceError> {
+        for file in &files {
+            if !self.roots().iter().any(|root| root.id() == file.root()) {
+                return Err(PersistenceError::WorkspaceData(
+                    "корень файла заметки не входит в рабочую область",
+                ));
+            }
+        }
+        self.note_mut(id)?.files = files.into();
         Ok(())
     }
 

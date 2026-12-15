@@ -1,5 +1,6 @@
 use super::{Fixture, WorkspaceSettings, project};
 use crate::{Note, NoteId, NoteSource, WorkspaceStore};
+use codeview_model::{FileId, RelativePath, RootId};
 use serde_json::json;
 
 const BODY_LIMIT: usize = 64 * 1024;
@@ -54,6 +55,64 @@ fn legacy_settings_without_notes_retain_the_workspace() {
     // Assert: корень не меняется, список пуст.
     assert_eq!(loaded, settings);
     assert_eq!(loaded.notes(), &[]);
+}
+
+#[test]
+fn legacy_markdown_links_do_not_become_explicit_files() {
+    // Arrange: в старой заметке есть ссылки, но нет поля files.
+    let fixture = Fixture::new();
+    let mut settings = WorkspaceSettings::new(project(&fixture, "app"));
+    let body = markdown(&settings);
+    settings
+        .add_note(NoteSource::Human, (String::new(), body.clone()))
+        .unwrap();
+    let mut data = serde_json::to_value(&settings).unwrap();
+    data.pointer_mut("/notes/0")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("files");
+
+    // Act: читаем старую запись.
+    let restored: WorkspaceSettings = serde_json::from_value(data).unwrap();
+
+    // Assert: текст сохранился, список файлов пуст.
+    let note = restored.notes().first().unwrap();
+    assert_eq!(note.body(), body);
+    assert_eq!(note.files(), &[]);
+}
+
+#[test]
+fn explicit_files_keep_distinct_roots_and_reject_foreign_replacements() {
+    // Arrange: в двух проектах совпадают пути.
+    let fixture = Fixture::new();
+    let mut settings = WorkspaceSettings::new(project(&fixture, "app"));
+    let other = project(&fixture, "other");
+    let file = |root| FileId::new(root, RelativePath::new("src/lib.rs").unwrap());
+    let first = file(settings.root().id());
+    let second = file(other.id());
+    settings.add_root(other).unwrap();
+    let id = settings
+        .add_note(NoteSource::Human, (String::new(), "Текст".into()))
+        .unwrap();
+
+    // Act: повторяем один файл, затем пробуем заменить список чужим файлом.
+    settings
+        .set_note_files(id, vec![first.clone(), second.clone(), first.clone()])
+        .unwrap();
+    assert!(
+        settings
+            .set_note_files(id, vec![file(RootId::new())])
+            .is_err()
+    );
+    let restored: WorkspaceSettings =
+        serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+
+    // Assert: после ошибки оба исходных файла сохранились без повторов.
+    let files = restored.notes().first().unwrap().files();
+    assert_eq!(files.len(), 2);
+    assert!(files.contains(&first));
+    assert!(files.contains(&second));
 }
 
 #[test]
