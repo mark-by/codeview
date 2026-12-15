@@ -40,7 +40,12 @@ fn source_tree() -> anyhow::Result<(Ui, tempfile::TempDir)> {
     );
     let mut ui = Ui::start(dirs, Some(&root));
     ui.wait_for(|view, cx| {
-        view.canvas.read(cx).status() == CanvasStatus::Ready && view.files.row_count() == 4
+        view.canvas.read(cx).status() == CanvasStatus::Ready
+            && view.files.row_count() == 4
+            && view
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.status().is_terminal())
     });
     Ok((ui, workspace))
 }
@@ -83,6 +88,40 @@ fn clicking_names_focuses_file_then_folder_and_root_restores_fit() -> anyhow::Re
         let canvas = view.canvas.read(cx);
         assert!(canvas.is_fitted());
         assert!(!canvas.state().selection().has_selection());
+    });
+    Ok(())
+}
+
+#[test]
+fn repeated_hide_preserves_the_manual_exclusion_and_current_selection() -> anyhow::Result<()> {
+    let (mut ui, _workspace) = source_tree()?;
+    let hide_library = |ui: &mut Ui| {
+        ui.cx.update(|cx| {
+            ui.view
+                .update(cx, |view, cx| view.hide_tree_path("src/lib.rs", cx));
+        });
+        ui.cx.run_until_parked();
+    };
+
+    ui.click("tree-check:src/main.rs");
+    hide_library(&mut ui);
+    ui.click("tree-name:build.rs");
+    ui.frame(|view, window, cx| {
+        assert_eq!(window.find("tree-check:src/lib.rs").checked(), Some(false));
+        assert!(view.canvas.read(cx).state().selection().has_selection());
+    });
+
+    hide_library(&mut ui);
+
+    ui.frame(|view, window, cx| {
+        assert_eq!(window.find("tree-check:src/lib.rs").checked(), Some(false));
+        assert_eq!(window.find("tree-check:src/main.rs").checked(), Some(false));
+        let selection = view.canvas.read(cx).state().selection();
+        let selected = selection
+            .selected_files()
+            .next()
+            .expect("выделение сохранено");
+        assert_eq!(selected.path().as_str(), "build.rs");
     });
     Ok(())
 }
