@@ -35,6 +35,17 @@ fn paths(snapshot: &SourceSnapshot) -> Vec<&str> {
 }
 
 #[test]
+fn exclusion_patterns_reject_empty_and_invalid_globs() {
+    // Arrange: пустая строка и незакрытый класс не задают допустимые маски.
+    for pattern in [" ", "[", "a\nb", "a\0b"] {
+        // Act: проверяем весь набор до запуска обхода.
+        let result = crate::validate_exclusion_patterns(&["src/**".into(), pattern.into()]);
+        // Assert: корректная первая строка не скрывает ошибку.
+        assert!(result.is_err(), "{pattern:?}");
+    }
+}
+
+#[test]
 fn fingerprint_uses_content_instead_of_file_identity() {
     // Given: одинаковое содержимое находится в разных файлах.
     let temp = TempDir::new().expect("временный каталог должен создаваться");
@@ -339,7 +350,7 @@ fn metadata_walk_does_not_open_ignored_leaves_and_can_cancel_between_batches() {
     for n in 0..520 {
         let name = format!("archive/deep/{n}.txt");
         write(temp.path(), &name, b"secret");
-        fs::set_permissions(temp.path().join(name), fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(temp.path().join(name), fs::Permissions::from_mode(0o000)).unwrap();
     }
     let tracker = open(temp.path());
     let gen1 = tracker.start_scan().unwrap();

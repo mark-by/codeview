@@ -51,7 +51,7 @@ impl SourceTracker {
                 let scope = Path::new(path.as_str());
                 next.retain(|file, _| !Path::new(file.path().as_str()).starts_with(scope));
                 let absolute = path.resolve(&self.root);
-                if scan::is_git_metadata(path) {
+                if scan::is_git_metadata(path) || self.rules.excludes(scope) {
                     continue;
                 }
                 let Some(meta) = local_metadata(&absolute)? else {

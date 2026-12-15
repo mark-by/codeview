@@ -30,6 +30,8 @@ struct WorkspaceFile {
 
 #[derive(Serialize, Deserialize)]
 struct FileView {
+    #[serde(skip_serializing)]
+    skip_gitignore: Option<bool>,
     // В версии 1 раскрытие основного проекта находится в view.
     expansion: Option<ExpansionState>,
     #[serde(flatten)]
@@ -62,7 +64,7 @@ impl FileRoot {
             path,
             expansion: record.expansion.clone(),
             file_tree: record.file_tree.clone(),
-            options: record.options,
+            options: record.options.clone(),
         })
     }
 
@@ -129,6 +131,7 @@ impl WorkspaceSettings {
             .ok_or(PersistenceError::WorkspaceData("нет корней"))??;
         primary.expansion = primary.expansion.or(file.view.expansion);
         let roots = StoredRoots {
+            skip_gitignore: file.view.skip_gitignore,
             primary,
             additional_roots: records.collect::<Result<_, _>>()?,
         };
@@ -155,6 +158,7 @@ impl WorkspaceSettings {
             version: VERSION,
             roots,
             view: FileView {
+                skip_gitignore: None,
                 expansion,
                 common: self.view.clone(),
             },

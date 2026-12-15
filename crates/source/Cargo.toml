@@ -13,6 +13,7 @@ bytes.workspace = true
 codeview-model.workspace = true
 dashmap.workspace = true
 futures.workspace = true
+globset.workspace = true
 ignore.workspace = true
 notify.workspace = true
 parking_lot.workspace = true

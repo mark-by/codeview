@@ -2,6 +2,8 @@ use super::*;
 use crate::RecentWorkspace;
 use std::fs;
 
+mod indexing;
+
 fn project(fixture: &Fixture, name: &str) -> WorkspaceRoot {
     let path = fixture.temporary.path().join(name);
     fs::create_dir_all(path.join("src")).unwrap();
@@ -74,7 +76,7 @@ fn removing_primary_after_restart_preserves_second_tree_and_switches() {
     let flags = settings.options_for_mut(second.id()).unwrap();
     flags.set_show_code(false);
     flags.set_sync_changes(false);
-    let flags = *flags;
+    let flags = flags.clone();
     WorkspaceStore::open(&fixture.directories)
         .unwrap()
         .save(&settings)

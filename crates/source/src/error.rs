@@ -7,6 +7,12 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SourceError {
+    /// Маска должна занимать одну непустую строку.
+    #[error("Некорректная маска исключения: {0:?}")]
+    InvalidPattern(String),
+    /// Не удалось скомпилировать набор масок.
+    #[error("Ошибка маски исключения: {0}")]
+    Glob(#[from] globset::Error),
     /// Не удалось прочитать или канонизировать корень.
     #[error("failed to inspect source root {path}: {source}")]
     Root {

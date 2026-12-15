@@ -5,12 +5,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ExpansionState, FileTreeState, PersistenceError, WorkspaceRoot, WorkspaceSettings};
 
+mod indexing;
+use indexing::Exclusions;
+
 /// Независимые настройки одного проекта.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RootOptions {
     display: RootDisplay,
     sync_changes: bool,
+    respect_gitignore: bool,
+    excluded_patterns: Exclusions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +31,8 @@ impl Default for RootOptions {
         Self {
             display: RootDisplay::default(),
             sync_changes: true,
+            respect_gitignore: true,
+            excluded_patterns: Exclusions::default(),
         }
     }
 }
@@ -106,6 +113,7 @@ impl Record {
 
 #[derive(Deserialize)]
 pub(super) struct StoredRoots {
+    pub(super) skip_gitignore: Option<bool>,
     #[serde(flatten)]
     pub(super) primary: Record,
     #[serde(default)]
@@ -132,6 +140,12 @@ impl TryFrom<StoredRoots> for RootSet {
             additional_roots: stored.additional_roots,
             ordered: Vec::new(),
         };
+        // До появления настроек каждого проекта флаг действовал на все открытые корни.
+        if let Some(respect) = stored.skip_gitignore {
+            for record in std::iter::once(&mut roots.primary).chain(&mut roots.additional_roots) {
+                record.options.respect_gitignore = respect;
+            }
+        }
         roots.ordered = roots.records().map(|record| record.root.clone()).collect();
         roots.validate()?;
         Ok(roots)

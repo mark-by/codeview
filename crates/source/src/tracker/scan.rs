@@ -11,6 +11,7 @@ pub(super) struct ScanContext<'a> {
     root: &'a Path,
     generation: &'a ScanGeneration,
     skip_gitignore: bool,
+    rules: &'a crate::IndexingRules,
 }
 
 impl<'a> ScanContext<'a> {
@@ -24,6 +25,7 @@ impl<'a> ScanContext<'a> {
             root: &tracker.root,
             generation,
             skip_gitignore,
+            rules: &tracker.rules,
         }
     }
 
@@ -35,10 +37,22 @@ impl<'a> ScanContext<'a> {
 pub(super) fn scan(
     context: &ScanContext<'_>,
     start: &Path,
+    previous: Option<&crate::SourceSnapshot>,
 ) -> Result<BTreeMap<RelativePath, SourceFile>, SourceError> {
     let mut files = BTreeMap::new();
     visit(context, start, |id, absolute, metadata| {
-        if let Some(file) = read_with_metadata(id, absolute, metadata)? {
+        let cached = previous
+            .and_then(|snapshot| snapshot.get_file(&id))
+            .filter(|file| {
+                file.metadata().size() == metadata.len()
+                    && file
+                        .metadata()
+                        .modified()
+                        .is_some_and(|time| metadata.modified().is_ok_and(|new| time == new))
+            });
+        if let Some(file) = cached {
+            files.insert(id.path().clone(), file.clone());
+        } else if let Some(file) = read_with_metadata(id, absolute, metadata)? {
             files.insert(file.metadata().id().path().clone(), file);
         }
         Ok(())
@@ -51,7 +65,19 @@ pub(super) fn visit(
     start: &Path,
     mut file: impl FnMut(FileId, &Path, &fs::Metadata) -> Result<(), SourceError>,
 ) -> Result<(), SourceError> {
-    for entry in walker(context.root, start, context.skip_gitignore).build() {
+    let mut walk = walker(context.root, context.skip_gitignore);
+    let scope = start.to_owned();
+    let root = context.root.to_owned();
+    let rules = context.rules.clone();
+    walk.filter_entry(move |entry| {
+        let path = entry.path();
+        !is_git_metadata_name(entry.file_name())
+            && (path.starts_with(&scope) || scope.starts_with(path))
+            && path
+                .strip_prefix(&root)
+                .is_ok_and(|relative| !rules.excludes(relative))
+    });
+    for entry in walk.build() {
         check_cancelled(context.generation)?;
         let entry = entry?;
         if entry.depth() == 0 {
@@ -106,7 +132,7 @@ fn is_git_metadata_name(name: &OsStr) -> bool {
 }
 
 pub(super) fn ignore_matcher(root: &Path, skip_gitignore: bool) -> IncrementalIgnore {
-    let mut matchers = walker(root, root, skip_gitignore).build_matchers();
+    let mut matchers = walker(root, skip_gitignore).build_matchers();
     #[expect(
         clippy::expect_used,
         reason = "WalkBuilder создаёт ровно один matcher для единственного корня"
@@ -135,8 +161,7 @@ pub(super) fn check_cancelled(generation: &ScanGeneration) -> Result<(), SourceE
     Ok(())
 }
 
-fn walker(root: &Path, scope: &Path, skip_gitignore: bool) -> WalkBuilder {
-    let scope = scope.to_owned();
+fn walker(root: &Path, skip_gitignore: bool) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder
         .follow_links(false)
@@ -144,11 +169,7 @@ fn walker(root: &Path, scope: &Path, skip_gitignore: bool) -> WalkBuilder {
         .hidden(false)
         .parents(false)
         .git_ignore(skip_gitignore)
-        .git_exclude(false)
-        .filter_entry(move |entry| {
-            !is_git_metadata_name(entry.file_name())
-                && (entry.path().starts_with(&scope) || scope.starts_with(entry.path()))
-        });
+        .git_exclude(false);
     builder
 }
 

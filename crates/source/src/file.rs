@@ -123,6 +123,10 @@ pub struct SourceSnapshot {
 }
 
 impl SourceSnapshot {
+    pub(crate) fn root_files(&self, root: RootId) -> Option<&BTreeMap<RelativePath, SourceFile>> {
+        self.roots.get(&root).map(AsRef::as_ref)
+    }
+
     pub(crate) fn from_files(root: RootId, files: BTreeMap<RelativePath, SourceFile>) -> Self {
         Self {
             roots: BTreeMap::from([(root, Arc::new(files))]),

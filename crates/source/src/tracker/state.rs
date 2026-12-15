@@ -23,8 +23,17 @@ pub(super) fn replace_files(
     previous: &mut BTreeMap<RelativePath, SourceFile>,
     next: BTreeMap<RelativePath, SourceFile>,
 ) -> Vec<SourceChange> {
+    let changes = changes_between(previous, &next);
+    *previous = next;
+    changes
+}
+
+pub(super) fn changes_between(
+    previous: &BTreeMap<RelativePath, SourceFile>,
+    next: &BTreeMap<RelativePath, SourceFile>,
+) -> Vec<SourceChange> {
     let mut changes = Vec::new();
-    for (path, file) in previous.iter() {
+    for (path, file) in previous {
         if !next.contains_key(path) {
             changes.push(removal(file));
         }
@@ -40,7 +49,6 @@ pub(super) fn replace_files(
             changes.push(SourceChange::new(id.clone(), kind, Some(file.revision())));
         }
     }
-    *previous = next;
     changes
 }
 

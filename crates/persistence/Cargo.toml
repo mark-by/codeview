@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 blake3.workspace = true
 codeview-model.workspace = true
+codeview-source.workspace = true
 directories.workspace = true
 jiff.workspace = true
 parking_lot.workspace = true

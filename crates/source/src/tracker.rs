@@ -14,7 +14,7 @@ mod scan;
 mod state;
 mod watcher;
 
-use crate::{ScanGeneration, SourceChange, SourceError, SourceSnapshot};
+use crate::{IndexingRules, ScanGeneration, SourceChange, SourceError, SourceSnapshot};
 use scan::check_cancelled;
 use state::{TrackerState, apply_directory, apply_file, remove_scope, replace_files};
 use watcher::{DirtyBatch, DirtyQueue, RootWatcher, is_ignore_file};
@@ -31,7 +31,7 @@ pub struct SourceTracker {
     root: PathBuf,
     state: Mutex<TrackerState>,
     operation: Mutex<()>,
-    skip_gitignore: bool,
+    rules: IndexingRules,
     inventory_dirty: Mutex<DirtyBatch>,
     dirty: DirtyQueue,
     _watcher: RootWatcher,
@@ -63,7 +63,7 @@ impl SourceTracker {
             root: canonical,
             state: Mutex::new(TrackerState::new(generation)),
             operation: Mutex::new(()),
-            skip_gitignore: true,
+            rules: IndexingRules::default(),
             inventory_dirty: Mutex::new(DirtyBatch::default()),
             dirty,
             _watcher: watcher,
@@ -77,7 +77,17 @@ impl SourceTracker {
 
     /// Меняет правила следующей сверки исходников, но не состав инвентаря.
     pub const fn set_skip_gitignore(&mut self, enabled: bool) {
-        self.skip_gitignore = enabled;
+        self.rules.respect_gitignore = enabled;
+    }
+
+    /// Устанавливает оба правила до следующего полного обхода.
+    pub fn set_indexing(&mut self, rules: IndexingRules) {
+        self.rules = rules;
+    }
+
+    /// Возвращает текущие правила корня.
+    pub const fn indexing(&self) -> &IndexingRules {
+        &self.rules
     }
 
     /// Возвращает канонизированный абсолютный путь корня.
@@ -91,6 +101,17 @@ impl SourceTracker {
     ///
     /// Возвращает [`SourceError::GenerationExhausted`] после `u64::MAX`.
     pub fn start_scan(&self) -> Result<ScanGeneration, SourceError> {
+        self.start_scan_with_token(CancellationToken::new())
+    }
+
+    /// Связывает поколение с отменой внешней операции до начала чтения.
+    ///
+    /// # Errors
+    /// Возвращает [`SourceError::GenerationExhausted`] после `u64::MAX`.
+    pub fn start_scan_with_token(
+        &self,
+        token: CancellationToken,
+    ) -> Result<ScanGeneration, SourceError> {
         let mut state = self.state.lock();
         let next = state
             .generation
@@ -98,7 +119,7 @@ impl SourceTracker {
             .checked_add(1)
             .ok_or(SourceError::GenerationExhausted)?;
         state.generation.cancel();
-        let generation = ScanGeneration::new(next, CancellationToken::new());
+        let generation = ScanGeneration::new(next, token);
         state.generation = generation.clone();
         drop(state);
         Ok(generation)
@@ -111,9 +132,45 @@ impl SourceTracker {
     /// Возвращает filesystem, ignore, cancellation или stale-generation ошибку.
     pub fn scan(&self, generation: &ScanGeneration) -> Result<Vec<SourceChange>, SourceError> {
         let _operation = self.operation.lock();
-        let mut changes = self.full_scan_locked(generation)?;
+        let mut changes = self.full_scan_locked(generation, None)?;
         changes.extend(self.reconcile_dirty_locked(generation)?);
         Ok(changes)
+    }
+
+    /// При смене правил повторно использует файлы с неизменными размером и временем записи.
+    /// Пути из очереди watcher всегда сверяет по содержимому.
+    ///
+    /// # Errors
+    /// Возвращает ошибку чтения, отмены или устаревшего поколения.
+    pub fn reindex(
+        &self,
+        generation: &ScanGeneration,
+        previous: &SourceSnapshot,
+    ) -> Result<Vec<SourceChange>, SourceError> {
+        let _operation = self.operation.lock();
+        let mut changes = self.full_scan_locked(generation, Some(previous))?;
+        changes.extend(self.reconcile_dirty_locked(generation)?);
+        Ok(changes)
+    }
+
+    /// После прерванной сверки сравнивает диск с последним принятым набором файлов.
+    ///
+    /// # Errors
+    /// Возвращает ошибку чтения, отмены или устаревшего поколения.
+    pub fn recover(
+        &self,
+        generation: &ScanGeneration,
+        previous: &SourceSnapshot,
+    ) -> Result<Vec<SourceChange>, SourceError> {
+        let _operation = self.operation.lock();
+        self.ensure_current(generation)?;
+        self.full_scan_locked(generation, None)?;
+        self.reconcile_dirty_locked(generation)?;
+        let state = self.state.lock();
+        Self::ensure_state(&state, generation)?;
+        let empty = std::collections::BTreeMap::new();
+        let baseline = previous.root_files(self.root_id).unwrap_or(&empty);
+        Ok(state::changes_between(baseline, &state.files))
     }
 
     /// Ожидает первое watcher-изменение без таймера или polling.
@@ -179,11 +236,12 @@ impl SourceTracker {
     fn full_scan_locked(
         &self,
         generation: &ScanGeneration,
+        previous: Option<&SourceSnapshot>,
     ) -> Result<Vec<SourceChange>, SourceError> {
         self.ensure_current(generation)?;
         self.inventory_dirty.lock().rescan_required = true;
-        let context = scan::ScanContext::new(self, generation, self.skip_gitignore);
-        let files = scan::scan(&context, &self.root)?;
+        let context = scan::ScanContext::new(self, generation, self.rules.respect_gitignore);
+        let files = scan::scan(&context, &self.root, previous)?;
         let mut state = self.state.lock();
         Self::ensure_state(&state, generation)?;
         Ok(replace_files(&mut state.files, files))
@@ -211,7 +269,7 @@ impl SourceTracker {
     ) -> Result<Vec<SourceChange>, SourceError> {
         let mut changes = Vec::new();
         if batch.rescan_required {
-            changes.extend(self.full_scan_locked(generation)?);
+            return self.full_scan_locked(generation, None);
         }
         let paths: Vec<_> = batch.paths.into_iter().collect();
         changes.extend(self.reconcile_paths_locked(generation, &paths)?);
@@ -224,7 +282,7 @@ impl SourceTracker {
         paths: &[RelativePath],
     ) -> Result<Vec<SourceChange>, SourceError> {
         if paths.iter().any(is_ignore_file) {
-            return self.full_scan_locked(generation);
+            return self.full_scan_locked(generation, None);
         }
         let unique: BTreeSet<_> = paths.iter().cloned().collect();
         self.inventory_dirty
@@ -232,8 +290,8 @@ impl SourceTracker {
             .paths
             .extend(unique.iter().cloned());
         let mut context = ReconcileContext {
-            scan: scan::ScanContext::new(self, generation, self.skip_gitignore),
-            matcher: scan::ignore_matcher(&self.root, self.skip_gitignore),
+            scan: scan::ScanContext::new(self, generation, self.rules.respect_gitignore),
+            matcher: scan::ignore_matcher(&self.root, self.rules.respect_gitignore),
         };
         let mut changes = Vec::new();
         for relative in unique {
@@ -248,7 +306,7 @@ impl SourceTracker {
         relative: &RelativePath,
     ) -> Result<Vec<SourceChange>, SourceError> {
         self.ensure_current(context.scan.generation())?;
-        if scan::is_git_metadata(relative) {
+        if scan::is_git_metadata(relative) || self.rules.excludes(Path::new(relative.as_str())) {
             return Ok(Vec::new());
         }
         let absolute = relative.resolve(&self.root);
@@ -265,7 +323,7 @@ impl SourceTracker {
             return Ok(remove_scope(&mut self.state.lock(), relative));
         }
         if metadata.is_dir() {
-            let files = scan::scan(&context.scan, &absolute)?;
+            let files = scan::scan(&context.scan, &absolute, None)?;
             return Ok(apply_directory(&mut self.state.lock(), relative, files));
         }
         self.reconcile_file_locked(context, relative)

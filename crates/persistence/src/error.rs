@@ -38,6 +38,9 @@ pub enum PersistenceError {
     /// Нарушены ограничения формата рабочей области.
     #[error("Недопустимая рабочая область: {0}")]
     WorkspaceData(&'static str),
+    /// Сканер отклонил шаблоны исключений проекта.
+    #[error("Недопустимые шаблоны исключений: {0}")]
+    InvalidExclusions(#[source] codeview_source::SourceError),
     /// Не удалось прочитать или сохранить локальную рабочую область.
     #[error("Ошибка доступа к рабочей области: {0}")]
     WorkspaceIo(#[from] std::io::Error),
