@@ -10,6 +10,7 @@ license.workspace = true
 codeview-model.workspace = true
 codeview-source.workspace = true
 futures.workspace = true
+globset = "0.4.19"
 gpui-kit.workspace = true
 ignore.workspace = true
 nucleo.workspace = true

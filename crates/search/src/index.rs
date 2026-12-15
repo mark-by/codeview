@@ -1,5 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+mod scan;
+
+pub use scan::{CodeGroup, CodeResults, SearchProgress};
+
 use codeview_model::{DocumentRevision, FileId, Location, RelativePath};
 use codeview_source::{SourceChange, SourceFile, SourceSnapshot};
 
@@ -75,6 +79,39 @@ impl SearchIndex {
         Ok(())
     }
 
+    fn file_paths(&self) -> impl Iterator<Item = (&FileId, &String)> {
+        self.files
+            .iter()
+            .map(|(id, file)| (id, &file.normalized_path))
+            .chain(
+                self.tree_files
+                    .iter()
+                    .filter(|(id, _)| !self.files.contains_key(*id)),
+            )
+    }
+
+    fn folder_paths(&self) -> impl Iterator<Item = (&FolderId, &String)> {
+        self.folders
+            .iter()
+            .map(|(id, folder)| (id, &folder.normalized_path))
+            .chain(
+                self.tree_folders
+                    .iter()
+                    .filter(|(id, _)| !self.folders.contains_key(*id)),
+            )
+    }
+
+    /// Перечисляет файлы и папки с нормализованными путями, включая дерево без повторов.
+    pub fn paths(&self) -> impl Iterator<Item = (PathId, &str)> + '_ {
+        let files = self
+            .file_paths()
+            .map(|(id, path)| (PathId::File(id.clone()), path.as_str()));
+        let folders = self
+            .folder_paths()
+            .map(|(id, path)| (PathId::Folder(id.clone()), path.as_str()));
+        files.chain(folders)
+    }
+
     /// Ищет файлы и папки без учёта регистра, включая подстроки частичных путей.
     ///
     /// Ранжирование: точное имя, префикс имени, подстрока имени, подстрока пути.
@@ -84,38 +121,20 @@ impl SearchIndex {
             return SearchOutcome::EmptyQuery;
         }
         let query = normalize_query(query);
-        let files = self
-            .files
-            .iter()
-            .map(|(id, file)| (id, &file.normalized_path))
-            .chain(
-                self.tree_files
-                    .iter()
-                    .filter(|(id, _)| !self.files.contains_key(*id)),
-            )
-            .filter_map(|(id, path)| {
-                rank_path(path, &query).map(|rank| RankedPath {
-                    id: PathId::File(id.clone()),
-                    normalized_path: path,
-                    rank,
-                })
-            });
-        let folders = self
-            .folders
-            .iter()
-            .map(|(id, folder)| (id, &folder.normalized_path))
-            .chain(
-                self.tree_folders
-                    .iter()
-                    .filter(|(id, _)| !self.folders.contains_key(*id)),
-            )
-            .filter_map(|(id, path)| {
-                rank_path(path, &query).map(|rank| RankedPath {
-                    id: PathId::Folder(id.clone()),
-                    normalized_path: path,
-                    rank,
-                })
-            });
+        let files = self.file_paths().filter_map(|(id, path)| {
+            rank_path(path, &query).map(|rank| RankedPath {
+                id: PathId::File(id.clone()),
+                normalized_path: path,
+                rank,
+            })
+        });
+        let folders = self.folder_paths().filter_map(|(id, path)| {
+            rank_path(path, &query).map(|rank| RankedPath {
+                id: PathId::Folder(id.clone()),
+                normalized_path: path,
+                rank,
+            })
+        });
         let mut matches: Vec<_> = files.chain(folders).collect();
         matches.sort_by(|left, right| {
             left.rank

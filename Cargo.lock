@@ -1255,6 +1255,7 @@ dependencies = [
  "codeview-model",
  "codeview-source",
  "futures",
+ "globset",
  "gpui-kit",
  "ignore",
  "nucleo",

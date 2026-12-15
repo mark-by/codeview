@@ -1,4 +1,6 @@
-use codeview_model::{ByteOffset, FileId, Location, TextRange};
+use std::ops::Range;
+
+use codeview_model::{ByteOffset, DocumentRevision, FileId, Location, TextRange};
 use codeview_source::SourceFile;
 
 use crate::SearchError;
@@ -12,6 +14,7 @@ pub(super) enum IndexedContent {
 
 #[derive(Debug)]
 pub(super) struct IndexedText {
+    revision: DocumentRevision,
     text: Box<str>,
     line_starts: Box<[u32]>,
 }
@@ -44,14 +47,20 @@ impl LineNumber {
     }
 }
 
-/// Одно непересекающееся literal-совпадение в исходном файле.
+/// Одно непересекающееся совпадение в конкретной версии исходного файла.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeMatch {
+    revision: DocumentRevision,
     location: Location,
     line: LineNumber,
 }
 
 impl CodeMatch {
+    /// Возвращает версию текста, к которой относится диапазон.
+    pub const fn revision(&self) -> DocumentRevision {
+        self.revision
+    }
+
     /// Возвращает файл и полуоткрытый байтовый диапазон совпадения.
     pub const fn location(&self) -> &Location {
         &self.location
@@ -82,6 +91,7 @@ impl IndexedContent {
             line_starts.push(next);
         }
         Self::Text(IndexedText {
+            revision: file.revision(),
             text: Box::from(text),
             line_starts: line_starts.into_boxed_slice(),
         })
@@ -119,6 +129,41 @@ impl IndexedText {
         LineNumber::from_index(line_index)
     }
 
+    pub(super) fn snippet(&self, hit: &CodeMatch) -> Option<&str> {
+        if self.revision != hit.revision {
+            return None;
+        }
+        let line = usize::try_from(hit.line.get()).ok()?;
+        let start = usize::try_from(*self.line_starts.get(line.checked_sub(1)?)?).ok()?;
+        let end = match self.line_starts.get(line) {
+            Some(next) => usize::try_from(*next).ok()?,
+            None => self.text.len(),
+        };
+        Some(self.text.get(start..end)?.trim_end_matches(['\r', '\n']))
+    }
+
+    pub(super) fn ranges(&self, query: &crate::CodeQuery) -> impl Iterator<Item = Range<usize>> {
+        query
+            .pattern()
+            .find_iter(&self.text)
+            .map(|found| found.range())
+    }
+
+    pub(super) fn hit(&self, file: &FileId, bytes: Range<usize>) -> CodeMatch {
+        let start = ByteOffset::new(byte_offset(bytes.start));
+        let end = ByteOffset::new(byte_offset(bytes.end));
+        #[expect(
+            clippy::expect_used,
+            reason = "поиск возвращает неубывающие границы совпадения"
+        )]
+        let range = TextRange::new(start, end).expect("диапазон совпадения должен быть валидным");
+        CodeMatch {
+            revision: self.revision,
+            location: Location::new(file.clone(), range),
+            line: self.line_at(start),
+        }
+    }
+
     pub(crate) fn search(&self, file: &FileId, query: &str) -> Vec<CodeMatch> {
         self.text
             .match_indices(query)
@@ -129,18 +174,7 @@ impl IndexedText {
                     reason = "конец совпадения принадлежит уже проверенному тексту"
                 )]
                 let end = end.expect("диапазон совпадения должен существовать");
-                let start = byte_offset(start);
-                let range =
-                    TextRange::new(ByteOffset::new(start), ByteOffset::new(byte_offset(end)));
-                #[expect(
-                    clippy::expect_used,
-                    reason = "literal-совпадение всегда имеет неубывающий диапазон"
-                )]
-                let range = range.expect("диапазон совпадения должен быть валидным");
-                CodeMatch {
-                    location: Location::new(file.clone(), range),
-                    line: self.line_at(range.start()),
-                }
+                self.hit(file, start..end)
             })
             .collect()
     }
