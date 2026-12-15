@@ -55,9 +55,11 @@ pub(super) fn render(view: &CanvasView, window: &Window, cx: &Context<'_, Canvas
                         folder_target(div().child(part.to_owned()), (folder, count - i - 1), cx)
                     }));
                     folder_target(
-                        label
-                            .bg(theme.secondary)
-                            .child(render_label(node, text, cx)),
+                        label.bg(theme.secondary).child(render_label(
+                            node,
+                            (text, view.diff_visible()),
+                            cx,
+                        )),
                         (folder, count),
                         cx,
                     )

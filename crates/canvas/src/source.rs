@@ -140,6 +140,8 @@ pub struct SourceExcerpt {
     visual_rows: Box<[visual_rows::Row]>,
     line_offsets: Box<[usize]>,
     changes: Box<[(Range<usize>, LineChange)]>,
+    change_counts: (usize, usize),
+    new_file: bool,
     pub(crate) blocks: Box<[crate::CodeBlock]>,
 }
 
@@ -175,6 +177,8 @@ impl SourceExcerpt {
             visual_rows: visual_rows.into(),
             line_offsets: Box::default(),
             changes: Box::default(),
+            change_counts: (0, 0),
+            new_file: false,
             blocks: Box::default(),
         }
     }
@@ -199,7 +203,9 @@ impl SourceExcerpt {
         Some((entry.line, offset, line))
     }
 
-    pub(crate) fn line_offset(&self, index: usize) -> Option<usize> {
+    /// Смещение начала логической строки в байтах UTF-8. Индекс строки начинается с нуля.
+    /// Возвращает `None`, если строка вне исходника или смещения не были подготовлены.
+    pub fn line_offset(&self, index: usize) -> Option<usize> {
         let (_, starts) = self.line_offsets.split_last()?;
         starts.get(index).copied()
     }
@@ -240,6 +246,24 @@ impl SourceExcerpt {
         starts
             .partition_point(|&start| start <= byte)
             .checked_sub(1)
+    }
+
+    /// Задаёт счётчики добавленных и удалённых строк и признак нового файла.
+    #[must_use]
+    pub const fn with_change_counts(mut self, counts: (usize, usize), new_file: bool) -> Self {
+        self.change_counts = counts;
+        self.new_file = new_file;
+        self
+    }
+
+    /// Возвращает число добавленных и удалённых строк относительно Git HEAD.
+    pub const fn change_counts(&self) -> (usize, usize) {
+        self.change_counts
+    }
+
+    /// Проверяет, отсутствовал ли файл в Git HEAD.
+    pub const fn is_new_file(&self) -> bool {
+        self.new_file
     }
 
     /// Заменяет метки строк. Диапазоны должны идти по порядку, без пересечений.

@@ -43,7 +43,11 @@ fn is_overview(graph_zoom: Option<f32>, font_size: Pixels) -> bool {
 
 pub(crate) fn render_node(
     node: &RenderNode,
-    (targets, highlight): (Option<&CodeTargets>, Option<crate::navigation::Highlight>),
+    (targets, highlight, diff_visible): (
+        Option<&CodeTargets>,
+        Option<crate::navigation::Highlight>,
+        bool,
+    ),
     cx: &App,
 ) -> impl IntoElement + 'static {
     let bounds = node.bounds();
@@ -51,7 +55,7 @@ pub(crate) fn render_node(
         NodeId::File(file) => Some(crate::palette::file_colour(file.path().as_str())),
         NodeId::Folder(_) => None,
     };
-    let (border, background) = node_colors(node, file_colour, cx);
+    let (border, background) = node_colors(node, (file_colour, diff_visible), cx);
     let zoom = node.graph_zoom.unwrap_or(1.0);
     let card = div()
         .id(node_element_id(node.id()))
@@ -82,6 +86,7 @@ pub(crate) fn render_node(
                 highlight,
                 zoom,
                 file_colour,
+                diff_visible,
             },
             card,
             cx,
@@ -90,22 +95,32 @@ pub(crate) fn render_node(
         card.flex()
             .flex_col()
             .when(node.detail() != NodeDetail::Block, |card| {
-                card.child(render_label(node, node.label().to_owned(), cx))
+                card.child(render_label(
+                    node,
+                    (node.label().to_owned(), diff_visible),
+                    cx,
+                ))
             })
             .when_some(
                 node.source.as_ref().map(std::sync::Arc::clone),
-                |card, source| card.child(crate::card_source::render(source, None, cx)),
+                |card, source| {
+                    card.child(crate::card_source::render(source, (None, diff_visible), cx))
+                },
             )
     }
 }
 
-fn node_colors(node: &RenderNode, file_colour: Option<Hsla>, cx: &App) -> (Hsla, Hsla) {
+fn node_colors(
+    node: &RenderNode,
+    (file_colour, diff_visible): (Option<Hsla>, bool),
+    cx: &App,
+) -> (Hsla, Hsla) {
     let border = if node.is_selected() {
         cx.theme().selection
     } else {
         match node.id() {
             NodeId::File(_) => file_colour.unwrap_or(cx.theme().border),
-            NodeId::Folder(_) if node.is_dirty_folder() => cx.theme().success,
+            NodeId::Folder(_) if diff_visible && node.is_dirty_folder() => cx.theme().success,
             NodeId::Folder(_) if is_overview(node.graph_zoom, cx.theme().mono_font_size) => {
                 cx.theme().muted_foreground
             }
@@ -126,6 +141,7 @@ struct GraphContent<'a> {
     targets: Option<&'a CodeTargets>,
     zoom: f32,
     file_colour: Option<Hsla>,
+    diff_visible: bool,
 }
 
 fn render_graph_contents(
@@ -139,6 +155,7 @@ fn render_graph_contents(
         targets,
         zoom,
         file_colour,
+        diff_visible,
     } = content;
     let NodeId::File(file) = node.id() else {
         return card;
@@ -151,20 +168,33 @@ fn render_graph_contents(
     card.flex().flex_col().when_some(
         node.source.as_ref().map(std::sync::Arc::clone),
         |card, source| {
+            let summary = (diff_visible && !strips)
+                .then(|| change_summary(&source, cx))
+                .flatten();
             let targets = targets
                 .filter(|_| !strips)
                 .map(|targets| (file.clone(), targets.clone()));
+            let graph = crate::card_source::GraphSource {
+                highlight,
+                zoom,
+                strips,
+                targets,
+                dependency_rows: node.dependency_rows.as_ref().map(std::sync::Arc::clone),
+            };
             card.child(crate::card_source::render(
                 source,
-                Some(crate::card_source::GraphSource {
-                    highlight,
-                    zoom,
-                    strips,
-                    targets,
-                    dependency_rows: node.dependency_rows.as_ref().map(std::sync::Arc::clone),
-                }),
+                (Some(graph), diff_visible),
                 cx,
             ))
+            .when_some(summary, |card, summary| {
+                card.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right(rems(LABEL_INSET_REMS))
+                        .child(summary),
+                )
+            })
         },
     )
 }
@@ -184,9 +214,14 @@ pub(super) fn label_width(node: &RenderNode, title: Pixels, rem: Pixels) -> Pixe
 
 pub(super) fn render_label(
     node: &RenderNode,
-    title: impl IntoElement + 'static,
+    (title, diff_visible): (impl IntoElement + 'static, bool),
     cx: &App,
 ) -> impl IntoElement + 'static {
+    let summary = node
+        .source
+        .as_ref()
+        .filter(|_| diff_visible && node.graph_zoom.is_none())
+        .and_then(|source| change_summary(source, cx));
     h_flex()
         .w_full()
         .h(rems(HEADER_REMS))
@@ -199,7 +234,7 @@ pub(super) fn render_label(
         .text_size(rems(LABEL_REMS))
         .line_height(rems(1.25))
         .when(matches!(node.id(), NodeId::Folder(_)), |element| {
-            let title_colour = if node.is_dirty_folder() {
+            let title_colour = if diff_visible && node.is_dirty_folder() {
                 cx.theme().success
             } else {
                 cx.theme().muted_foreground
@@ -222,6 +257,31 @@ pub(super) fn render_label(
                 .whitespace_nowrap()
                 .child(title),
         )
+        .when_some(summary, |header, summary| {
+            header.justify_between().child(summary)
+        })
+}
+
+fn change_summary(source: &crate::SourceExcerpt, cx: &App) -> Option<Div> {
+    let (added, removed) = source.change_counts();
+    let new_file = source.is_new_file();
+    (added > 0 || removed > 0 || new_file).then(|| {
+        let theme = cx.theme();
+        h_flex()
+            .h(rems(HEADER_REMS))
+            .flex_none()
+            .gap(rems(LABEL_INSET_REMS))
+            .text_size(rems(LABEL_REMS))
+            .when(added > 0, |row| {
+                row.child(div().text_color(theme.success).child(format!("+{added}")))
+            })
+            .when(removed > 0, |row| {
+                row.child(div().text_color(theme.danger).child(format!("−{removed}")))
+            })
+            .when(new_file, |row| {
+                row.child(div().text_color(theme.success).child("New"))
+            })
+    })
 }
 
 fn node_element_id(id: &NodeId) -> ElementId {

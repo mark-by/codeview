@@ -181,6 +181,7 @@ struct CardSource {
     zoom: f32,
     strips: bool,
     graph: bool,
+    diff_visible: bool,
     font: Font,
     font_size: Pixels,
     targets: Option<(FileId, CodeTargets)>,
@@ -225,26 +226,32 @@ impl CardSource {
             clip: geometry.code_clip(),
         };
         let theme = cx.theme();
-        let (added, modified, number_ink) = (theme.success, theme.info, theme.muted_foreground);
+        let number_ink = theme.muted_foreground;
         let rows = geometry.visible_rows();
+        if self.diff_visible {
+            self.paint_changes((&mut frame, &geometry, rows.clone()), (window, cx));
+        }
         frame
             .marks
             .extend(self.dependency_marks(&geometry, rows.clone()));
-        if geometry.marker(rows.clone()).size.width > px(0.0) {
-            for (range, change) in self.source.line_change_runs(rows.clone()) {
-                let color = match change {
-                    LineChange::Added => added,
-                    LineChange::Modified => modified,
-                };
-                frame.marks.push((geometry.marker(range), color));
-            }
-        }
         let visible = if self.strips {
             geometry.strip_rows(rows, window.scale_factor())
         } else {
             rows.step_by(1)
         };
         for index in visible {
+            if !self.strips && geometry.numbers_visible() {
+                let number = index.saturating_add(1).to_string();
+                let run = text_run(&self.font, number_ink, number.len());
+                let number =
+                    window
+                        .text_system()
+                        .shape_line(number.into(), self.font_size, &[run], None);
+                frame.numbers.push(TextRow {
+                    origin: geometry.number_origin(index, number.width),
+                    shaped: number,
+                });
+            }
             let mut code = geometry.code_row(index);
             let (offset, line) = if self.graph {
                 let pages = self.source.pages(index);
@@ -305,18 +312,6 @@ impl CardSource {
                 );
                 continue;
             }
-            if geometry.numbers_visible() {
-                let number = (index + 1).to_string();
-                let run = text_run(&self.font, number_ink, number.len());
-                let number =
-                    window
-                        .text_system()
-                        .shape_line(number.into(), self.font_size, &[run], None);
-                frame.numbers.push(TextRow {
-                    origin: geometry.number_origin(index, number.width),
-                    shaped: number,
-                });
-            }
             if !code.intersects(&frame.clip)
                 || (line.spans().is_empty() && self.highlight.is_none_or(|hit| hit.row != index))
             {
@@ -371,6 +366,48 @@ impl CardSource {
             });
         }
         frame
+    }
+
+    fn paint_changes(
+        &self,
+        (frame, geometry, rows): (&mut Frame, &SourceGeometry, Range<usize>),
+        (window, cx): (&Window, &App),
+    ) {
+        let theme = cx.theme();
+        for (range, change) in self.source.line_change_runs(rows) {
+            let (glyph, color) = match change {
+                LineChange::Added => ("+", theme.success),
+                LineChange::Modified => ("~", theme.info),
+            };
+            let bounds = if self.strips {
+                geometry.marker(range.clone())
+            } else {
+                geometry.change_mark(range.clone())
+            };
+            if bounds.size.width > px(0.0) && bounds.size.height > px(0.0) {
+                frame.marks.push((
+                    bounds,
+                    if self.strips {
+                        color
+                    } else {
+                        color.opacity(0.24)
+                    },
+                ));
+            }
+            if !self.strips && geometry.numbers_visible() {
+                let run = text_run(&self.font, color, glyph.len());
+                let line =
+                    window
+                        .text_system()
+                        .shape_line(glyph.into(), self.font_size, &[run], None);
+                for index in range {
+                    frame.numbers.push(TextRow {
+                        origin: geometry.change_marker_origin(index),
+                        shaped: line.clone(),
+                    });
+                }
+            }
+        }
     }
 
     fn dependency_marks<'a>(
@@ -449,7 +486,7 @@ pub(super) struct GraphSource {
 
 pub(super) fn render(
     source: Arc<SourceExcerpt>,
-    graph: Option<GraphSource>,
+    (graph, diff_visible): (Option<GraphSource>, bool),
     cx: &App,
 ) -> impl IntoElement {
     let is_graph = graph.is_some();
@@ -472,6 +509,7 @@ pub(super) fn render(
         zoom,
         strips,
         graph: is_graph,
+        diff_visible,
         font: font(cx.theme().mono_font_family.clone()),
         font_size: cx.theme().mono_font_size * zoom,
         targets,

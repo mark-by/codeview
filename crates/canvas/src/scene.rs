@@ -60,6 +60,7 @@ pub struct CanvasVisibility {
     hidden_dependencies: BTreeSet<codeview_model::RootId>,
     workspace: Option<Arc<crate::WorkspaceVisibility>>,
     hidden: Arc<BTreeSet<String>>,
+    changed_files: Option<Arc<BTreeSet<FileId>>>,
     root_hidden: bool,
 }
 
@@ -88,6 +89,11 @@ impl CanvasVisibility {
     /// Исключает линии проекта до построения индекса пучков.
     pub fn hide_dependencies(&mut self, root: codeview_model::RootId) {
         self.hidden_dependencies.insert(root);
+    }
+
+    /// Оставляет в графе только указанные файлы, не меняя `TreeMap` и остальные фильтры.
+    pub fn only_changed(&mut self, files: Arc<BTreeSet<FileId>>) {
+        self.changed_files = Some(files);
     }
 
     /// Проверяет путь и всех его родителей по границам компонентов.
@@ -329,13 +335,15 @@ impl CanvasScene {
             return Ok(false);
         }
         let options = match self.mode {
-            CanvasMode::Graph => {
-                projection_options(self.graph.files().keys(), state, &self.visibility)
-            }
+            CanvasMode::Graph => projection_options(
+                self.graph.files().keys(),
+                state,
+                (&self.visibility, self.visibility.changed_files.as_deref()),
+            ),
             CanvasMode::TreeMap => projection_options(
                 self.graph.files().keys().chain(self.inventory.keys()),
                 state,
-                &self.visibility,
+                (&self.visibility, None),
             ),
         };
         if options != self.projection_options
@@ -462,14 +470,16 @@ impl From<LayoutError> for CanvasSceneError {
 fn projection_options<'a>(
     files: impl Iterator<Item = &'a FileId>,
     state: &CanvasState,
-    visibility: &CanvasVisibility,
+    (visibility, changed): (&CanvasVisibility, Option<&BTreeSet<FileId>>),
 ) -> ProjectionOptions {
     let mut options = ProjectionOptions::default();
     for file in files {
-        if visibility.workspace.as_ref().map_or_else(
-            || visibility.hides(file.path().as_str()),
-            |workspace| workspace.hides(file.root(), file.path().as_str()),
-        ) || (state.filters().layout().code_files_only() && !is_code(file))
+        if changed.is_some_and(|files| !files.contains(file))
+            || visibility.workspace.as_ref().map_or_else(
+                || visibility.hides(file.path().as_str()),
+                |workspace| workspace.hides(file.root(), file.path().as_str()),
+            )
+            || (state.filters().layout().code_files_only() && !is_code(file))
         {
             options.set_file_in_layout(file.clone(), false);
             continue;

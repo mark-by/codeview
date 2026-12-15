@@ -48,6 +48,7 @@ pub(super) enum SourceRows {
 pub(super) struct SourceGeometry {
     content: Bounds<Pixels>,
     clip: Bounds<Pixels>,
+    card_left: Pixels,
     card_right: Pixels,
     row: Pixels,
     row_limit: usize,
@@ -89,6 +90,7 @@ impl SourceGeometry {
         Self {
             content,
             clip,
+            card_left: bounds.left(),
             card_right: bounds.right(),
             row,
             row_limit,
@@ -178,6 +180,18 @@ impl SourceGeometry {
         .intersect(&self.clip)
     }
 
+    pub(super) fn change_mark(&self, rows: Range<usize>) -> Bounds<Pixels> {
+        Bounds::from_corners(
+            point(self.card_left, self.y(rows.start)),
+            point(self.card_right, self.y(rows.end).min(self.content.bottom())),
+        )
+        .intersect(&self.clip)
+    }
+
+    pub(super) fn change_marker_origin(&self, index: usize) -> Point<Pixels> {
+        point(self.number_right, self.y(index))
+    }
+
     pub(super) fn number_origin(&self, index: usize, width: Pixels) -> Point<Pixels> {
         point(self.number_right - width, self.y(index))
     }
@@ -191,6 +205,39 @@ impl SourceGeometry {
 mod tests {
     use super::{SourceGeometry, SourceRows};
     use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn changes_background_and_gutter_glyph_share_the_logical_code_row() {
+        let body = Bounds::new(point(px(10.), px(20.)), size(px(400.), px(150.)));
+        let geometry = SourceGeometry::new(
+            body,
+            body,
+            px(16.),
+            px(8.),
+            SourceRows::Edit {
+                count: 6,
+                zoom: 1.0,
+            },
+        );
+        let row = 2;
+        let glyph_width = px(6.);
+
+        let code = geometry.code_row(row);
+        let background = geometry.change_mark(row..row + 1);
+        let number = geometry.number_origin(row, glyph_width);
+        let glyph = geometry.change_marker_origin(row);
+
+        assert_eq!(
+            background,
+            Bounds::from_corners(
+                point(body.left(), code.top()),
+                point(body.right(), code.bottom()),
+            ),
+        );
+        assert_eq!(glyph.y, number.y);
+        assert!(glyph.x >= number.x + glyph_width);
+        assert!(glyph.x + glyph_width <= code.left());
+    }
 
     #[test]
     fn dependency_marks_cover_line_numbers_and_clip_to_viewport() {

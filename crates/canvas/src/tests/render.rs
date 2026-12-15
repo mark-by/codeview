@@ -26,6 +26,107 @@ use crate::{
 mod context;
 mod navigation;
 
+#[test]
+fn changes_toggle_preserves_camera_and_wrapped_fragment_geometry() {
+    let file = file("main.rs");
+    let text = format!("head\n{}tail", "a".repeat(150));
+    let source = SourceExcerpt::new(&text)
+        .with_change_counts((1, 1), false)
+        .with_line_change_runs(vec![(1..2, crate::LineChange::Modified)]);
+    let mut delta = GraphDelta::default();
+    delta.set_file(
+        file.clone(),
+        FileGraph::new(ByteSize::new(1), BTreeMap::new()),
+    );
+    let mut graph = StaticGraph::default();
+    graph.apply(GraphRevision::INITIAL, delta).unwrap();
+    let sources = [(file.clone(), Arc::new(source))].into();
+    let scene = CanvasScene::new(Arc::new(graph), sources, Viewport::new(1024., 768.)).unwrap();
+    let geometry = Rc::new(Cell::new(None));
+    let observed = Rc::clone(&geometry);
+    let (mut app, handle, view) =
+        open_configured_canvas((scene, CanvasState::default()), None, move |canvas| {
+            canvas.with_code_targets(move |_, row, _| {
+                if row.index() == 1 {
+                    observed.set(Some((row.fragment_offset(), row.glyph_bounds(0..1))));
+                }
+                vec![]
+            })
+        });
+    app.update_window(handle, |_, window, cx| {
+        let start = u32::try_from(text.find("tail").unwrap()).unwrap();
+        let range = TextRange::new(ByteOffset::new(start), ByteOffset::new(start + 4)).unwrap();
+        let hit = codeview_model::Location::new(file, range);
+        view.update(cx, |canvas, cx| canvas.reveal_location(&hit, cx));
+        window.render_frame(cx);
+        let (fragment_offset, glyph) = geometry.get().expect("видимый фрагмент");
+        assert!(fragment_offset > 0);
+        assert!(glyph.is_some());
+        let camera = *view.read(cx).state().camera();
+        let snapshot = Arc::clone(view.read(cx).snapshot().unwrap());
+        assert!(!view.read(cx).diff_visible());
+
+        for enabled in [true, false] {
+            geometry.set(None);
+            view.update(cx, |canvas, cx| canvas.set_diff_visible(enabled, cx));
+            window.render_frame(cx);
+            let canvas = view.read(cx);
+            assert_eq!(canvas.diff_visible(), enabled);
+            assert_eq!(*canvas.state().camera(), camera);
+            assert!(Arc::ptr_eq(canvas.snapshot().unwrap(), &snapshot));
+            assert_eq!(geometry.get(), Some((fragment_offset, glyph)));
+        }
+    })
+    .expect("переключение Diff у длинной строки");
+}
+
+#[test]
+fn changes_filter_respects_hidden_paths_and_does_not_filter_tree_map() {
+    let Fixture {
+        scene,
+        state,
+        a,
+        b,
+        c,
+        ..
+    } = fixture(CanvasMode::Graph, true);
+    let mut visibility = crate::CanvasVisibility::new(&[c.path().clone()].into(), false);
+    visibility.only_changed(Arc::new([a.clone(), c.clone()].into()));
+    let viewport = Viewport::new(1024.0, 768.0);
+    let (mut app, _, view) = open_canvas(scene, state);
+    app.update(|cx| view.update(cx, |canvas, cx| canvas.set_visibility(visibility, cx)));
+    app.run_until_parked();
+
+    app.update(|cx| {
+        view.update(cx, |canvas, _| {
+            let scene = canvas.scene.as_mut().unwrap();
+            assert!(scene.node(&NodeId::File(a.clone())).is_some());
+            assert!(scene.node(&NodeId::File(b.clone())).is_none());
+            assert!(scene.node(&NodeId::File(c.clone())).is_none());
+            assert_eq!(scene.snapshot().edges().len(), 0);
+
+            scene.set_mode(CanvasMode::TreeMap);
+            scene.refresh(&canvas.state, viewport).unwrap();
+            assert!(scene.node(&NodeId::File(a)).is_some());
+            assert!(scene.node(&NodeId::File(b)).is_some());
+            assert!(scene.node(&NodeId::File(c)).is_none());
+        });
+    });
+}
+
+#[test]
+fn changes_metadata_keeps_counts_and_logical_rows_independent() {
+    let excerpt = SourceExcerpt::new("猫\r\nnew\nnext")
+        .with_change_counts((2, 1), false)
+        .with_line_change_runs(vec![(1..2, crate::LineChange::Added)]);
+
+    assert_eq!(excerpt.change_counts(), (2, 1));
+    assert!(!excerpt.is_new_file());
+    assert_eq!(excerpt.line_change(1), Some(crate::LineChange::Added));
+    assert_eq!(excerpt.line_offset(1), Some("猫\r\n".len()));
+    assert!(excerpt.with_change_counts((3, 0), true).is_new_file());
+}
+
 struct Fixture {
     scene: CanvasScene,
     state: CanvasState,

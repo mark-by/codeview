@@ -72,6 +72,7 @@ pub struct CanvasView {
     visibility_task: Option<Task<()>>,
     pending_visibility: Option<crate::CanvasVisibility>,
     auto_fit: bool,
+    diff_visible: bool,
 }
 
 impl std::fmt::Debug for CanvasView {
@@ -107,7 +108,21 @@ impl CanvasView {
             visibility_task: None,
             pending_visibility: None,
             auto_fit: true,
+            diff_visible: false,
         }
+    }
+
+    /// Показывает или скрывает Git-метки во всех карточках без перестройки сцены.
+    pub fn set_diff_visible(&mut self, enabled: bool, cx: &mut Context<'_, Self>) {
+        if self.diff_visible != enabled {
+            self.diff_visible = enabled;
+            cx.notify();
+        }
+    }
+
+    /// Проверяет, включены ли Git-метки на холсте.
+    pub const fn diff_visible(&self) -> bool {
+        self.diff_visible
     }
 
     /// Сохраняет масштаб файла, который давали две прежние боковые панели.
@@ -487,7 +502,7 @@ impl CanvasView {
                     .nodes()
                     .iter()
                     .filter(|node| is_backplate(node))
-                    .map(|node| render_node(node, (None, None), cx)),
+                    .map(|node| render_node(node, (None, None, self.diff_visible), cx)),
             )
             .child(self.edge_view.clone())
             .children(
@@ -496,7 +511,11 @@ impl CanvasView {
                     .iter()
                     .filter(|node| !is_backplate(node))
                     .map(|node| {
-                        let layers = (self.code_targets.as_ref(), self.highlight_for(node.id()));
+                        let layers = (
+                            self.code_targets.as_ref(),
+                            self.highlight_for(node.id()),
+                            self.diff_visible,
+                        );
                         render_node(node, layers, cx)
                     }),
             )
