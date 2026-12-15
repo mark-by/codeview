@@ -27,7 +27,7 @@ fn choose_menu_item(ui: &mut Ui, label: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn source_tree() -> anyhow::Result<(Ui, tempfile::TempDir)> {
+fn source_tree() -> anyhow::Result<(tempfile::TempDir, Ui)> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path().join("project");
     fs::create_dir_all(root.join("src"))?;
@@ -47,12 +47,13 @@ fn source_tree() -> anyhow::Result<(Ui, tempfile::TempDir)> {
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.status().is_terminal())
     });
-    Ok((ui, workspace))
+    // Rust уничтожает переменные в обратном порядке. Сначала закрываем окно с наблюдателем файлов.
+    Ok((workspace, ui))
 }
 
 #[test]
 fn clicking_names_focuses_file_then_folder_and_root_restores_fit() -> anyhow::Result<()> {
-    let (mut ui, _workspace) = source_tree()?;
+    let (_workspace, mut ui) = source_tree()?;
 
     ui.click("tree-name:src/lib.rs");
     let file_camera = ui.frame(|view, _, cx| {
@@ -94,7 +95,7 @@ fn clicking_names_focuses_file_then_folder_and_root_restores_fit() -> anyhow::Re
 
 #[test]
 fn repeated_hide_preserves_the_manual_exclusion_and_current_selection() -> anyhow::Result<()> {
-    let (mut ui, _workspace) = source_tree()?;
+    let (_workspace, mut ui) = source_tree()?;
     let hide_library = |ui: &mut Ui| {
         ui.cx.update(|cx| {
             ui.view
@@ -128,7 +129,7 @@ fn repeated_hide_preserves_the_manual_exclusion_and_current_selection() -> anyho
 
 #[test]
 fn hiding_the_last_visible_file_unchecks_its_mixed_folder() -> anyhow::Result<()> {
-    let (mut ui, _workspace) = source_tree()?;
+    let (_workspace, mut ui) = source_tree()?;
     ui.cx.update_window(ui.window, |_, window, cx| {
         let at = window.find("tree-name:src/lib.rs").bounds().center();
         window.pointer_down(at, MouseButton::Right, cx);
