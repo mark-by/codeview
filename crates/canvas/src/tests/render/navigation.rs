@@ -2,6 +2,157 @@ use super::*;
 use codeview_model::{Location, RootRevision};
 
 #[test]
+fn restore_view_resolves_hidden_source_before_layout_finishes() {
+    // Arrange: в предыдущем виде исходник скрыт.
+    let Fixture {
+        scene, state, a, ..
+    } = fixture(CanvasMode::Graph, true);
+    let expected = scene.source(&a).expect("видимый исходник").clone();
+    let (mut app, _, view) = open_canvas(scene, state);
+    let mut hidden = crate::CanvasVisibility::default();
+    hidden.hide_code(a.root());
+    app.update(|cx| view.update(cx, |canvas, cx| canvas.set_visibility(hidden, cx)));
+    app.run_until_parked();
+
+    app.update(|cx| {
+        view.update(cx, |canvas, cx| {
+            assert!(canvas.scene.as_ref().expect("сцена").source(&a).is_none());
+            assert!(canvas.is_fitted());
+
+            // Act: родитель запрашивает символ сразу после восстановления.
+            canvas.restore_view((crate::CanvasVisibility::default(), CanvasMode::Graph), cx);
+            let source = canvas.source_excerpt(&a).expect("загруженный исходник");
+
+            // Assert: для поиска доступно объявление из скрытого файла.
+            assert_eq!(source, &expected);
+        });
+    });
+}
+
+#[test]
+fn restore_view_observers_only_receive_saved_camera_and_mode() {
+    // Arrange: наблюдатель записывает каждое изменение холста.
+    let Fixture { scene, state, .. } = fixture(CanvasMode::Graph, true);
+    let (mut app, _, view) = open_canvas(scene, state);
+    let observations = app.update(|cx| {
+        cx.new(|cx| {
+            cx.observe(&view, |seen: &mut Vec<_>, canvas, cx| {
+                let canvas = canvas.read(cx);
+                seen.push((*canvas.state().camera(), canvas.mode()));
+            })
+            .detach();
+            Vec::new()
+        })
+    });
+
+    // Act: сохранённая камера отличается от общего плана обоих режимов.
+    let saved = app.update(|cx| {
+        view.update(cx, |canvas, cx| {
+            canvas
+                .state_mut()
+                .camera_mut()
+                .pan_by(CanvasDelta::new(73., 19.));
+            let camera = *canvas.state().camera();
+            canvas.restore_view(
+                (crate::CanvasVisibility::default(), CanvasMode::TreeMap),
+                cx,
+            );
+            camera
+        })
+    });
+    app.run_until_parked();
+
+    // Assert: ни одно уведомление не содержит прежний режим или временный масштаб.
+    app.update(|cx| {
+        let (first, rest) = observations
+            .read(cx)
+            .split_first()
+            .expect("уведомление GPUI");
+        assert_eq!(*first, (saved, CanvasMode::TreeMap));
+        assert!(rest.iter().all(|observed| observed == first));
+    });
+}
+
+#[test]
+fn restore_view_keeps_saved_state_after_background_layout_and_resize() {
+    // Arrange: до восстановления пользователь перешёл к строке другого файла.
+    let Fixture {
+        scene,
+        state,
+        a,
+        b,
+        src,
+        ..
+    } = fixture(CanvasMode::Graph, false);
+    let (mut app, _, view) = open_canvas(scene, state);
+    let saved = app.update(|cx| {
+        view.update(cx, |canvas, cx| {
+            canvas.reveal_location(&location(&a, 0, 3), cx);
+            assert!(canvas.has_navigation_highlight());
+            let state = canvas.state_mut();
+            state.selection_mut().replace_file(b.clone());
+            state
+                .filters_mut()
+                .display_mut()
+                .set_dependencies_visible(false);
+            state.camera_mut().pan_by(CanvasDelta::new(52., 31.));
+            let camera = *state.camera();
+
+            // Act: скрываем исходники и переключаем режим при восстановлении.
+            let mut visibility = crate::CanvasVisibility::default();
+            visibility.hide_code(a.root());
+            canvas.restore_view((visibility, CanvasMode::TreeMap), cx);
+            assert_eq!(canvas.mode(), CanvasMode::TreeMap);
+            assert!(!canvas.has_navigation_highlight());
+            camera
+        })
+    });
+    app.run_until_parked();
+
+    // Assert: новая сцена опубликована, а камера и выбор остались прежними.
+    app.update(|cx| {
+        view.update(cx, |canvas, cx| {
+            assert!(canvas.scene.as_ref().expect("сцена").source(&a).is_none());
+            canvas.resize_viewport(Viewport::new(800., 600.), cx);
+            assert_eq!(canvas.state().camera(), &saved);
+            assert_eq!(canvas.mode(), CanvasMode::TreeMap);
+            assert!(!canvas.has_navigation_highlight());
+            assert!(canvas.state().expansion().is_expanded(&src));
+            assert!(!canvas.state().filters().display().dependencies_visible());
+            assert!(canvas.state().selection().selected_files().eq([&b]));
+        });
+    });
+}
+
+#[test]
+fn restore_view_disables_auto_fit_even_when_saved_camera_matches_overview() {
+    // Arrange: сохранённая камера совпадает с общим планом.
+    let Fixture { scene, state, .. } = fixture(CanvasMode::Graph, true);
+    let (mut app, _, view) = open_canvas(scene, state);
+    let saved = app.update(|cx| {
+        view.update(cx, |canvas, cx| {
+            assert!(canvas.is_fitted());
+            let camera = *canvas.state().camera();
+
+            // Act: меняем размер до завершения раскладки.
+            canvas.restore_view((crate::CanvasVisibility::default(), CanvasMode::Graph), cx);
+            canvas.resize_viewport(Viewport::new(800., 600.), cx);
+            assert_eq!(canvas.state().camera(), &camera);
+            camera
+        })
+    });
+    app.run_until_parked();
+
+    // Assert: изменение размера не включает автоподбор масштаба.
+    app.update(|cx| {
+        view.update(cx, |canvas, cx| {
+            canvas.resize_viewport(Viewport::new(900., 700.), cx);
+            assert_eq!(canvas.state().camera(), &saved);
+        });
+    });
+}
+
+#[test]
 fn maximum_zoom_keeps_the_world_point_under_the_pointer() {
     // Arrange: указатель смещён от центра холста по обеим осям.
     let Fixture { scene, state, .. } = fixture(CanvasMode::Graph, true);

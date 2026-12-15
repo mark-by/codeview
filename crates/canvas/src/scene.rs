@@ -378,6 +378,10 @@ impl CanvasScene {
         if self.visibility.hidden_code.contains(&file.root()) {
             return None;
         }
+        self.source_excerpt(file)
+    }
+
+    pub(crate) fn source_excerpt(&self, file: &FileId) -> Option<&SourceExcerpt> {
         self.sources.get(file).map(AsRef::as_ref)
     }
 

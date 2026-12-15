@@ -71,6 +71,7 @@ pub struct CanvasView {
     bundle_wait: Option<(crate::index::PendingBand, Task<()>)>,
     visibility_task: Option<Task<()>>,
     pending_visibility: Option<crate::CanvasVisibility>,
+    auto_fit: bool,
 }
 
 impl std::fmt::Debug for CanvasView {
@@ -105,6 +106,7 @@ impl CanvasView {
             bundle_wait: None,
             visibility_task: None,
             pending_visibility: None,
+            auto_fit: true,
         }
     }
 
@@ -199,6 +201,31 @@ impl CanvasView {
         visibility: crate::CanvasVisibility,
         cx: &mut Context<'_, Self>,
     ) {
+        self.auto_fit = true;
+        self.prepare_visibility(visibility, cx);
+    }
+
+    /// Применяет режим и видимость после восстановления состояния через `state_mut`.
+    pub fn restore_view(
+        &mut self,
+        (visibility, mode): (crate::CanvasVisibility, CanvasMode),
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.navigation = None;
+        self.clear_pointer();
+        self.auto_fit = false;
+        if let Some(scene) = &mut self.scene {
+            scene.set_mode(mode);
+        }
+        self.prepare_visibility(visibility, cx);
+    }
+
+    /// Возвращает загруженный исходник для поиска символов, даже если код скрыт.
+    pub fn source_excerpt(&self, file: &FileId) -> Option<&crate::SourceExcerpt> {
+        self.scene.as_ref()?.source_excerpt(file)
+    }
+
+    fn prepare_visibility(&mut self, visibility: crate::CanvasVisibility, cx: &Context<'_, Self>) {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
@@ -222,7 +249,11 @@ impl CanvasView {
                         prepared.set_mode(view.mode());
                         view.clear_pointer();
                         view.scene = Some(prepared);
-                        view.fit_all(cx);
+                        if view.auto_fit {
+                            view.fit_all(cx);
+                        } else {
+                            view.refresh(cx);
+                        }
                     }
                     Err(error) => view.set_error(error.to_string(), cx),
                 }
@@ -269,8 +300,11 @@ impl CanvasView {
         }
     }
 
-    /// Совпадает ли текущий кадр с общим планом подготовленной сцены.
+    /// Следует ли сохранять общий план при изменении сцены или размера окна.
     pub fn is_fitted(&self) -> bool {
+        if !self.auto_fit {
+            return false;
+        }
         let Some(snapshot) = self.snapshot() else {
             return false;
         };
@@ -415,6 +449,7 @@ impl CanvasView {
 
     /// Вмещает всю сцену после изменения раскрытия папок.
     pub fn fit_all(&mut self, cx: &mut Context<'_, Self>) {
+        self.auto_fit = true;
         self.navigation = None;
         self.state.selection_mut().clear();
         self.state.camera_mut().fit();
