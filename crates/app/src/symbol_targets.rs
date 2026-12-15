@@ -1,4 +1,4 @@
-use codeview_canvas::{SourceLine, SyntaxRole};
+use codeview_canvas::{CodeBlock, SourceExcerpt, SourceLine, SyntaxRole};
 use codeview_model::{ByteOffset, FileId, SymbolId};
 
 use crate::symbols::SymbolClass;
@@ -11,6 +11,33 @@ pub(crate) struct SymbolTarget {
 }
 
 impl SymbolTarget {
+    pub(crate) fn declaration(
+        (file, document): (&FileId, &str),
+        source: &SourceExcerpt,
+        block: &CodeBlock,
+    ) -> Option<Self> {
+        let mut path = source
+            .ancestors(block)
+            .map(|outer| {
+                let name = outer.name_range();
+                document
+                    .get(name.start().get() as usize..name.end().get() as usize)
+                    .map(str::to_owned)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        path.reverse();
+        let class = if block.is_callable() {
+            SymbolClass::Function
+        } else {
+            SymbolClass::Type
+        };
+        Some(Self {
+            id: SymbolId::new(file.clone(), path).ok()?,
+            offset: block.name_range().start(),
+            class,
+        })
+    }
+
     pub(crate) const fn id(&self) -> &SymbolId {
         &self.id
     }

@@ -230,7 +230,13 @@ pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<Pr
             let text = std::str::from_utf8(source.content()).ok()?;
             let file = source.metadata().id().clone();
             documents.insert(file.clone(), Arc::from(text));
-            let mut source = SourceExcerpt::for_path(text, file.path().as_str());
+            let blocks = snapshot.symbol_blocks(&file).iter().map(|block| {
+                use codeview_analysis::SymbolKind;
+                let callable = matches!(block.kind(), SymbolKind::Function | SymbolKind::Method);
+                (block.range(), block.name_range(), callable)
+            });
+            let mut source =
+                SourceExcerpt::for_path(text, file.path().as_str()).with_blocks(blocks);
             if let Some(rows) = changes.remove(&file) {
                 source = source.with_line_change_runs(rows);
             }

@@ -15,6 +15,7 @@ mod settings;
 mod shell;
 mod snapshot;
 mod status;
+mod symbol_layer;
 mod symbol_overlay;
 mod symbol_panel;
 mod symbol_selection;

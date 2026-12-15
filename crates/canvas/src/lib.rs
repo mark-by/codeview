@@ -23,6 +23,7 @@ mod source;
 mod state;
 mod status;
 mod surface;
+mod symbol_blocks;
 mod view;
 
 pub use camera::{Camera, CanvasDelta};
@@ -37,6 +38,7 @@ pub(crate) use snapshot::Prepare;
 pub use snapshot::RenderSnapshot;
 pub use source::{LineChange, SourceExcerpt, SourceLine, SourceSpan, SyntaxRole};
 pub use state::{CanvasState, CanvasTool};
+pub use symbol_blocks::{BlockPressed, CodeBlock, CodeCard};
 pub use view::{CanvasStatus, CanvasView, bind_keys};
 
 #[cfg(test)]

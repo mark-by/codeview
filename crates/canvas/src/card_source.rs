@@ -14,7 +14,7 @@ mod geometry;
 mod tail;
 
 pub(crate) use geometry::{
-    BODY_INSETS, EDIT_DETAIL_ZOOM, EDIT_WIDTH, column_advance, edit_row_center, edit_size,
+    BODY_INSETS, EDIT_DETAIL_ZOOM, EDIT_ROW, EDIT_WIDTH, column_advance, edit_row_center, edit_size,
 };
 use geometry::{SourceGeometry, SourceRows};
 
@@ -25,12 +25,18 @@ pub(crate) type CodeTargets =
 #[derive(Debug)]
 pub struct CodeRow<'a> {
     index: usize,
+    excerpt: &'a SourceExcerpt,
     source: &'a SourceLine,
     line_offset: Option<usize>,
     fragment_offset: usize,
 }
 
 impl<'a> CodeRow<'a> {
+    /// Исходник с диапазонами объявлений той же ревизии.
+    pub const fn excerpt(&self) -> &'a SourceExcerpt {
+        self.excerpt
+    }
+
     /// Индекс строки с нуля в блоке исходника.
     pub const fn index(&self) -> usize {
         self.index
@@ -226,16 +232,24 @@ impl CardSource {
                     continue;
                 }
                 code.size.width = code.size.width.min(frame.clip.right() - code.left());
+                let cell = column
+                    .min(geometry.code_row(index).size.width / crate::source::TEXT_CELLS as f32);
+                if let Some(block) = self.source.block_at_row(index) {
+                    let columns = block.columns();
+                    let left = code.left() + cell * columns.start as f32;
+                    let right = code.right().min(code.left() + cell * columns.end as f32);
+                    if left < right {
+                        let bounds = Bounds::from_corners(
+                            point(left, code.top()),
+                            point(right, code.bottom()),
+                        );
+                        frame.marks.push((bounds, dependency_edge().opacity(0.42)));
+                    }
+                }
                 frame.marks.extend(
-                    run_rects(
-                        line,
-                        code,
-                        column.min(
-                            geometry.code_row(index).size.width / crate::source::TEXT_CELLS as f32,
-                        ),
-                    )
-                    .filter(|(rect, _)| clip.intersects(rect))
-                    .map(|(rect, class)| (rect, class.ink())),
+                    run_rects(line, code, cell)
+                        .filter(|(rect, _)| clip.intersects(rect))
+                        .map(|(rect, class)| (rect, class.ink())),
                 );
                 continue;
             }
@@ -274,6 +288,7 @@ impl CardSource {
                         file,
                         CodeRow {
                             index,
+                            excerpt: &self.source,
                             source: line,
                             line_offset: self.source.line_offset(index),
                             fragment_offset: offset,

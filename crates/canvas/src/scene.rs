@@ -250,6 +250,10 @@ impl CanvasScene {
         }
     }
 
+    pub(crate) fn source(&self, file: &FileId) -> Option<&SourceExcerpt> {
+        self.sources.get(file).map(AsRef::as_ref)
+    }
+
     pub(crate) fn file_at(&self, point: CanvasPoint, state: &CanvasState) -> Option<&FileId> {
         let (mode, expansion, filters) = self.layout_key.as_ref()?;
         if *mode != self.mode

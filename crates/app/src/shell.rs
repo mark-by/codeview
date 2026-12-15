@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-use codeview_canvas::CanvasView;
+use codeview_canvas::{BlockPressed, CanvasView};
 use codeview_commands::CommandRegistry;
 use codeview_lsp::{Language, ServerState};
 use codeview_persistence::{AppDirectories, WorkspaceSettings};
@@ -137,6 +137,9 @@ impl CodeView {
                 if matches!(event, InputEvent::Change) {
                     view.refresh_search(cx);
                 }
+            }),
+            cx.subscribe(&canvas, |view, _, event: &BlockPressed, cx| {
+                view.select_block(event, cx);
             }),
             cx.observe(&canvas, |view, _, cx| {
                 view.synchronize_symbol_selection(cx);

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use codeview_canvas::{CanvasMode, CodeRow, NodeDetail, SourceLine};
+use codeview_canvas::{BlockPressed, CanvasMode, CanvasTool, CodeRow, NodeDetail, SourceLine};
 use codeview_graph::NodeId;
 use codeview_lsp::QueryKind;
 use codeview_model::{FileId, SourceLocation};
@@ -9,10 +9,26 @@ use gpui_kit::*;
 
 use super::{
     shell::CodeView,
-    symbol_targets::{LineToken, line_start_offsets, line_tokens},
+    symbol_targets::{LineToken, SymbolTarget, line_start_offsets, line_tokens},
 };
 
 impl CodeView {
+    pub(super) fn select_block(&mut self, event: &BlockPressed, cx: &mut Context<'_, Self>) {
+        let file = event.file();
+        let Some(document) = self.documents.get(file) else {
+            return;
+        };
+        let Some(card) = self.canvas.read(cx).code_card(file) else {
+            return;
+        };
+        let source = card.source();
+        if let Some(block) = source.declaration(event.offset())
+            && let Some(target) = SymbolTarget::declaration((file, document), source, block)
+        {
+            self.select_symbol(target, event.additive(), cx);
+        }
+    }
+
     pub(super) fn render_map_symbol_targets(&self, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
         let canvas = self.canvas.read(cx);
         if canvas.mode() != CanvasMode::TreeMap {
@@ -45,7 +61,7 @@ impl CodeView {
             .collect()
     }
 
-    pub(super) fn render_answer_overlay(&self, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
+    pub(super) fn render_map_answers(&self, cx: &App) -> Vec<AnyElement> {
         let Some(snapshot) = self.canvas.read(cx).snapshot().cloned() else {
             return Vec::new();
         };
@@ -95,7 +111,11 @@ pub(super) fn graph_symbol_targets(
     let Some(owner_entity) = owner.upgrade() else {
         return Vec::new();
     };
-    let Some(document) = owner_entity.read(cx).documents.get(file) else {
+    let view = owner_entity.read(cx);
+    if view.canvas.read(cx).state().tool() != CanvasTool::Select {
+        return Vec::new();
+    }
+    let Some(document) = view.documents.get(file) else {
         return Vec::new();
     };
     let Some(line_offset) = row.line_offset() else {
@@ -125,9 +145,23 @@ pub(super) fn graph_symbol_targets(
             if cut_identifier(line, fragment, byte_len, &range) {
                 return None;
             }
-            let element = symbol_target(target, owner, cx)
-                .size_full()
-                .into_any_element();
+            let target = row
+                .excerpt()
+                .declaration(target.offset())
+                .and_then(|block| SymbolTarget::declaration((file, document), row.excerpt(), block))
+                .unwrap_or(target);
+            let selected = view
+                .symbols
+                .state()
+                .selection()
+                .symbols()
+                .iter()
+                .any(|s| s.id().file() == file && s.offset() == target.offset());
+            let mut element = symbol_target(target, owner, cx).size_full();
+            if selected {
+                element = element.bg(cx.theme().foreground.opacity(0.52));
+            }
+            let element = element.into_any_element();
             Some((range, element))
         })
         .collect()
@@ -260,7 +294,7 @@ fn symbol_target(
         })
 }
 
-fn answer_color(kind: QueryKind, cx: &App) -> Hsla {
+pub(super) fn answer_color(kind: QueryKind, cx: &App) -> Hsla {
     match kind {
         QueryKind::Definition => cx.theme().primary,
         QueryKind::References => cx.theme().info,

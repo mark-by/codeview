@@ -18,6 +18,8 @@ use gpui_kit::{
 
 use crate::{CodeView, bind_keys, install_theme};
 
+mod symbol_click;
+
 const CHECKBOX: &str = "skip-project-gitignore";
 const IGNORED: &str = "a-generated/nested/value.js";
 const CODE: &str = "z-src/value.js";

@@ -140,6 +140,7 @@ pub struct SourceExcerpt {
     visual_rows: Box<[visual_rows::Row]>,
     line_offsets: Box<[usize]>,
     changes: Box<[(Range<usize>, LineChange)]>,
+    pub(crate) blocks: Box<[crate::CodeBlock]>,
 }
 
 impl SourceExcerpt {
@@ -174,6 +175,7 @@ impl SourceExcerpt {
             visual_rows: visual_rows.into(),
             line_offsets: Box::default(),
             changes: Box::default(),
+            blocks: Box::default(),
         }
     }
 

@@ -151,7 +151,7 @@ fn register_events(
             let point = local(event.position, bounds);
             if view
                 .update(cx, |canvas, cx| {
-                    canvas.pointer_down(point, event, cx);
+                    canvas.pointer_down((point, event, window), cx);
                 })
                 .is_ok()
             {

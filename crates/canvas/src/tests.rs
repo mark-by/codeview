@@ -4,6 +4,7 @@ mod folder_frames;
 mod gestures;
 mod layout;
 mod render;
+mod symbol_blocks;
 use codeview_model::{FileId, RelativePath, RootId, SymbolId};
 
 fn file(path: &str) -> FileId {

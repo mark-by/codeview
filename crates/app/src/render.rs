@@ -10,7 +10,7 @@ use super::{
 };
 
 impl Render for CodeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.trace_workspace("render", cx);
         div()
             .track_focus(&self.focus_handle)
@@ -63,7 +63,7 @@ impl Render for CodeView {
                             .overflow_hidden()
                             .child(self.canvas.clone())
                             .children(self.render_map_symbol_targets(cx))
-                            .children(self.render_answer_overlay(cx)),
+                            .children(self.render_symbol_layer(window, cx)),
                     )
                     .when(self.right_visible, |element| {
                         element.child(self.render_inspector(cx))

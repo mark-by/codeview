@@ -10,7 +10,7 @@ const LABEL_INSET_REMS: f32 = 0.5;
 const ICON_REMS: f32 = 0.75;
 const ICON_GAP_REMS: f32 = 0.25;
 const SOLID_FILE_SIDE: Pixels = px(12.0);
-const SOURCE_GLYPH_THRESHOLD: Pixels = px(7.0);
+pub(crate) const SOURCE_GLYPH_THRESHOLD: Pixels = px(7.0);
 
 #[derive(Debug, PartialEq, Eq)]
 enum FileLod {
@@ -19,10 +19,14 @@ enum FileLod {
     Text,
 }
 
+pub(crate) fn solid(bounds: CanvasRect) -> bool {
+    px(bounds.width().min(bounds.height())) < SOLID_FILE_SIDE
+}
+
 fn file_lod(bounds: CanvasRect, font_size: Pixels) -> FileLod {
     // У длинного файла шрифт уже нечитаем, но цветные полосы ещё различимы.
     // Только экранный размер карточки определяет переход к сплошной заливке.
-    if px(bounds.width().min(bounds.height())) < SOLID_FILE_SIDE {
+    if solid(bounds) {
         FileLod::Solid
     } else if font_size < SOURCE_GLYPH_THRESHOLD {
         FileLod::Strips

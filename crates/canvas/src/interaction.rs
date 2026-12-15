@@ -52,24 +52,29 @@ impl CanvasView {
         (point, window): (Option<CanvasPoint>, &mut Window),
         cx: &mut Context<'_, Self>,
     ) {
-        self.pointer = point;
         let file = point
             .and_then(|point| self.scene.as_ref()?.snapshot().hit_test(point))
             .and_then(|node| match node {
                 NodeId::File(file) => Some(file),
                 NodeId::Folder(_) => None,
             });
-        if self.state.set_hovered_file(file) {
+        let changed_file = self.state.set_hovered_file(file);
+        if changed_file {
             self.prepare_frame(cx);
             // Строки импортов меняются вместе со snapshot, но hover не сохраняет вид.
             window.refresh();
+        } else if self.state.hovered_file().is_some() && self.pointer != point {
+            let metrics = self.block_metrics(window, cx);
+            if self.hovered_block(metrics) != point.and_then(|p| self.block_at(p, metrics)) {
+                window.refresh();
+            }
         }
+        self.pointer = point;
     }
 
     pub(crate) fn pointer_down(
         &mut self,
-        point: CanvasPoint,
-        event: &MouseDownEvent,
+        (point, event, window): (CanvasPoint, &MouseDownEvent, &Window),
         cx: &mut Context<'_, Self>,
     ) {
         if self.status() != CanvasStatus::Ready {
@@ -80,6 +85,13 @@ impl CanvasView {
             return;
         }
         if event.button != MouseButton::Left {
+            return;
+        }
+        if event.click_count == 1
+            && !event.modifiers.secondary(cx)
+            && let Some((file, block)) = self.block_at(point, self.block_metrics(window, cx))
+        {
+            cx.emit(crate::BlockPressed::new(file, block, event.modifiers.shift));
             return;
         }
         if event.modifiers.shift {
