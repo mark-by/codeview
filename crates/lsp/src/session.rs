@@ -182,7 +182,19 @@ impl Session {
     }
 
     pub(crate) async fn shutdown(&self) -> Result<(), LspError> {
+        let mut documents = self.documents.lock().await;
+        for (_, document) in documents.drain() {
+            if let Err(error) = self
+                .transport
+                .notify("textDocument/didClose", document.close())
+                .await
+            {
+                tracing::warn!(%error, "Не удалось закрыть документ перед остановкой сервера");
+                break;
+            }
+        }
         self.transport.shutdown().await?;
+        drop(documents);
         Ok(())
     }
 }

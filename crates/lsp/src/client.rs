@@ -6,7 +6,7 @@ use std::{
 };
 
 use codeview_model::{RootId, RootRevision};
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::{
     Language, LaunchProfile, LspError, ServerSession, ServerState, profile::standard_profiles,
@@ -22,55 +22,42 @@ struct ServerKey {
 #[derive(Debug)]
 struct ServerEntry {
     root: Arc<RootEntry>,
+    state: Mutex<ServerState>,
+    slot: AsyncMutex<ServerSlot>,
+}
+
+#[derive(Debug)]
+struct ServerSlot {
     profile: LaunchProfile,
-    state_tx: watch::Sender<ServerState>,
-    state_rx: watch::Receiver<ServerState>,
-    executable: Mutex<Option<PathBuf>>,
-    session: AsyncMutex<Option<Arc<Session>>>,
+    session: Option<Arc<Session>>,
+}
+
+impl ServerSlot {
+    fn ready(&self) -> ServerState {
+        ServerState::Ready {
+            executable: self.profile.program().to_path_buf(),
+        }
+    }
 }
 
 impl ServerEntry {
     fn new(root: Arc<RootEntry>, profile: LaunchProfile) -> Self {
-        let (state_tx, state_rx) = watch::channel(ServerState::NotInstalled);
         Self {
             root,
-            profile,
-            state_tx,
-            state_rx,
-            executable: Mutex::new(None),
-            session: AsyncMutex::new(None),
+            state: Mutex::new(ServerState::NotInstalled),
+            slot: AsyncMutex::new(ServerSlot {
+                profile,
+                session: None,
+            }),
         }
     }
 
     fn state(&self) -> ServerState {
-        self.state_rx.borrow().clone()
+        lock(&self.state).clone()
     }
 
     fn set_state(&self, state: ServerState) {
-        self.state_tx.send_modify(|current| *current = state);
-    }
-
-    async fn discover(&self) -> Result<(), LspError> {
-        if lock(&self.executable).is_some() {
-            return Ok(());
-        }
-        let discovered = self.profile.discover().await;
-        let mut executable = lock(&self.executable);
-        match discovered {
-            Some(path) => {
-                *executable = Some(path.clone());
-                self.set_state(ServerState::Ready { executable: path });
-                Ok(())
-            }
-            None => {
-                self.set_state(ServerState::NotInstalled);
-                Err(LspError::NotInstalled(self.profile.language()))
-            }
-        }
-    }
-
-    fn executable(&self) -> Option<PathBuf> {
-        lock(&self.executable).clone()
+        *lock(&self.state) = state;
     }
 }
 
@@ -110,6 +97,11 @@ impl LspClient {
         self
     }
 
+    /// Языки, для которых настроены профили запуска.
+    pub fn languages(&self) -> impl Iterator<Item = Language> + '_ {
+        self.profiles.keys().copied()
+    }
+
     /// Канонизирует и регистрирует существующий локальный каталог.
     ///
     /// # Errors
@@ -145,15 +137,14 @@ impl LspClient {
     /// Возвращает ошибку только для неизвестного корня.
     pub async fn state(&self, root: RootId, language: Language) -> Result<ServerState, LspError> {
         let entry = self.entry(root, language)?;
-        if entry.executable().is_none()
-            && matches!(
-                entry.state(),
-                ServerState::NotInstalled | ServerState::Ready { .. }
-            )
-        {
-            match entry.discover().await {
-                Ok(()) | Err(LspError::NotInstalled(_)) => {}
-                Err(error) => return Err(error),
+        if matches!(entry.state(), ServerState::NotInstalled) {
+            let mut slot = entry.slot.lock().await;
+            if matches!(entry.state(), ServerState::NotInstalled) {
+                match slot.profile.resolve().await {
+                    Ok(()) => entry.set_state(slot.ready()),
+                    Err(LspError::NotInstalled(_)) => {}
+                    Err(error) => return Err(error),
+                }
             }
         }
         Ok(entry.state())
@@ -170,20 +161,25 @@ impl LspClient {
         language: Language,
     ) -> Result<ServerSession, LspError> {
         let entry = self.entry(root, language)?;
-        if entry.executable().is_none() {
-            entry.discover().await?;
-        }
-        let mut slot = entry.session.lock().await;
-        if let Some(session) = slot.as_ref() {
+        let mut slot = entry.slot.lock().await;
+        if let Some(session) = &slot.session {
             return Ok(ServerSession::new(Arc::clone(session)));
         }
-        let executable = entry.executable().ok_or(LspError::NotInstalled(language))?;
-        let launch = LaunchProfile::new(language, executable, entry.profile.arguments().to_vec())?;
+        if let Err(error) = slot.profile.resolve().await {
+            entry.set_state(ServerState::NotInstalled);
+            return Err(error);
+        }
         entry.set_state(ServerState::Starting);
-        match Session::launch(Arc::clone(&entry.root), &launch, self.cache_dir.as_deref()).await {
+        match Session::launch(
+            Arc::clone(&entry.root),
+            &slot.profile,
+            self.cache_dir.as_deref(),
+        )
+        .await
+        {
             Ok(session) => {
                 let session = Arc::new(session);
-                *slot = Some(Arc::clone(&session));
+                slot.session = Some(Arc::clone(&session));
                 entry.set_state(ServerState::Running);
                 Ok(ServerSession::new(session))
             }
@@ -196,6 +192,38 @@ impl LspClient {
         }
     }
 
+    /// Меняет программу одного сервера. Для работающего сервера сначала
+    /// завершает инициализацию нового процесса, не трогая старый.
+    ///
+    /// # Errors
+    ///
+    /// При ошибке проверки или запуска сохраняет прежний профиль и сессию.
+    pub async fn replace(
+        &self,
+        (root, language): (RootId, Language),
+        program: PathBuf,
+    ) -> Result<(), LspError> {
+        let entry = self.entry(root, language)?;
+        let mut slot = entry.slot.lock().await;
+        let mut profile = LaunchProfile::local(language, program)?;
+        profile.resolve().await?;
+        if let Some(previous) = &slot.session {
+            let candidate =
+                Session::launch(Arc::clone(&entry.root), &profile, self.cache_dir.as_deref())
+                    .await?;
+            if let Err(error) = previous.shutdown().await {
+                tracing::warn!(%error, "Не удалось штатно завершить прежний языковой сервер");
+            }
+            slot.session = Some(Arc::new(candidate));
+        }
+        slot.profile = profile;
+        if slot.session.is_none() {
+            entry.set_state(slot.ready());
+        }
+        drop(slot);
+        Ok(())
+    }
+
     /// Выполняет `shutdown`/`exit`; следующий `connect` запустит новый процесс.
     ///
     /// # Errors
@@ -203,15 +231,13 @@ impl LspClient {
     /// Возвращает ошибку handshake shutdown, записи `exit` или ожидания процесса.
     pub async fn shutdown(&self, root: RootId, language: Language) -> Result<(), LspError> {
         let entry = self.entry(root, language)?;
-        let mut slot = entry.session.lock().await;
-        let Some(session) = slot.take() else {
+        let mut slot = entry.slot.lock().await;
+        let Some(session) = slot.session.take() else {
             return Ok(());
         };
         match session.shutdown().await {
             Ok(()) => {
-                if let Some(executable) = entry.executable() {
-                    entry.set_state(ServerState::Ready { executable });
-                }
+                entry.set_state(slot.ready());
                 Ok(())
             }
             Err(error) => {

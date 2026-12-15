@@ -37,6 +37,9 @@ pub enum LspError {
     /// Пустое имя программы не может быть запущено.
     #[error("language server program must not be empty")]
     EmptyProgram,
+    /// Относительный путь зависит от рабочего каталога процесса.
+    #[error("Укажите имя команды или абсолютный путь к серверу")]
+    RelativeProgram,
     /// Файл принадлежит другому корню сессии.
     #[error("document belongs to another workspace root: {0:?}")]
     WrongRoot(FileId),

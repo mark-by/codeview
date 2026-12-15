@@ -19,7 +19,7 @@ impl LaunchProfile {
     ///
     /// # Errors
     ///
-    /// Возвращает [`LspError::EmptyProgram`] для пустого пути программы.
+    /// Отклоняет пустые имена и относительные пути.
     pub fn new(
         language: Language,
         program: PathBuf,
@@ -27,6 +27,9 @@ impl LaunchProfile {
     ) -> Result<Self, LspError> {
         if program.as_os_str().is_empty() {
             return Err(LspError::EmptyProgram);
+        }
+        if !program.is_absolute() && program.file_name() != Some(program.as_os_str()) {
+            return Err(LspError::RelativeProgram);
         }
         Ok(Self {
             language,
@@ -59,6 +62,33 @@ impl LaunchProfile {
         }
     }
 
+    /// Выбирает конкретную программу со стандартными аргументами языка.
+    ///
+    /// # Errors
+    ///
+    /// Принимает только имя команды или абсолютный путь.
+    pub fn local(language: Language, program: PathBuf) -> Result<Self, LspError> {
+        let arguments = Self::standard(language).arguments.into_vec();
+        Self::new(language, program, arguments)
+    }
+
+    /// Находит программу без запуска и без раскрытия символических ссылок.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку, если программа отсутствует или не исполняется.
+    pub async fn verify(&self) -> Result<PathBuf, LspError> {
+        self.discover()
+            .await
+            .ok_or(LspError::NotInstalled(self.language))
+    }
+
+    pub(crate) async fn resolve(&mut self) -> Result<(), LspError> {
+        self.program = self.verify().await?;
+        self.standard = false;
+        Ok(())
+    }
+
     /// Возвращает язык, обслуживаемый профилем.
     pub const fn language(&self) -> Language {
         self.language
@@ -74,8 +104,8 @@ impl LaunchProfile {
         &self.arguments
     }
 
-    pub(crate) async fn discover(&self) -> Option<PathBuf> {
-        if self.program.components().count() != 1 {
+    async fn discover(&self) -> Option<PathBuf> {
+        if self.program.is_absolute() {
             return executable(&self.program).await;
         }
         let path = std::env::var_os("PATH");
@@ -87,7 +117,7 @@ impl LaunchProfile {
 }
 
 async fn find_in_path(path: &std::ffi::OsStr, program: &Path) -> Option<PathBuf> {
-    for directory in std::env::split_paths(path) {
+    for directory in std::env::split_paths(path).filter(|dir| dir.is_absolute()) {
         if let Some(found) = executable(&directory.join(program)).await {
             return Some(found);
         }
@@ -129,9 +159,8 @@ async fn configured_python_server(custom: &Path) -> Option<PathBuf> {
 async fn executable(path: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
 
-    let metadata = match tokio::fs::metadata(path).await {
-        Ok(metadata) => metadata,
-        Err(_) => return None,
+    let Ok(metadata) = tokio::fs::metadata(path).await else {
+        return None;
     };
     if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
         return None;
@@ -165,6 +194,24 @@ pub(crate) fn standard_profiles() -> HashMap<Language, LaunchProfile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lookup_ignores_relative_path_entries() -> std::io::Result<()> {
+        // Arrange: путь ведёт к существующей программе через текущий каталог.
+        let current = std::env::current_dir()?;
+        let relative: PathBuf = current.ancestors().map(|_| "..").collect();
+        let bin = relative.join("bin");
+        let program = Path::new("sh");
+        assert!(bin.join(program).is_file());
+
+        // Act: PATH не содержит абсолютных каталогов.
+        let resolved = find_in_path(bin.as_os_str(), program).await;
+
+        // Assert: клиент не должен искать сервер относительно cwd.
+        assert_eq!(resolved, None);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn python_override_requires_an_absolute_executable() -> std::io::Result<()> {
