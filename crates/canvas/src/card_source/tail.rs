@@ -19,10 +19,10 @@ pub(super) struct Tail {
 }
 
 impl Tail {
-    pub(super) fn new(cx: &App) -> Self {
+    pub(super) fn new(page: usize, cx: &App) -> Self {
         Self {
             focus: cx.focus_handle(),
-            page: 0,
+            page,
             reader: None,
         }
     }
@@ -61,10 +61,10 @@ impl LineParts {
         }
     }
 
-    pub(super) fn key(&self) -> ElementId {
+    pub(super) fn key(&self, page: Option<usize>) -> ElementId {
         // Новая ревизия документа не должна унаследовать старое поле копирования.
         ElementId::named_usize(
-            format!("tail-{}", self.line),
+            format!("tail-{}-{page:?}", self.line),
             Arc::as_ptr(&self.source) as usize,
         )
     }

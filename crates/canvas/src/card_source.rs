@@ -11,12 +11,15 @@ use crate::{
 };
 
 mod geometry;
+mod navigation;
 mod tail;
 
+use crate::navigation::Highlight;
 pub(crate) use geometry::{
     BODY_INSETS, EDIT_DETAIL_ZOOM, EDIT_ROW, EDIT_WIDTH, column_advance, edit_row_center, edit_size,
 };
 use geometry::{SourceGeometry, SourceRows};
+pub(crate) use navigation::match_span;
 
 type RenderTargets = dyn Fn(&FileId, CodeRow<'_>, &App) -> Vec<(Range<usize>, AnyElement)>;
 
@@ -173,6 +176,7 @@ impl TextRow {
 }
 
 struct CardSource {
+    highlight: Option<Highlight>,
     source: Arc<SourceExcerpt>,
     zoom: f32,
     strips: bool,
@@ -186,15 +190,7 @@ struct CardSource {
 impl CardSource {
     fn prepaint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Frame {
         let system = window.text_system();
-        let digit_advance = |ch| {
-            system
-                .advance(system.resolve_font(&self.font), self.font_size, ch)
-                .map_or(self.font_size * 0.6, |advance| advance.width)
-        };
-        let column = digit_advance(' ');
-        let digit = (b'0'..=b'9')
-            .map(|ch| digit_advance(char::from(ch)))
-            .fold(column, Pixels::max);
+        let (column, digit) = navigation::advances(system, &self.font, self.font_size);
         let clip = if self.strips {
             strip_clip(window)
         } else {
@@ -255,10 +251,15 @@ impl CardSource {
                 let mut page = 0;
                 if pages.len() > 1 && !self.strips {
                     let parts = tail::LineParts::new(self.source.clone(), index, pages.len());
-                    let state =
-                        window.use_keyed_state(parts.key(), cx, |_, cx| tail::Tail::new(cx));
+                    let initial = self
+                        .highlight
+                        .filter(|hit| hit.row == index)
+                        .map(|hit| hit.page);
+                    let state = window.use_keyed_state(parts.key(initial), cx, |_, cx| {
+                        tail::Tail::new(initial.unwrap_or_default(), cx)
+                    });
                     page = state.read(cx).page(pages.len());
-                    let width = px(72.0 * self.zoom).min(code.size.width);
+                    let width = navigation::control_width(self.zoom, code.size.width);
                     code.size.width -= width;
                     let control = Bounds::new(code.top_right(), size(width, code.size.height));
                     let reader = state.read(cx).reader(code.size.height);
@@ -316,20 +317,25 @@ impl CardSource {
                     shaped: number,
                 });
             }
-            if !code.intersects(&frame.clip) || line.spans().is_empty() {
+            if !code.intersects(&frame.clip)
+                || (line.spans().is_empty() && self.highlight.is_none_or(|hit| hit.row != index))
+            {
                 continue;
             }
-            let (text, runs, tabs) = styled_line(line, &self.font);
-            let mut shaped =
-                window
-                    .text_system()
-                    .shape_line(text.into(), self.font_size, &runs, None);
-            if self.graph && shaped.width > code.size.width && code.size.width > px(0.0) {
-                let font_size = self.font_size * (code.size.width / shaped.width);
-                shaped =
-                    window
-                        .text_system()
-                        .shape_line(shaped.text.clone(), font_size, &runs, None);
+            let (shaped, tabs) = navigation::shape(
+                (window.text_system(), &self.font, self.font_size),
+                line,
+                self.graph.then_some(code.size.width),
+            );
+            if let Some(hit) = self.highlight
+                && let Some(base) = self.source.line_offset(index)
+                && let Some(bounds) = navigation::mark((&shaped, &tabs), code, (hit, base + offset))
+                && bounds.intersects(&frame.clip)
+            {
+                frame.marks.push((
+                    bounds.intersect(&frame.clip),
+                    cx.theme().warning.opacity(0.5),
+                ));
             }
             if let Some((file, targets)) = &self.targets {
                 let clip = frame.clip.intersect(&code);
@@ -384,6 +390,14 @@ impl CardSource {
     }
 }
 
+fn expand_tabs(tabs: &[(usize, usize)], byte: usize) -> usize {
+    byte + tabs
+        .iter()
+        .take_while(|(at, _)| *at < byte)
+        .map(|(_, extra)| extra)
+        .sum::<usize>()
+}
+
 fn target_bounds(
     shaped: &LineLayout,
     code: Bounds<Pixels>,
@@ -391,14 +405,7 @@ fn target_bounds(
     tabs: &[(usize, usize)],
     range: Range<usize>,
 ) -> Option<Bounds<Pixels>> {
-    let expand = |byte: usize| {
-        byte + tabs
-            .iter()
-            .take_while(|(at, _)| *at < byte)
-            .map(|(_, extra)| extra)
-            .sum::<usize>()
-    };
-    let range = expand(range.start)..expand(range.end);
+    let range = expand_tabs(tabs, range.start)..expand_tabs(tabs, range.end);
     let (left, right) = shaped_extent(shaped, range)?;
     let bounds = Bounds::new(
         code.origin + point(left, px(0.0)),
@@ -433,6 +440,7 @@ fn shaped_extent(shaped: &LineLayout, range: Range<usize>) -> Option<(Pixels, Pi
 }
 
 pub(super) struct GraphSource {
+    pub(super) highlight: Option<Highlight>,
     pub(super) zoom: f32,
     pub(super) strips: bool,
     pub(super) targets: Option<(FileId, CodeTargets)>,
@@ -446,17 +454,20 @@ pub(super) fn render(
 ) -> impl IntoElement {
     let is_graph = graph.is_some();
     let GraphSource {
+        highlight,
         zoom,
         strips,
         targets,
         dependency_rows,
     } = graph.unwrap_or(GraphSource {
+        highlight: None,
         zoom: 1.0,
         strips: false,
         targets: None,
         dependency_rows: None,
     });
     let source = CardSource {
+        highlight,
         source,
         zoom,
         strips,

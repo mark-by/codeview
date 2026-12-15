@@ -204,6 +204,32 @@ impl SourceExcerpt {
         starts.get(index).copied()
     }
 
+    // Двоичный поиск по готовым частям строки. Проверяем UTF-8 только в найденной части.
+    pub(crate) fn page_for_byte(&self, row: usize, byte: usize) -> Option<usize> {
+        let relative = byte.checked_sub(self.line_offset(row)?)?;
+        let pages = self.pages(row);
+        let page = self
+            .visual_rows
+            .get(pages.clone())?
+            .partition_point(|entry| {
+                entry
+                    .continuation
+                    .as_ref()
+                    .is_none_or(|(offset, _)| *offset <= relative)
+            })
+            .checked_sub(1)?;
+        let (_, offset, line) = self.visual_row(pages.start + page)?;
+        let mut local = relative - offset;
+        for span in line.spans() {
+            if local <= span.text().len() {
+                return span.text().is_char_boundary(local).then_some(page);
+            }
+            local -= span.text().len();
+        }
+        // CR и LF не входят в отрисованный текст.
+        Some(page)
+    }
+
     /// Возвращает индекс первой строки диапазона с нуля, если диапазон входит в исходник.
     pub fn reference_row(&self, range: codeview_model::TextRange) -> Option<usize> {
         let (&end, starts) = self.line_offsets.split_last()?;

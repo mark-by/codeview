@@ -14,6 +14,7 @@ mod geometry;
 mod graph_labels;
 mod index;
 mod interaction;
+mod navigation;
 mod node;
 mod palette;
 mod primitives;

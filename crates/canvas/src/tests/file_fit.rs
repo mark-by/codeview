@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use codeview_graph::{ByteSize, FileGraph, GraphDelta, NodeId, StaticGraph};
-use codeview_model::GraphRevision;
+use codeview_model::{ByteOffset, GraphRevision, Location, TextRange};
 use gpui_kit::assets::Assets;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
@@ -29,8 +29,14 @@ impl Render for Workspace {
 
 enum Action {
     Reveal,
+    RevealLocation,
     DoubleClick,
     StandaloneReveal,
+}
+
+#[test]
+fn navigation_keeps_the_whole_card_centered_when_the_match_is_near_the_left_edge() {
+    check_fit((1536.0, 1256.0), 896.0, Action::RevealLocation);
 }
 
 #[test]
@@ -70,7 +76,7 @@ fn check_fit((window_width, canvas_width): (f32, f32), expected_width: f32, acti
     graph.apply(GraphRevision::INITIAL, delta).expect("граф");
     let sources = [(file.clone(), Arc::new(SourceExcerpt::new("fn main() {}")))].into();
     let content = CanvasContent::new(Arc::new(graph), sources, Default::default());
-    let node = NodeId::File(file);
+    let node = NodeId::File(file.clone());
     let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(Assets));
     let (handle, workspace) = cx.update(|cx| {
         gpui_kit::init(cx);
@@ -85,7 +91,9 @@ fn check_fit((window_width, canvas_width): (f32, f32), expected_width: f32, acti
                 let canvas = CanvasView::new(window, cx);
                 match action {
                     Action::StandaloneReveal => canvas,
-                    Action::Reveal | Action::DoubleClick => canvas.with_workspace_file_fit(window),
+                    Action::Reveal | Action::RevealLocation | Action::DoubleClick => {
+                        canvas.with_workspace_file_fit(window)
+                    }
                 }
             });
             cx.new(|_| Workspace {
@@ -132,6 +140,11 @@ fn check_fit((window_width, canvas_width): (f32, f32), expected_width: f32, acti
                 .to_platform_input(),
                 cx,
             );
+        } else if matches!(action, Action::RevealLocation) {
+            let range = TextRange::new(ByteOffset::new(3), ByteOffset::new(7)).expect("main");
+            let location = Location::new(file, range);
+            canvas.update(cx, |view, cx| view.reveal_location(&location, cx));
+            assert!(canvas.read(cx).has_navigation_highlight());
         } else {
             canvas.update(cx, |view, cx| view.reveal(&node, cx));
         }
@@ -144,7 +157,13 @@ fn check_fit((window_width, canvas_width): (f32, f32), expected_width: f32, acti
             (bounds.center().x() - canvas_width * 0.5).abs() < 0.01,
             "{bounds:?}"
         );
-        assert!((bounds.center().y() - 384.0).abs() < 0.01, "{bounds:?}");
+        let center_y = if matches!(action, Action::RevealLocation) {
+            bounds.origin().y()
+                + crate::card_source::edit_row_center(0) * canvas.read(cx).state().camera().zoom()
+        } else {
+            bounds.center().y()
+        };
+        assert!((center_y - 384.0).abs() < 0.01, "{bounds:?}");
     })
     .expect("вписывание файла");
 }

@@ -43,7 +43,7 @@ fn is_overview(graph_zoom: Option<f32>, font_size: Pixels) -> bool {
 
 pub(crate) fn render_node(
     node: &RenderNode,
-    targets: Option<&CodeTargets>,
+    (targets, highlight): (Option<&CodeTargets>, Option<crate::navigation::Highlight>),
     cx: &App,
 ) -> impl IntoElement + 'static {
     let bounds = node.bounds();
@@ -79,6 +79,7 @@ pub(crate) fn render_node(
             GraphContent {
                 node,
                 targets,
+                highlight,
                 zoom,
                 file_colour,
             },
@@ -121,6 +122,7 @@ fn node_colors(node: &RenderNode, file_colour: Option<Hsla>, cx: &App) -> (Hsla,
 
 struct GraphContent<'a> {
     node: &'a RenderNode,
+    highlight: Option<crate::navigation::Highlight>,
     targets: Option<&'a CodeTargets>,
     zoom: f32,
     file_colour: Option<Hsla>,
@@ -133,6 +135,7 @@ fn render_graph_contents(
 ) -> Stateful<Div> {
     let GraphContent {
         node,
+        highlight,
         targets,
         zoom,
         file_colour,
@@ -154,6 +157,7 @@ fn render_graph_contents(
             card.child(crate::card_source::render(
                 source,
                 Some(crate::card_source::GraphSource {
+                    highlight,
                     zoom,
                     strips,
                     targets,

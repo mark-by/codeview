@@ -65,7 +65,8 @@ pub struct CanvasView {
     pub(crate) error: Option<SharedString>,
     pub(crate) scene: Option<CanvasScene>,
     pub(crate) viewport: Viewport,
-    workspace_file_width: Option<f32>,
+    pub(crate) workspace_file_width: Option<f32>,
+    pub(crate) navigation: Option<crate::navigation::Navigation>,
     pub(crate) drag: Option<DragState>,
     pub(crate) pointer: Option<CanvasPoint>,
     pub(super) focus_handle: FocusHandle,
@@ -97,6 +98,7 @@ impl CanvasView {
             scene: None,
             viewport: Viewport::new(1024.0, 768.0),
             workspace_file_width: None,
+            navigation: None,
             drag: None,
             pointer: None,
             focus_handle,
@@ -158,6 +160,7 @@ impl CanvasView {
     /// Меняет empty/loading/ready представление без пересоздания view.
     pub fn set_status(&mut self, status: CanvasStatus, cx: &mut Context<'_, Self>) {
         if status != CanvasStatus::Ready {
+            self.navigation = None;
             self.clear_pointer();
             self.stop_waiting_for_bundles();
         }
@@ -167,6 +170,7 @@ impl CanvasView {
 
     /// Показывает ошибку вместо неактуального canvas.
     pub fn set_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<'_, Self>) {
+        self.navigation = None;
         self.clear_pointer();
         self.stop_waiting_for_bundles();
         self.error = Some(message.into());
@@ -181,10 +185,9 @@ impl CanvasView {
         match CanvasScene::from_content(content, self.viewport) {
             Ok(mut scene) => {
                 scene.set_mode(self.mode());
-                self.scene = Some(scene);
                 self.status = CanvasStatus::Ready;
                 self.error = None;
-                self.fit_all(cx);
+                self.publish_scene(scene, cx);
             }
             Err(error) => self.set_error(error.to_string(), cx),
         }
@@ -243,6 +246,7 @@ impl CanvasView {
 
     /// Показывает выбранный узел по мировой геометрии, даже за пределами viewport.
     pub fn reveal(&mut self, node: &NodeId, cx: &mut Context<'_, Self>) {
+        self.navigation = None;
         self.state.selection_mut().replace_node(node.clone());
         self.refresh(cx);
         self.fit_node(node, cx);
@@ -379,6 +383,7 @@ impl CanvasView {
 
     /// Вмещает всю сцену после изменения раскрытия папок.
     pub fn fit_all(&mut self, cx: &mut Context<'_, Self>) {
+        self.navigation = None;
         self.state.selection_mut().clear();
         self.state.camera_mut().fit();
         self.refresh(cx);
@@ -403,6 +408,7 @@ impl CanvasView {
     }
 
     fn clear_action(&mut self, _: &ClearSelection, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.navigation = None;
         self.state.selection_mut().clear();
         self.refresh(cx);
     }
@@ -440,7 +446,7 @@ impl CanvasView {
                     .nodes()
                     .iter()
                     .filter(|node| is_backplate(node))
-                    .map(|node| render_node(node, None, cx)),
+                    .map(|node| render_node(node, (None, None), cx)),
             )
             .child(self.edge_view.clone())
             .children(
@@ -448,7 +454,10 @@ impl CanvasView {
                     .nodes()
                     .iter()
                     .filter(|node| !is_backplate(node))
-                    .map(|node| render_node(node, self.code_targets.as_ref(), cx)),
+                    .map(|node| {
+                        let layers = (self.code_targets.as_ref(), self.highlight_for(node.id()));
+                        render_node(node, layers, cx)
+                    }),
             )
             .children(graph_labels::render(
                 snapshot.nodes(),

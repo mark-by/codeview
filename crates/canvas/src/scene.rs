@@ -7,7 +7,7 @@ use std::{
 
 use codeview_graph::{FolderId, NodeId, Projection, ProjectionOptions, StaticGraph};
 use codeview_layout::{CodeLayout, CodeMeasurements, Extent, LayoutError, TreeMap};
-use codeview_model::{FileId, RelativePath};
+use codeview_model::{FileId, RelativePath, RootRevision};
 use rstar::RTree;
 
 use crate::{
@@ -44,6 +44,7 @@ impl Error for CanvasSceneError {}
 /// Данные сцены, подготовленные для одной ревизии workspace.
 #[derive(Debug, Clone)]
 pub struct CanvasContent {
+    revision: Option<RootRevision>,
     graph: Arc<StaticGraph>,
     inventory: Arc<BTreeMap<FileId, u64>>,
     sources: Arc<BTreeMap<FileId, Arc<SourceExcerpt>>>,
@@ -93,12 +94,19 @@ impl CanvasContent {
         dirty_folders: BTreeSet<FolderId>,
     ) -> Self {
         Self {
+            revision: None,
             graph,
             inventory: Arc::default(),
             sources: Arc::new(sources),
             dirty_folders: Arc::new(dirty_folders),
             visibility: CanvasVisibility::default(),
         }
+    }
+
+    /// Связывает промежуточный и полный снимки одного набора исходников.
+    pub fn with_revision(mut self, revision: RootRevision) -> Self {
+        self.revision = Some(revision);
+        self
     }
 
     /// Метаданные дополняют только tree map, не список карточек.
@@ -117,6 +125,7 @@ impl CanvasContent {
 /// Владелец graph/layout caches и последнего GPUI-независимого кадра.
 #[derive(Debug)]
 pub struct CanvasScene {
+    pub(crate) revision: Option<RootRevision>,
     graph: Arc<StaticGraph>,
     inventory: Arc<BTreeMap<FileId, u64>>,
     projection: Projection,
@@ -162,6 +171,7 @@ impl CanvasScene {
 
     pub(crate) fn content(&self) -> CanvasContent {
         CanvasContent {
+            revision: self.revision,
             graph: Arc::clone(&self.graph),
             inventory: Arc::clone(&self.inventory),
             sources: Arc::clone(&self.sources),
@@ -176,6 +186,7 @@ impl CanvasScene {
         viewport: Viewport,
     ) -> Result<Self, CanvasSceneError> {
         let CanvasContent {
+            revision,
             graph,
             inventory,
             sources,
@@ -186,6 +197,7 @@ impl CanvasScene {
         let projection = StaticGraph::default().project(&projection_options);
         let code_measurements = measure_code(&graph, &sources);
         let mut scene = Self {
+            revision,
             graph,
             inventory,
             projection,
@@ -417,7 +429,7 @@ fn projection_options<'a>(
     options
 }
 
-fn folders(file: &FileId) -> Vec<FolderId> {
+pub(crate) fn folders(file: &FileId) -> Vec<FolderId> {
     file.path()
         .as_str()
         .match_indices('/')

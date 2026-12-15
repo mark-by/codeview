@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod context;
+mod navigation;
 
 struct Fixture {
     scene: CanvasScene,
@@ -1398,6 +1399,18 @@ fn open_configured_canvas(
     gpui_kit::AnyWindowHandle,
     gpui_kit::Entity<CanvasView>,
 ) {
+    open_sized_canvas((scene, state, 1024.), quick_settings, configure)
+}
+
+fn open_sized_canvas(
+    (scene, state, width): (CanvasScene, CanvasState, f32),
+    quick_settings: Option<Rc<Cell<u32>>>,
+    configure: impl FnOnce(CanvasView) -> CanvasView + 'static,
+) -> (
+    HeadlessAppContext,
+    gpui_kit::AnyWindowHandle,
+    gpui_kit::Entity<CanvasView>,
+) {
     let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(Assets));
     let mut canvas = None;
     let (window, _) = cx.update(|cx| {
@@ -1407,7 +1420,7 @@ fn open_configured_canvas(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     Default::default(),
-                    size(px(1024.0), px(768.0)),
+                    size(px(width), px(768.0)),
                 ))),
                 show: false,
                 ..Default::default()
@@ -1422,7 +1435,7 @@ fn open_configured_canvas(
                     view
                 });
                 canvas = Some(view.clone());
-                cx.new(|_| FittedCanvas(view, quick_settings))
+                cx.new(|_| FittedCanvas(view, quick_settings, width))
             },
         )
         .expect("headless canvas")
@@ -1430,13 +1443,13 @@ fn open_configured_canvas(
     (cx, window, canvas.expect("canvas created"))
 }
 
-struct FittedCanvas(gpui_kit::Entity<CanvasView>, Option<Rc<Cell<u32>>>);
+struct FittedCanvas(gpui_kit::Entity<CanvasView>, Option<Rc<Cell<u32>>>, f32);
 
 impl Render for FittedCanvas {
     fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<'_, Self>) -> impl IntoElement {
         div()
             .key_context("CanvasTestParent")
-            .w(px(1024.0))
+            .w(px(self.2))
             .h(px(768.0))
             .flex()
             .flex_col()
