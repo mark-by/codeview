@@ -6,6 +6,7 @@ use tempfile::TempDir;
 
 mod preferences;
 mod roots;
+mod server_preferences;
 
 use crate::{
     AnalysisFingerprints, AppDirectories, CacheKey, CacheVerification, Camera, DerivedCache,

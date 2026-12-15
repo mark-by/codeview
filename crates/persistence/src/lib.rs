@@ -10,6 +10,7 @@ mod error;
 mod generation;
 mod preferences;
 mod recent;
+mod server_preferences;
 mod settings;
 mod view_state;
 mod workspace_store;
@@ -23,6 +24,7 @@ pub use error::{CameraError, PersistenceError, RootPathError};
 pub use generation::{CacheVerification, CachedGeneration, Generation};
 pub use preferences::{AppPreferences, Appearance};
 pub use recent::RecentWorkspace;
+pub use server_preferences::ServerPreference;
 pub use settings::{
     RootOptions, SavedView, SavedViewId, ViewSelection, WorkspaceMode, WorkspaceRoot,
     WorkspaceSettings,

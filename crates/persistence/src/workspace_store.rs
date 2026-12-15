@@ -32,6 +32,14 @@ impl WorkspaceStore {
                 sequence INTEGER PRIMARY KEY,
                 path TEXT NOT NULL UNIQUE,
                 root_count INTEGER CHECK (root_count > 0)
+            );
+            CREATE TABLE IF NOT EXISTS server_preferences (
+                project_path TEXT NOT NULL,
+                lsp_id TEXT NOT NULL,
+                executable TEXT,
+                auto_start INTEGER NOT NULL CHECK (auto_start IN (0, 1)),
+                managed TEXT,
+                PRIMARY KEY (project_path, lsp_id)
             );",
         )?;
         Ok(Self {
