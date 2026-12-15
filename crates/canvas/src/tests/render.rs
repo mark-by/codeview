@@ -20,7 +20,7 @@ use gpui_kit::{
 
 use crate::{
     Camera, CanvasContent, CanvasDelta, CanvasMode, CanvasPoint, CanvasRect, CanvasScene,
-    CanvasState, CanvasView, NodeDetail, SourceExcerpt, Viewport,
+    CanvasState, CanvasStatus, CanvasTool, CanvasView, NodeDetail, SourceExcerpt, Viewport,
 };
 
 struct Fixture {
@@ -1189,6 +1189,103 @@ fn graph_toolbar_has_compact_named_controls_without_mode_switch() {
         );
     })
     .expect("компактная toolbar графа");
+}
+
+#[test]
+fn toolbar_switches_tools_and_updates_selected_indicators() {
+    let Fixture { scene, state, .. } = fixture(CanvasMode::Graph, true);
+    let (mut cx, window, view) = open_canvas(scene, state);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("canvas-tool-select").checked(), Some(true));
+        assert_eq!(window.find("canvas-tool-move").checked(), Some(false));
+
+        window.click("canvas-tool-move", cx);
+        assert_eq!(view.read(cx).state().tool(), CanvasTool::Move);
+        assert_eq!(window.find("canvas-tool-select").checked(), Some(false));
+        assert_eq!(window.find("canvas-tool-move").checked(), Some(true));
+
+        window.click("canvas-tool-select", cx);
+        assert_eq!(view.read(cx).state().tool(), CanvasTool::Select);
+        assert_eq!(window.find("canvas-tool-select").checked(), Some(true));
+        assert_eq!(window.find("canvas-tool-move").checked(), Some(false));
+    })
+    .expect("Select и Move переключают состояние и selected indicator");
+}
+
+#[test]
+fn toolbar_zoom_out_decreases_camera_zoom() {
+    let Fixture { scene, state, .. } = fixture(CanvasMode::Graph, true);
+    let (mut cx, window, view) = open_canvas(scene, state);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let previous = view.read(cx).state().camera().zoom();
+        window.click("canvas-zoom-out", cx);
+        assert!(view.read(cx).state().camera().zoom() < previous);
+    })
+    .expect("Zoom out уменьшает масштаб камеры");
+}
+
+#[test]
+fn toolbar_fit_all_restores_camera_after_pan_and_zoom() {
+    let Fixture { scene, state, .. } = fixture(CanvasMode::Graph, true);
+    let (mut cx, window, view) = open_canvas(scene, state);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(view.read(cx).is_fitted());
+        view.update(cx, |view, cx| {
+            assert!(view.state.camera_mut().pan_by(CanvasDelta::new(80.0, 40.0)));
+            assert!(view.state.camera_mut().zoom_by(1.25));
+            view.refresh(cx);
+        });
+        window.render_frame(cx);
+        assert!(!view.read(cx).is_fitted());
+
+        window.click("canvas-fit-all", cx);
+        assert!(view.read(cx).is_fitted());
+    })
+    .expect("Fit all восстанавливает вмещение после pan и zoom");
+}
+
+#[test]
+fn toolbar_disables_canvas_actions_while_loading() {
+    let Fixture { scene, state, .. } = fixture(CanvasMode::Graph, true);
+    let (mut cx, window, view) = open_canvas(scene, state);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |view, cx| view.set_status(CanvasStatus::Loading, cx));
+        window.render_frame(cx);
+        for id in [
+            "canvas-tool-select",
+            "canvas-tool-move",
+            "canvas-display-dependencies",
+            "canvas-zoom-out",
+            "canvas-zoom-in",
+            "canvas-fit-all",
+        ] {
+            assert_eq!(window.find(id).disabled(), Some(true), "{id}");
+        }
+        let tool = view.read(cx).state().tool();
+        let zoom = view.read(cx).state().camera().zoom();
+        let dependencies = view
+            .read(cx)
+            .state()
+            .filters()
+            .display()
+            .dependencies_visible();
+
+        window.click("canvas-tool-move", cx);
+        window.click("canvas-zoom-in", cx);
+        window.click("canvas-display-dependencies", cx);
+
+        let canvas = view.read(cx);
+        assert_eq!(canvas.state().tool(), tool);
+        assert_eq!(canvas.state().camera().zoom(), zoom);
+        assert_eq!(
+            canvas.state().filters().display().dependencies_visible(),
+            dependencies
+        );
+    })
+    .expect("Loading отключает canvas actions и блокирует click");
 }
 
 #[test]

@@ -10,6 +10,8 @@ impl CanvasView {
     pub(super) fn render_controls(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let enabled = self.status() == CanvasStatus::Ready;
         let selected_tool = self.state().tool();
+        let select_active = selected_tool == CanvasTool::Select;
+        let move_active = selected_tool == CanvasTool::Move;
         let dependencies = self.state().filters().display().dependencies_visible();
         let dependency_label = if dependencies {
             "Hide dependencies"
@@ -56,7 +58,8 @@ impl CanvasView {
                             .icon(IconName::MousePointer2)
                             .accessibility_label("Select")
                             .tooltip("Select (V)")
-                            .selected(selected_tool == CanvasTool::Select)
+                            .selected(select_active)
+                            .toggled(select_active)
                             .disabled(!enabled)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.set_tool(CanvasTool::Select, cx);
@@ -69,7 +72,8 @@ impl CanvasView {
                             .icon(IconName::Hand)
                             .accessibility_label("Move")
                             .tooltip("Move (M)")
-                            .selected(selected_tool == CanvasTool::Move)
+                            .selected(move_active)
+                            .toggled(move_active)
                             .disabled(!enabled)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.set_tool(CanvasTool::Move, cx);
