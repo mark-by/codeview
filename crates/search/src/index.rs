@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+mod roots;
 mod scan;
 
 pub use scan::{CodeGroup, CodeResults, SearchProgress};
@@ -17,6 +18,7 @@ use crate::{
 /// Индекс актуальных source snapshots с точечным применением `SourceChange`.
 #[derive(Debug, Default)]
 pub struct SearchIndex {
+    roots: roots::RootNames,
     tree_files: BTreeMap<FileId, String>,
     tree_folders: BTreeMap<FolderId, String>,
     files: BTreeMap<FileId, IndexedFile>,
@@ -26,7 +28,18 @@ pub struct SearchIndex {
 impl SearchIndex {
     /// Строит индекс из согласованного snapshot, включая родительские папки файлов.
     pub fn from_snapshot(snapshot: &SourceSnapshot) -> Self {
-        let mut index = Self::default();
+        Self::from_roots(snapshot, [])
+    }
+
+    /// Добавляет имена корней к путям, только если открыто несколько корней.
+    pub fn from_roots<'a>(
+        snapshot: &SourceSnapshot,
+        roots: impl IntoIterator<Item = (codeview_model::RootId, &'a std::path::Path)>,
+    ) -> Self {
+        let mut index = Self {
+            roots: roots::RootNames::new(roots),
+            ..Self::default()
+        };
         for file in snapshot.files() {
             index.upsert(file);
         }
@@ -34,16 +47,17 @@ impl SearchIndex {
     }
 
     /// Дополняет поиск по пути без создания индексируемого текста.
+    #[must_use]
     pub fn with_inventory(mut self, files: &BTreeMap<FileId, u64>) -> Self {
         self.tree_files.clear();
         self.tree_folders.clear();
         for id in files.keys() {
             self.tree_files
-                .insert(id.clone(), normalize_query(id.path().as_str()));
+                .insert(id.clone(), self.roots.normalized(id.root(), id.path()));
             for folder in parent_folders(id) {
                 self.tree_folders
                     .entry(folder.clone())
-                    .or_insert_with(|| normalize_query(folder.path().as_str()));
+                    .or_insert_with(|| self.roots.normalized(folder.root(), folder.path()));
             }
         }
         self
@@ -209,7 +223,7 @@ impl SearchIndex {
         }
         let indexed = IndexedFile {
             revision: file.revision(),
-            normalized_path: normalize_query(id.path().as_str()),
+            normalized_path: self.roots.normalized(id.root(), id.path()),
             content: IndexedContent::from_source(file),
         };
         let previous = self.files.insert(id.clone(), indexed);
@@ -228,11 +242,15 @@ impl SearchIndex {
         for folder in parent_folders(file) {
             match update {
                 FolderUpdate::Add => {
-                    let normalized_path = normalize_query(folder.path().as_str());
-                    let entry = self.folders.entry(folder).or_insert(FolderEntry {
-                        normalized_path,
-                        file_count: 0,
-                    });
+                    let entry =
+                        self.folders
+                            .entry(folder)
+                            .or_insert_with_key(|folder| FolderEntry {
+                                normalized_path: self
+                                    .roots
+                                    .normalized(folder.root(), folder.path()),
+                                file_count: 0,
+                            });
                     #[expect(
                         clippy::expect_used,
                         reason = "счётчик не может превысить число представимых файлов"

@@ -7,6 +7,7 @@ use tempfile::TempDir;
 use crate::{FolderId, PathId, SearchError, SearchIndex, SearchOutcome};
 
 mod compiled;
+mod roots;
 
 struct Fixture {
     _temp: TempDir,

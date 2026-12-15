@@ -7,6 +7,8 @@ use codeview_persistence::AppDirectories;
 use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator, WorkspaceStatus};
 use tempfile::TempDir;
 
+#[path = "coordinator/aggregate.rs"]
+mod aggregate;
 #[path = "coordinator/dual.rs"]
 mod dual;
 #[path = "coordinator/markdown.rs"]
@@ -15,6 +17,8 @@ mod markdown;
 mod resources;
 #[path = "coordinator/symbol_blocks.rs"]
 mod symbol_blocks;
+#[path = "coordinator/sync_changes.rs"]
+mod sync_changes;
 #[path = "coordinator/tsx.rs"]
 mod tsx;
 

@@ -32,9 +32,9 @@ fn prepare_change<'a>(
     match change.kind() {
         SourceChangeKind::Added | SourceChangeKind::Updated => {
             let file = snapshot
-                .get(id.path())
+                .get_file(id)
                 .ok_or_else(|| SearchError::MissingChangedFile(id.clone()))?;
-            if file.metadata().id() != id || change.revision() != Some(file.revision()) {
+            if change.revision() != Some(file.revision()) {
                 return Err(SearchError::InconsistentSnapshot(id.clone()));
             }
             Ok(PreparedChange::Upsert(file))

@@ -1,7 +1,7 @@
-use std::{collections::BTreeMap, time::SystemTime};
+use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
 use bytes::Bytes;
-use codeview_model::{DocumentRevision, FileId, RelativePath};
+use codeview_model::{DocumentRevision, FileId, RelativePath, RootId};
 
 /// Filesystem metadata, достаточная для tree map и быстрой проверки кандидата.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,31 +119,80 @@ impl SourceChange {
 /// Согласованный снимок файлов графа кода (не полный инвентарь tree map).
 #[derive(Debug, Clone, Default)]
 pub struct SourceSnapshot {
-    files: BTreeMap<RelativePath, SourceFile>,
+    roots: BTreeMap<RootId, Arc<BTreeMap<RelativePath, SourceFile>>>,
 }
 
 impl SourceSnapshot {
-    pub(crate) const fn from_files(files: BTreeMap<RelativePath, SourceFile>) -> Self {
-        Self { files }
+    pub(crate) fn from_files(root: RootId, files: BTreeMap<RelativePath, SourceFile>) -> Self {
+        Self {
+            roots: BTreeMap::from([(root, Arc::new(files))]),
+        }
     }
 
-    /// Возвращает файл по нормализованному относительному пути.
+    /// Объединяет индексы корней без копирования файлов.
+    ///
+    /// # Errors
+    /// Возвращает идентификатор первого повторного корня.
+    pub fn combine<'a>(snapshots: impl IntoIterator<Item = &'a Self>) -> Result<Self, RootId> {
+        let mut roots = BTreeMap::new();
+        for snapshot in snapshots {
+            for (&root, files) in &snapshot.roots {
+                if roots.insert(root, Arc::clone(files)).is_some() {
+                    return Err(root);
+                }
+            }
+        }
+        Ok(Self { roots })
+    }
+
+    /// Возвращает файл, только если путь однозначен во всём снимке.
     pub fn get(&self, path: &RelativePath) -> Option<&SourceFile> {
-        self.files.get(path)
+        let mut matches = self.roots.values().filter_map(|files| files.get(path));
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
     }
 
-    /// Перечисляет файлы в детерминированном лексикографическом порядке.
+    /// Ищет файл только в указанном корне.
+    pub fn get_file(&self, file: &FileId) -> Option<&SourceFile> {
+        self.roots.get(&file.root())?.get(file.path())
+    }
+
+    /// Перечисляет файлы по идентификатору корня и относительному пути.
     pub fn files(&self) -> impl ExactSizeIterator<Item = &SourceFile> {
-        self.files.values()
+        Files {
+            iter: self.roots.values().flat_map(|files| files.values()),
+            remaining: self.len(),
+        }
     }
 
     /// Возвращает число файлов в snapshot.
     pub fn len(&self) -> usize {
-        self.files.len()
+        self.roots.values().map(|files| files.len()).sum()
     }
 
     /// Сообщает, содержит ли snapshot хотя бы один файл.
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
+        self.roots.values().all(|files| files.is_empty())
     }
 }
+
+struct Files<I> {
+    iter: I,
+    remaining: usize,
+}
+
+impl<I: Iterator> Iterator for Files<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let file = self.iter.next()?;
+        self.remaining = self.remaining.saturating_sub(1);
+        Some(file)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl<I: Iterator> ExactSizeIterator for Files<I> {}

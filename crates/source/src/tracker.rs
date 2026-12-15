@@ -154,7 +154,7 @@ impl SourceTracker {
 
     /// Создаёт согласованную owned-копию текущего snapshot.
     pub fn snapshot(&self) -> SourceSnapshot {
-        SourceSnapshot::from_files(self.state.lock().files.clone())
+        SourceSnapshot::from_files(self.root_id, self.state.lock().files.clone())
     }
 
     fn current_generation(&self) -> ScanGeneration {

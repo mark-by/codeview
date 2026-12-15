@@ -20,7 +20,9 @@ pub use coordinator::WorkspaceCoordinator;
 pub use error::WorkspaceError;
 pub use live::LiveWorkspace;
 pub use operation::{OperationProgress, OperationStage, WorkspaceFailure, WorkspaceFailureKind};
-pub use snapshot::{CacheReport, GraphSnapshot, RevisionSnapshot, WorkspaceStatus};
+pub use snapshot::{
+    CacheReport, GraphSnapshot, RevisionSnapshot, WorkspaceStatus, combine_snapshots,
+};
 
 pub(crate) use operation::{
     CurrentOperation, OperationControl, PipelineKind, PipelineRequest, ProgressCount,
@@ -30,3 +32,5 @@ pub(crate) use snapshot::{SnapshotParts, SnapshotState};
 
 /// Карта результатов, общая для снимков одного пакета анализа.
 type AnalysisSnapshot = Arc<BTreeMap<FileId, Arc<AnalysisDelta>>>;
+
+const TREE_EXTENT: codeview_layout::Extent = codeview_layout::Extent::new(1_200, 800);

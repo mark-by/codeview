@@ -85,11 +85,10 @@ impl SearchIndex {
         };
         for (id, file) in &self.files {
             proceed(progress).then_some(())?;
-            if let Some(text) = file
-                .content
-                .text()
-                .filter(|_| query.includes(id.path().as_str()))
-            {
+            if let Some(text) = file.content.text().filter(|_| {
+                query.includes(id.path().as_str())
+                    || (self.has_multiple_roots() && query.includes(&self.display_path(id)))
+            }) {
                 let start = results.hits.len();
                 for (i, bytes) in text.ranges(query).enumerate() {
                     // Проверяем отмену и для выражений, которые находят только пустые строки.

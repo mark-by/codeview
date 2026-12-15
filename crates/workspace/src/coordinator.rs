@@ -20,6 +20,7 @@ const COMMAND_CAPACITY: usize = 8;
 
 enum Command {
     Run(PipelineRequest),
+    SetSyncChanges(bool),
     Shutdown,
 }
 
@@ -89,6 +90,28 @@ impl WorkspaceCoordinator {
         let directories = directories.clone();
         let engine =
             tokio::task::spawn_blocking(move || open_engine(&root_path, &directories)).await??;
+        Ok(Self::start(engine))
+    }
+
+    /// Запускает координатор с переданным идентификатором и правилами `.gitignore`.
+    /// Не читает и не записывает глобальные настройки рабочей области.
+    ///
+    /// # Errors
+    /// Возвращает ошибку открытия каталога, анализатора, кэша или фоновой задачи.
+    pub async fn open_root(
+        root: &WorkspaceRoot,
+        directories: &AppDirectories,
+        skip_gitignore: bool,
+    ) -> Result<Self, WorkspaceError> {
+        let root = root.clone();
+        let directories = directories.clone();
+        let engine =
+            tokio::task::spawn_blocking(move || root_engine(root, &directories, skip_gitignore))
+                .await??;
+        Ok(Self::start(engine))
+    }
+
+    fn start(engine: Engine) -> Self {
         let root = engine.live.root().clone();
         let operation = Arc::new(OperationControl::new(OperationId::new()));
         let current = CurrentOperation::default();
@@ -121,14 +144,14 @@ impl WorkspaceCoordinator {
             factory: factory.clone(),
         };
         let worker = tokio::spawn(run_actor(actor, initial));
-        Ok(Self {
+        Self {
             root,
             commands,
             snapshots: receiver,
             current,
             factory,
             worker,
-        })
+        }
     }
 
     /// Возвращает durable identity открытого корня.
@@ -155,15 +178,25 @@ impl WorkspaceCoordinator {
         self.enqueue(PipelineKind::Scan).await
     }
 
+    /// Включает или приостанавливает автоматические обновления этого корня.
+    /// После включения координатор обработает накопленные события.
+    /// Пауза не отменяет текущую операцию и не блокирует ручной `rescan`.
+    ///
+    /// # Errors
+    /// Возвращает [`WorkspaceError::Busy`] при полной очереди или
+    /// [`WorkspaceError::Closed`] после остановки координатора.
+    pub fn set_sync_changes(&self, enabled: bool) -> Result<(), WorkspaceError> {
+        self.reserve_command()?
+            .send(Command::SetSyncChanges(enabled));
+        Ok(())
+    }
+
     /// Пересчитывает состав кода и зависимости с новыми правилами проекта.
     ///
     /// # Errors
     /// Возвращает ошибку, если writer уже закрыт.
     pub fn set_skip_gitignore(&self, enabled: bool) -> Result<OperationId, WorkspaceError> {
-        let permit = self.commands.try_reserve().map_err(|error| match error {
-            mpsc::error::TrySendError::Full(()) => WorkspaceError::Busy,
-            mpsc::error::TrySendError::Closed(()) => WorkspaceError::Closed,
-        })?;
+        let permit = self.reserve_command()?;
         let request = self
             .factory
             .request(PipelineKind::SetSkipGitignore(enabled));
@@ -226,6 +259,13 @@ impl WorkspaceCoordinator {
         self.worker.await?
     }
 
+    fn reserve_command(&self) -> Result<mpsc::Permit<'_, Command>, WorkspaceError> {
+        self.commands.try_reserve().map_err(|error| match error {
+            mpsc::error::TrySendError::Full(()) => WorkspaceError::Busy,
+            mpsc::error::TrySendError::Closed(()) => WorkspaceError::Closed,
+        })
+    }
+
     async fn enqueue(&self, kind: PipelineKind) -> Result<OperationId, WorkspaceError> {
         let request = self.factory.request(kind);
         let id = request.control.id();
@@ -242,6 +282,7 @@ async fn run_actor(
     initial: PipelineRequest,
 ) -> Result<(), WorkspaceError> {
     let mut pending = Some(initial);
+    let mut sync_changes = true;
     loop {
         if let Some(request) = pending.take() {
             let engine = context.engine;
@@ -252,10 +293,11 @@ async fn run_actor(
             command = context.commands.recv() => {
                 match command {
                     Some(Command::Run(request)) => pending = Some(request),
+                    Some(Command::SetSyncChanges(enabled)) => sync_changes = enabled,
                     Some(Command::Shutdown) | None => return Ok(()),
                 }
             }
-            () = context.engine.live.tracker.wait_for_changes() => {
+            () = context.engine.live.tracker.wait_for_changes(), if sync_changes => {
                 pending = Some(context.factory.request(PipelineKind::Watch));
             }
         }
@@ -269,10 +311,22 @@ fn open_engine(root: &Path, directories: &AppDirectories) -> Result<Engine, Work
         source,
     })?;
     let settings = restore_settings(&store, &canonical)?;
-    let root = settings.root().clone();
-    let mut tracker = SourceTracker::new(root.id(), root.path())?;
-    tracker.set_skip_gitignore(settings.skip_gitignore());
+    let engine = root_engine(
+        settings.root().clone(),
+        directories,
+        settings.skip_gitignore(),
+    )?;
     store.save(&settings)?;
+    Ok(engine)
+}
+
+fn root_engine(
+    root: WorkspaceRoot,
+    directories: &AppDirectories,
+    skip_gitignore: bool,
+) -> Result<Engine, WorkspaceError> {
+    let mut tracker = SourceTracker::new(root.id(), root.path())?;
+    tracker.set_skip_gitignore(skip_gitignore);
     let analyzer = AnalyzerRegistry::new()?;
     let cache = DerivedCache::open(directories)?;
     Ok(Engine::new(

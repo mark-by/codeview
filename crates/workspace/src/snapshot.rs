@@ -1,13 +1,16 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use codeview_analysis::SymbolBlock;
-use codeview_graph::FileGraph;
+use codeview_graph::{FileGraph, GraphDelta, GraphError, StaticGraph};
 use codeview_layout::LayoutSnapshot;
-use codeview_model::{FileId, GraphRevision, OperationId, RootRevision};
+use codeview_model::{FileId, GraphRevision, OperationId, RootId, RootRevision};
 use codeview_persistence::WorkspaceRoot;
 use codeview_source::SourceSnapshot;
 
 use crate::{AnalysisSnapshot, OperationProgress, WorkspaceFailure};
+
+mod aggregate;
+pub use aggregate::combine_snapshots;
 
 /// Терминальное или промежуточное состояние видимого workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +90,7 @@ impl CacheReport {
 pub struct GraphSnapshot {
     revision: GraphRevision,
     files: BTreeMap<codeview_model::FileId, Arc<FileGraph>>,
+    prepared: Option<Arc<StaticGraph>>,
 }
 
 impl GraphSnapshot {
@@ -94,7 +98,28 @@ impl GraphSnapshot {
         revision: GraphRevision,
         files: BTreeMap<codeview_model::FileId, Arc<FileGraph>>,
     ) -> Self {
-        Self { revision, files }
+        Self {
+            revision,
+            files,
+            prepared: None,
+        }
+    }
+
+    /// Переиспользует граф общей раскладки или строит индексы отдельного корня.
+    ///
+    /// # Errors
+    /// Возвращает ошибку, если граф отклонил записи зависимостей.
+    pub fn static_graph(&self) -> Result<Arc<StaticGraph>, GraphError> {
+        if let Some(graph) = &self.prepared {
+            return Ok(Arc::clone(graph));
+        }
+        let mut delta = GraphDelta::default();
+        for (file, content) in &self.files {
+            delta.set_file(file.clone(), content.as_ref().clone());
+        }
+        let mut graph = StaticGraph::default();
+        graph.apply(graph.revision(), delta)?;
+        Ok(Arc::new(graph))
     }
 
     /// Возвращает ревизию атомарного graph commit.
@@ -114,7 +139,7 @@ pub struct RevisionSnapshot {
     root: WorkspaceRoot,
     root_revision: RootRevision,
     source: Arc<SourceSnapshot>,
-    deltas: AnalysisSnapshot,
+    origin: Origin,
     inventory: Arc<BTreeMap<codeview_model::FileId, u64>>,
     graph: Arc<GraphSnapshot>,
     code_layout: Arc<LayoutSnapshot>,
@@ -122,6 +147,15 @@ pub struct RevisionSnapshot {
     status: WorkspaceStatus,
     failures: Arc<[WorkspaceFailure]>,
     cache_report: CacheReport,
+}
+
+#[derive(Debug, Clone)]
+enum Origin {
+    Coordinator(AnalysisSnapshot),
+    Combined {
+        roots: Arc<[WorkspaceRoot]>,
+        inputs: Arc<BTreeMap<RootId, Arc<RevisionSnapshot>>>,
+    },
 }
 
 pub(crate) struct SnapshotParts {
@@ -147,7 +181,7 @@ impl RevisionSnapshot {
             root: parts.root,
             root_revision: parts.root_revision,
             source: parts.source,
-            deltas: parts.deltas,
+            origin: Origin::Coordinator(parts.deltas),
             inventory: parts.inventory,
             graph: parts.graph,
             code_layout: parts.code_layout,
@@ -164,12 +198,37 @@ impl RevisionSnapshot {
         next
     }
 
-    /// Возвращает durable identity и абсолютный путь единственного корня.
+    /// Возвращает основной корень.
     pub const fn root(&self) -> &WorkspaceRoot {
         &self.root
     }
 
-    /// Возвращает монотонную ревизию состава и содержимого корня.
+    /// Возвращает корни в порядке открытия.
+    pub fn roots(&self) -> &[WorkspaceRoot] {
+        match &self.origin {
+            Origin::Coordinator(_) => std::slice::from_ref(&self.root),
+            Origin::Combined { roots, .. } => roots,
+        }
+    }
+
+    fn snapshot_for(&self, id: RootId) -> Option<&Self> {
+        match &self.origin {
+            Origin::Coordinator(_) => (id == self.root().id()).then_some(self),
+            Origin::Combined { inputs, .. } => inputs.get(&id).map(AsRef::as_ref),
+        }
+    }
+
+    /// Возвращает локальную ревизию координатора, например для LSP.
+    pub fn root_revision_for(&self, id: RootId) -> Option<RootRevision> {
+        self.snapshot_for(id).map(Self::root_revision)
+    }
+
+    /// Возвращает состояние операции конкретного корня.
+    pub fn status_for(&self, id: RootId) -> Option<&WorkspaceStatus> {
+        self.snapshot_for(id).map(Self::status)
+    }
+
+    /// Возвращает ревизию координатора или назначенную вызывающим кодом общую ревизию.
     pub const fn root_revision(&self) -> RootRevision {
         self.root_revision
     }
@@ -181,10 +240,18 @@ impl RevisionSnapshot {
 
     /// Возвращает блоки только для текущей ревизии файла. До завершения анализа список пуст.
     pub fn symbol_blocks(&self, file: &FileId) -> &[SymbolBlock] {
-        let Some(source) = self.source.get(file.path()) else {
+        let deltas = match &self.origin {
+            Origin::Coordinator(deltas) => deltas,
+            Origin::Combined { inputs, .. } => {
+                return inputs
+                    .get(&file.root())
+                    .map_or(&[], |root| root.symbol_blocks(file));
+            }
+        };
+        let Some(source) = self.source.get_file(file) else {
             return &[];
         };
-        self.deltas
+        deltas
             .get(file)
             .filter(|delta| delta.revision() == source.revision())
             .map_or(&[], |delta| delta.symbol_blocks())

@@ -66,7 +66,7 @@ impl LiveWorkspace {
             tree,
             projection: ProjectionOptions::default(),
             measurements: CodeMeasurements::default(),
-            tree_extent: Extent::new(1_200, 800),
+            tree_extent: crate::TREE_EXTENT,
         }
     }
 

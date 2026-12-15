@@ -1,7 +1,7 @@
 use codeview_analysis::AnalysisError;
 use codeview_graph::GraphError;
 use codeview_layout::LayoutError;
-use codeview_model::OperationId;
+use codeview_model::{OperationId, RootId};
 use codeview_persistence::{PersistenceError, RootPathError};
 use codeview_source::SourceError;
 use thiserror::Error;
@@ -10,6 +10,15 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum WorkspaceError {
+    /// Общему снимку нужен основной корень.
+    #[error("Не выбран ни один корень рабочей области")]
+    EmptyRoots,
+    /// Два координатора передали один идентификатор корня.
+    #[error("Корень {0:?} передан дважды")]
+    DuplicateRoot(RootId),
+    /// Общий снимок нельзя использовать вместо снимка координатора.
+    #[error("Ожидался снимок отдельного координатора")]
+    NestedSnapshot,
     /// Ошибка readonly filesystem pipeline.
     #[error(transparent)]
     Source(#[from] SourceError),
