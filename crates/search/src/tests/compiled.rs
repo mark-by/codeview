@@ -113,6 +113,52 @@ fn zero_width_patterns_return_no_hits_or_groups_on_large_input() {
 }
 
 #[test]
+fn large_file_reports_bounded_progress_even_for_zero_width_matches() {
+    const CHARACTERS: usize = 16_384;
+    const MIN_BATCH: usize = 32;
+    const MAX_BATCH: usize = 1024;
+    let fixture = Fixture::new(&[("a.rs", &"x".repeat(CHARACTERS))]);
+    let index = SearchIndex::from_snapshot(&fixture.snapshot());
+
+    for (pattern, expected_hits) in [("x", CHARACTERS), (".*?", 0)] {
+        let query = CodeQuery::compile(pattern, (true, true), "").expect("выражение");
+        let mut checkpoints = Vec::new();
+
+        let results = index
+            .search_code(&query, |progress| {
+                if progress.scanned() == 0 {
+                    checkpoints.push(progress.matches());
+                }
+                true
+            })
+            .expect("поиск завершился");
+
+        assert_eq!(results.hits().len(), expected_hits);
+        assert_eq!(checkpoints.first(), Some(&0));
+        // Пустые диапазоны не меняют счётчик, но поиск должен регулярно проверять отмену.
+        let updates = checkpoints.len().saturating_sub(1);
+        assert!(
+            ((CHARACTERS / MAX_BATCH).saturating_sub(1)..=CHARACTERS / MIN_BATCH)
+                .contains(&updates),
+            "{pattern}: {updates} промежуточных обновлений"
+        );
+        if expected_hits == 0 {
+            assert!(checkpoints.iter().all(|&hits| hits == 0));
+            continue;
+        }
+        for (&previous, &current) in checkpoints.iter().zip(checkpoints.iter().skip(1)) {
+            let batch = current.saturating_sub(previous);
+            assert!(
+                (MIN_BATCH..=MAX_BATCH).contains(&batch),
+                "{previous} → {current}"
+            );
+        }
+        let last = checkpoints.last().expect("поиск сообщил о старте");
+        assert!(expected_hits.saturating_sub(*last) <= MAX_BATCH);
+    }
+}
+
+#[test]
 fn cancellation_discards_partial_results_inside_one_file() {
     let fixture = Fixture::new(&[("a.rs", &"x".repeat(8192))]);
     let index = SearchIndex::from_snapshot(&fixture.snapshot());
