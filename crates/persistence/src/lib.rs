@@ -26,8 +26,8 @@ pub use preferences::{AppPreferences, Appearance};
 pub use recent::RecentWorkspace;
 pub use server_preferences::ServerPreference;
 pub use settings::{
-    RootOptions, SavedView, SavedViewId, ViewSelection, WorkspaceMode, WorkspaceRoot,
-    WorkspaceSettings,
+    Note, NoteId, NoteSource, RootOptions, SavedView, SavedViewId, ViewSelection, WorkspaceMode,
+    WorkspaceRoot, WorkspaceSettings,
 };
 pub use view_state::{
     ExpansionState, FileTreeState, FilterSet, Panel, PanelStates, WorkspaceFilters,

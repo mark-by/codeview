@@ -4,11 +4,14 @@ use std::sync::Arc;
 use codeview_model::RootId;
 use serde::{Deserialize, Serialize};
 
+mod notes;
 mod roots;
 mod saved_views;
 mod workspace_file;
 
 use crate::{Camera, ExpansionState, FileTreeState, PanelStates, RootPathError, WorkspaceFilters};
+use notes::Notes;
+pub use notes::{Note, NoteId, NoteSource};
 pub use roots::RootOptions;
 use roots::RootSet;
 use saved_views::SavedViews;
@@ -97,6 +100,8 @@ struct WorkspaceView {
     filters: WorkspaceFilters,
     #[serde(default)]
     saved_views: Arc<SavedViews>,
+    #[serde(default)]
+    notes: Arc<Notes>,
 }
 
 impl WorkspaceSettings {
@@ -110,6 +115,7 @@ impl WorkspaceSettings {
                 panels: PanelStates::default(),
                 filters: WorkspaceFilters::default(),
                 saved_views: Arc::default(),
+                notes: Arc::default(),
             },
         }
     }
