@@ -128,6 +128,112 @@ async fn identical_binary_with_nul_is_not_a_text_change_in_either_direction() {
 }
 
 #[tokio::test]
+async fn sparse_comparison_keeps_skipped_files_unchanged() {
+    let repo = comparison_repo();
+    let path = repo.path();
+    git(path, &["sparse-checkout", "init", "--no-cone"]);
+    git(
+        path,
+        &["sparse-checkout", "set", "--no-cone", "/crates/model/"],
+    );
+    assert!(!path.join("docs/readme.md").exists());
+    check_working_changes(path).await;
+}
+
+#[tokio::test]
+async fn full_comparison_keeps_ignored_tracked_files_unchanged() {
+    let repo = comparison_repo();
+    check_working_changes(repo.path()).await;
+}
+
+fn comparison_repo() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().unwrap();
+    let path = repo.path();
+    git(path, &["init", "-q", "-b", "main"]);
+    fs::create_dir_all(path.join("crates/model")).unwrap();
+    fs::create_dir(path.join("docs")).unwrap();
+    fs::write(path.join("docs/readme.md"), "tracked").unwrap();
+    fs::write(path.join("crates/model/lib.rs"), "old").unwrap();
+    commit(path, "base");
+    fs::write(path.join(".gitignore"), "/docs/\n").unwrap();
+    commit(path, "ignore docs");
+    repo
+}
+
+async fn check_working_changes(path: &Path) {
+    // Arrange: Git видит только правку и новый файл.
+    fs::write(path.join("crates/model/lib.rs"), "new").unwrap();
+    fs::write(path.join("crates/model/new.rs"), "extra").unwrap();
+    let live = snapshot(path).await;
+    let output = super::super::git(path)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        super::super::git_stdout(output).unwrap(),
+        b" M crates/model/lib.rs\n?? crates/model/new.rs\n"
+    );
+
+    // Act: меняем стороны сравнения, не меняя снимок.
+    let main = Revision::Branch("main".into());
+    let working = Revision::Working;
+    for sides in [(&working, &main), (&main, &working)] {
+        let changes = compare(live.root(), sides, &live).unwrap().changes.files;
+
+        // Assert: направление меняет содержимое сторон, но не список файлов.
+        let actual: Vec<_> = changes
+            .iter()
+            .map(|(id, change)| {
+                let pair = (change.base.as_deref(), change.current.as_deref());
+                let pair = if sides.0 == &working {
+                    (pair.1, pair.0)
+                } else {
+                    pair
+                };
+                (id.path().as_str(), pair)
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("crates/model/lib.rs", (Some("old"), Some("new"))),
+                ("crates/model/new.rs", (None, Some("extra"))),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn working_comparison_keeps_same_size_edits_to_ignored_tracked_files() {
+    let repo = comparison_repo();
+    let path = repo.path();
+    fs::write(path.join("docs/readme.md"), "changed").unwrap();
+    let live = snapshot(path).await;
+    let sides = (&Revision::Branch("main".into()), &Revision::Working);
+    let changes = compare(live.root(), sides, &live).unwrap().changes.files;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        changes.first_key_value().unwrap().0.path().as_str(),
+        "docs/readme.md"
+    );
+}
+
+#[tokio::test]
+async fn working_comparison_preserves_real_deletions() {
+    let repo = comparison_repo();
+    let path = repo.path();
+    fs::remove_file(path.join("crates/model/lib.rs")).unwrap();
+    let live = snapshot(path).await;
+    let sides = (&Revision::Branch("main".into()), &Revision::Working);
+    let changes = compare(live.root(), sides, &live).unwrap().changes.files;
+    let (id, change) = changes.first_key_value().unwrap();
+    assert_eq!(id.path().as_str(), "crates/model/lib.rs");
+    assert_eq!(change.base.as_deref(), Some("old"));
+    assert_eq!(change.current, None);
+    assert_eq!(changes.len(), 1);
+}
+
+#[tokio::test]
 async fn working_target_uses_snapshot_not_index_or_disk() {
     // Arrange: коммит, индекс, снимок и файл на диске различаются.
     let repo = tempfile::tempdir().unwrap();

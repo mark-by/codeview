@@ -1,4 +1,7 @@
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use anyhow::{Context, ensure};
 use codeview_model::{FileId, RelativePath, RootId};
@@ -14,27 +17,18 @@ pub(super) type Tree<'a> = BTreeMap<RelativePath, Content<'a>>;
 pub(super) enum Content<'a> {
     Source(&'a [u8]),
     Blob(String),
-    Inventory(u64),
+    Inventory,
 }
 
 enum Loaded<'a> {
     Bytes(Cow<'a, [u8]>),
-    Inventory(u64),
+    Inventory,
 }
 
 impl Loaded<'_> {
     fn change(base: Option<&Self>, current: Option<&Self>) -> Option<FileChange> {
         match (base, current) {
-            (Some(Self::Inventory(size)), Some(Self::Bytes(bytes)))
-            | (Some(Self::Bytes(bytes)), Some(Self::Inventory(size))) => {
-                // Снимок хранит только размер. Изменение без смены размера не доказано.
-                let same_size = u64::try_from(bytes.len()) == Ok(*size);
-                let binary = bytes.contains(&0) || std::str::from_utf8(bytes).is_err();
-                (!(same_size && binary)).then(FileChange::binary)
-            }
-            (Some(Self::Inventory(_)), _) | (_, Some(Self::Inventory(_))) => {
-                Some(FileChange::binary())
-            }
+            (Some(Self::Inventory), _) | (_, Some(Self::Inventory)) => Some(FileChange::binary()),
             (Some(Self::Bytes(old)), Some(Self::Bytes(new))) => {
                 (old != new).then(|| FileChange::compare(Some(old), Some(new)))
             }
@@ -49,7 +43,7 @@ impl<'a> Content<'a> {
     fn load(self, reader: &mut BlobReader) -> anyhow::Result<Loaded<'a>> {
         match self {
             Self::Source(bytes) => Ok(Loaded::Bytes(Cow::Borrowed(bytes))),
-            Self::Inventory(size) => Ok(Loaded::Inventory(size)),
+            Self::Inventory => Ok(Loaded::Inventory),
             Self::Blob(oid) => {
                 let mut bytes = Vec::new();
                 reader.read_blob(&oid, &mut bytes)?;
@@ -66,7 +60,7 @@ pub(super) fn read<'a>(
 ) -> anyhow::Result<Tree<'a>> {
     match revision {
         Revision::Empty => Ok(Tree::new()),
-        Revision::Working => Ok(working(root.id(), live)),
+        Revision::Working => working(root, live),
         Revision::Branch(name) => {
             let oid = tip(root, Some(name))?.context("Ветка не содержит коммитов")?;
             committed(root, &oid)
@@ -80,20 +74,87 @@ pub(super) fn read<'a>(
     }
 }
 
-fn working(root: RootId, live: &RevisionSnapshot) -> Tree<'_> {
+fn working<'a>(root: &WorkspaceRoot, live: &'a RevisionSnapshot) -> anyhow::Result<Tree<'a>> {
     let mut files = Tree::new();
     for file in live.source().files() {
         let id = file.metadata().id();
-        if id.root() == root {
+        if id.root() == root.id() {
             files.insert(id.path().clone(), Content::Source(file.content()));
         }
     }
-    for (id, &size) in live.inventory().iter() {
-        if id.root() == root && !files.contains_key(id.path()) {
-            files.insert(id.path().clone(), Content::Inventory(size));
+    for id in live.inventory().keys() {
+        if id.root() == root.id() && !files.contains_key(id.path()) {
+            files.insert(id.path().clone(), Content::Inventory);
         }
     }
-    files
+    complete_from_index(root, &mut files)?;
+    Ok(files)
+}
+
+fn complete_from_index(root: &WorkspaceRoot, files: &mut Tree<'_>) -> anyhow::Result<()> {
+    let changes = git_stdout(
+        git(root.path())
+            .args([
+                "diff",
+                "--relative",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                "--",
+                ".",
+            ])
+            .output()?,
+    )?;
+    let dirty: BTreeSet<_> = std::str::from_utf8(&changes)?
+        .split_terminator('\0')
+        .collect();
+    let index = git_stdout(
+        git(root.path())
+            .args(["ls-files", "-stz", "--", "."])
+            .output()?,
+    )?;
+    for record in std::str::from_utf8(&index)?.split_terminator('\0') {
+        let Some((tag, name, oid)) = indexed_blob(record)? else {
+            continue;
+        };
+        if dirty.contains(name) {
+            continue;
+        }
+        let path = git_path(name)?;
+        // Индекс дополняет снимок, но не заменяет текст и не восстанавливает удалённые файлы.
+        match files.get(&path) {
+            Some(Content::Source(_) | Content::Blob(_)) => continue,
+            None if tag != "S" => continue,
+            Some(Content::Inventory) | None => {}
+        }
+        files.insert(path, Content::Blob(oid.to_owned()));
+    }
+    Ok(())
+}
+
+fn indexed_blob(record: &str) -> anyhow::Result<Option<(&str, &str, &str)>> {
+    let (header, name) = record
+        .split_once('\t')
+        .context("Git не вернул путь в индексе")?;
+    let mut fields = header.split_ascii_whitespace();
+    let [Some(tag), Some(mode), Some(oid), Some(stage), None] =
+        std::array::from_fn(|_| fields.next())
+    else {
+        anyhow::bail!("Неверная запись индекса Git");
+    };
+    if stage != "0" || !matches!(mode, "100644" | "100755") {
+        return Ok(None);
+    }
+    Ok(Some((tag, name, object_id(oid)?)))
+}
+
+fn git_path(name: &str) -> anyhow::Result<RelativePath> {
+    let path = RelativePath::new(name)?;
+    ensure!(
+        path.as_str() == name,
+        "Неоднозначный путь объекта Git: {name}"
+    );
+    Ok(path)
 }
 
 fn committed(root: &WorkspaceRoot, oid: &str) -> anyhow::Result<Tree<'static>> {
@@ -116,11 +177,7 @@ fn committed(root: &WorkspaceRoot, oid: &str) -> anyhow::Result<Tree<'static>> {
             "120000 blob" | "160000 commit" => continue,
             _ => anyhow::bail!("Неизвестный режим объекта Git: {mode}"),
         }
-        let path = RelativePath::new(name)?;
-        ensure!(
-            path.as_str() == name,
-            "Неоднозначный путь объекта Git: {name}"
-        );
+        let path = git_path(name)?;
         let previous = files.insert(path, Content::Blob(oid.to_owned()));
         ensure!(previous.is_none(), "Путь Git повторяется: {name}");
     }
@@ -141,6 +198,9 @@ impl Diff<'_> {
         for (path, current) in target {
             let previous = base.remove(&path);
             let same = previous.as_ref() == Some(&current);
+            if same && self.result.target.is_none() {
+                continue;
+            }
             let bytes = current.load(reader)?;
             if !same {
                 let old = previous.map(|file| file.load(reader)).transpose()?;
