@@ -219,6 +219,7 @@ impl CodeView {
             canvas.set_dependencies_visible(dependencies, cx);
         });
         self.search_index = Some(Arc::new(prepared.search));
+        self.refresh_note_links(cx);
         self.refresh_search(cx);
         self.trace_workspace("apply", cx);
         cx.notify();

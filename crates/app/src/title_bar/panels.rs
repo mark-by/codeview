@@ -10,6 +10,7 @@ use crate::shell::{
 };
 
 pub(super) fn panels_menu(view: &CodeView, cx: &mut Context<'_, CodeView>) -> impl IntoElement {
+    let view_notes = view.notes.open;
     let owner = cx.weak_entity();
     let focus = view.focus_handle.clone();
     let navigation = view.navigation;
@@ -61,6 +62,7 @@ pub(super) fn panels_menu(view: &CodeView, cx: &mut Context<'_, CodeView>) -> im
                     navigation == NavigationSection::History,
                     Box::new(crate::shell::ShowHistory),
                 )
+                .menu_with_check("Notes", view_notes, Box::new(crate::shell::ShowNotes))
                 .menu_with_check(
                     "Saved views",
                     navigation == NavigationSection::SavedViews,

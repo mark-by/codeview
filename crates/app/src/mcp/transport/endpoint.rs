@@ -1,96 +1,195 @@
-use std::{
-    fs::{self, Metadata, Permissions},
-    io,
-    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
-    path::{Path, PathBuf},
+use http_body_util::{BodyExt as _, Full, Limited};
+use hyper::{
+    HeaderMap, Method, Request, Response, StatusCode,
+    body::{Bytes, Incoming},
+    header::{self, HeaderValue},
 };
+use serde_json::Value;
+use uuid::Uuid;
 
-use tokio::net::UnixListener;
+use super::{super::protocol, Endpoint};
 
-pub(super) fn validate(socket: &Path) -> io::Result<()> {
-    let directory = socket
-        .parent()
-        .ok_or_else(|| io::Error::other("Не указан каталог сокета MCP"))?;
-    check_directory(&directory.symlink_metadata()?)?;
-    if !socket.symlink_metadata()?.file_type().is_socket() {
-        return Err(io::Error::other("Путь не указывает на Unix-сокет MCP"));
-    }
-    Ok(())
-}
-
-fn check_directory(directory: &Metadata) -> io::Result<()> {
-    if !directory.is_dir() || directory.mode() & 0o777 != 0o700 {
-        return Err(io::Error::other("Недопустимые права каталога MCP"));
-    }
-    Ok(())
-}
-
-#[derive(Debug)]
-pub(super) struct Endpoint {
-    directory: PathBuf,
-    directory_identity: Metadata,
-    socket: PathBuf,
-    socket_identity: Option<Metadata>,
-}
+const SESSION: &str = "mcp-session-id";
+const JSON: &str = "application/json";
+type Reply = Response<Full<Bytes>>;
 
 impl Endpoint {
-    pub(super) fn bind() -> io::Result<(Self, UnixListener)> {
-        // На macOS TMPDIR может превышать предел длины пути Unix-сокета.
-        let base = Path::new("/tmp").canonicalize()?;
-        let temporary = tempfile::Builder::new()
-            .prefix("codeview-")
-            .rand_bytes(16)
-            .permissions(Permissions::from_mode(0o700))
-            .tempdir_in(base)?;
-        let directory_identity = temporary.path().symlink_metadata()?;
-        check_directory(&directory_identity)?;
-        let mut endpoint = Self {
-            socket: temporary.path().join("mcp.sock"),
-            // Не удаляем каталог рекурсивно: в нём могут появиться чужие файлы.
-            directory: temporary.keep(),
-            directory_identity,
-            socket_identity: None,
-        };
-        let listener = UnixListener::bind(&endpoint.socket)?;
-        endpoint.socket_identity = Some(endpoint.socket.symlink_metadata()?);
-        Ok((endpoint, listener))
+    pub(super) async fn handle(&self, request: Request<Incoming>) -> Reply {
+        let (parts, body) = request.into_parts();
+        // Если закрыть сокет с непрочитанным телом, клиент может получить RST вместо 401/403.
+        let bytes = Limited::new(body, protocol::MAX_BYTES)
+            .collect()
+            .await
+            .map_err(|error| {
+                if error.is::<http_body_util::LengthLimitError>() {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::BAD_REQUEST
+                }
+            });
+        let mut reply = self
+            .route(parts, bytes.map(http_body_util::Collected::to_bytes))
+            .await
+            .unwrap_or_else(empty);
+        reply
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        reply
     }
 
-    pub(super) fn socket(&self) -> &Path {
-        &self.socket
+    async fn route(
+        &self,
+        request: hyper::http::request::Parts,
+        body: Result<Bytes, StatusCode>,
+    ) -> Result<Reply, StatusCode> {
+        let headers = &request.headers;
+        self.authorize(headers)?;
+        let key = session_key(&request)?;
+        let bytes = body?;
+        match request.method {
+            Method::POST => {
+                check_media(headers)?;
+                self.post(key, bytes).await
+            }
+            Method::DELETE => self.terminate(key, bytes).await,
+            _ => Err(StatusCode::METHOD_NOT_ALLOWED),
+        }
     }
 
-    fn cleanup(&self) -> io::Result<()> {
-        let directory = self.directory.symlink_metadata()?;
-        if !directory.is_dir() || !same_file(&directory, &self.directory_identity) {
-            return Ok(());
+    async fn terminate(&self, key: Option<Uuid>, body: Bytes) -> Result<Reply, StatusCode> {
+        if !body.is_empty() {
+            return Err(StatusCode::BAD_REQUEST);
         }
-        if let Some(original) = &self.socket_identity {
-            remove_socket(&self.socket, original)?;
+        self.sessions
+            .delete(key.ok_or(StatusCode::BAD_REQUEST)?)
+            .await?;
+        Ok(empty(StatusCode::NO_CONTENT))
+    }
+
+    fn authorize(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
+        let origin = single(headers, "origin").map_err(|_| StatusCode::FORBIDDEN)?;
+        if origin.is_some_and(|value| value.strip_prefix("http://") != Some(self.host.as_str()))
+            || single(headers, "host")? != Some(self.host.as_str())
+        {
+            return Err(StatusCode::FORBIDDEN);
         }
-        fs::remove_dir(&self.directory)
+        if single(headers, "authorization")? != Some(self.authorization.as_str()) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        Ok(())
+    }
+
+    async fn post(&self, key: Option<Uuid>, bytes: Bytes) -> Result<Reply, StatusCode> {
+        if let Some(key) = key {
+            return Ok(reply(self.sessions.send(key, bytes.to_vec()).await?));
+        }
+        self.initialize(bytes).await
+    }
+
+    async fn initialize(&self, bytes: Bytes) -> Result<Reply, StatusCode> {
+        check_initialize(&bytes)?;
+        let mut pending = self.sessions.open().await?;
+        let response = self.sessions.send(pending.key, bytes.to_vec()).await?;
+        let result = response.as_deref().ok_or(StatusCode::BAD_REQUEST)?;
+        let body: Value =
+            serde_json::from_slice(result).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let mut response = reply(response);
+        if body.pointer("/result/protocolVersion").is_some() {
+            let id = HeaderValue::from_str(&pending.key.to_string())
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            response.headers_mut().insert(SESSION, id);
+            pending.initialized = true;
+        }
+        Ok(response)
     }
 }
 
-fn remove_socket(socket: &Path, original: &Metadata) -> io::Result<()> {
-    match socket.symlink_metadata() {
-        Ok(current) if current.file_type().is_socket() && same_file(&current, original) => {
-            fs::remove_file(socket)
-        }
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+fn session_key(request: &hyper::http::request::Parts) -> Result<Option<Uuid>, StatusCode> {
+    if request.uri != "/mcp" {
+        return Err(StatusCode::NOT_FOUND);
     }
+    let version = single(&request.headers, "mcp-protocol-version")?;
+    if version.is_some_and(|value| value != protocol::VERSION) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    single(&request.headers, SESSION)?
+        .map(|value| Uuid::parse_str(value).map_err(|_| StatusCode::NOT_FOUND))
+        .transpose()
 }
 
-fn same_file(current: &Metadata, original: &Metadata) -> bool {
-    current.dev() == original.dev() && current.ino() == original.ino()
+fn check_initialize(bytes: &[u8]) -> Result<(), StatusCode> {
+    let init: Value = serde_json::from_slice(bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if init.get("method").and_then(Value::as_str) != Some("initialize") || init.get("id").is_none()
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(())
 }
 
-impl Drop for Endpoint {
-    fn drop(&mut self) {
-        if let Err(error) = self.cleanup() {
-            tracing::warn!(%error, "Не удалось очистить каталог сокета MCP");
-        }
+fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, StatusCode> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(StatusCode::BAD_REQUEST);
     }
+    first
+        .map(HeaderValue::to_str)
+        .transpose()
+        .map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+fn check_media(headers: &HeaderMap) -> Result<(), StatusCode> {
+    let content = single(headers, "content-type")?.unwrap_or_default();
+    if !media(content, JSON) {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let accepts = |kind| {
+        headers
+            .get_all(header::ACCEPT)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .any(|value| media(value, kind))
+    };
+    if !accepts(JSON) || !accepts("text/event-stream") {
+        return Err(StatusCode::NOT_ACCEPTABLE);
+    }
+    Ok(())
+}
+
+fn media(value: &str, kind: &str) -> bool {
+    value
+        .split(';')
+        .next()
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case(kind))
+}
+
+fn reply(bytes: Option<Vec<u8>>) -> Reply {
+    let Some(bytes) = bytes else {
+        return empty(StatusCode::ACCEPTED);
+    };
+    let mut response = Response::new(Full::new(Bytes::from(bytes)));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
+    response
+}
+
+fn empty(status: StatusCode) -> Reply {
+    let mut response = Response::new(Full::default());
+    *response.status_mut() = status;
+    match status {
+        StatusCode::UNAUTHORIZED => {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        StatusCode::METHOD_NOT_ALLOWED => {
+            response
+                .headers_mut()
+                .insert(header::ALLOW, HeaderValue::from_static("POST, DELETE"));
+        }
+        _ => {}
+    }
+    response
 }

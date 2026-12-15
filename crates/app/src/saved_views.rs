@@ -22,7 +22,7 @@ pub(crate) enum ViewAction {
 }
 
 fn selection(canvas: &CanvasView) -> ViewSelection {
-    let selected = canvas.state().selection();
+    let selected = canvas.persistent_view().1.selection();
     ViewSelection {
         files: selected.selected_files().cloned().collect(),
         folders: selected
@@ -82,6 +82,7 @@ impl CodeView {
         self.settings = Some(settings.clone());
         self.active_view = active;
         if let Some(selected) = restore {
+            self.leave_note_focus(cx);
             self.apply_saved_view((&settings, selected), cx);
         }
         cx.notify();

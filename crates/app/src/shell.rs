@@ -30,6 +30,7 @@ actions!(
         ShowSavedViews,
         ShowChanges,
         ShowHistory,
+        ShowNotes,
         ShowSymbols,
         ShowFindInCode,
         ShowFindInFile
@@ -93,6 +94,7 @@ pub struct CodeView {
     pub(super) search_message: Option<SharedString>,
     pub(super) commands: Option<CommandRegistry>,
     pub(crate) mcp: crate::mcp::Mcp,
+    pub(crate) notes: crate::notes::Notes,
     pub(super) command_receiver: std::sync::mpsc::Receiver<AppCommand>,
     pub(super) navigation: NavigationSection,
     pub(super) left_visible: bool,
@@ -234,6 +236,7 @@ impl CodeView {
             search_message: None,
             commands,
             mcp: Default::default(),
+            notes: Default::default(),
             command_receiver,
             navigation: NavigationSection::LocalFiles,
             left_visible: true,

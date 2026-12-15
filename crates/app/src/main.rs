@@ -8,12 +8,11 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 fn main() -> anyhow::Result<()> {
-    let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == "--mcp-stdio") {
-        let Some(socket) = args.next().filter(|_| args.next().is_none()) else {
-            anyhow::bail!("Укажите сокет из настроек Agent & MCP");
-        };
-        return codeview_app::run_stdio(std::path::Path::new(&socket));
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--mcp-stdio")
+    {
+        anyhow::bail!("Скопируйте конфигурацию HTTP из настроек Agent & MCP");
     }
     let directories = AppDirectories::platform()?;
     let startup_root = std::env::args_os().nth(1).map(PathBuf::from);

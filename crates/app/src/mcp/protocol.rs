@@ -5,7 +5,8 @@ use serde_json::{Map, Value, json};
 mod tools;
 pub(crate) use tools::TOOLS;
 
-const MAX_BYTES: usize = 1 << 20;
+pub(super) const MAX_BYTES: usize = 1 << 20;
+pub(super) const VERSION: &str = "2025-11-25";
 const MAX_REQUESTS: usize = 65_536;
 
 type Params = Map<String, Value>;
@@ -142,7 +143,7 @@ impl Session {
         }
         self.phase = Phase::Pending(name.to_owned());
         Ok(json!({
-            "protocolVersion":"2025-11-25",
+            "protocolVersion":VERSION,
             "serverInfo":{"name":"CodeView","version":env!("CARGO_PKG_VERSION")},
             "capabilities":{"tools":{}}
         }))

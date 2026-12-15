@@ -25,14 +25,18 @@ codeview-source.workspace = true
 codeview-symbols.workspace = true
 codeview-workspace.workspace = true
 gpui-kit.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 regex.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 similar = { version = "2.7", default-features = false }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["net", "io-std"] }
+tokio = { workspace = true, features = ["net"] }
 tokio-util.workspace = true
 tracing.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }

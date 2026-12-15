@@ -4,6 +4,10 @@ use super::{Error, Params, Reply, text};
 
 #[derive(Clone, Copy)]
 enum Field {
+    Title,
+    Body,
+    Note,
+    Files,
     Root,
     Path,
     Query,
@@ -14,6 +18,10 @@ enum Field {
 impl Field {
     const fn key(self) -> &'static str {
         match self {
+            Self::Title => "title",
+            Self::Body => "body",
+            Self::Note => "id",
+            Self::Files => "files",
             Self::Root => "root",
             Self::Path => "path",
             Self::Query => "query",
@@ -24,6 +32,18 @@ impl Field {
 
     fn schema(self) -> Value {
         match self {
+            Self::Title => string_schema(256),
+            Self::Body => string_schema(65536),
+            Self::Note => string_schema(64),
+            Self::Files => json!({
+                "type":"array",
+                "items":{
+                    "type":"object",
+                    "properties":{"root":Self::Root.schema(),"path":Self::Path.schema()},
+                    "required":["root","path"],
+                    "additionalProperties":false
+                }
+            }),
             Self::Root => string_schema(ROOT_LENGTH),
             Self::Path => string_schema(PATH_LENGTH),
             Self::Query => string_schema(QUERY_LENGTH),
@@ -34,6 +54,14 @@ impl Field {
 
     fn accepts(self, value: &Value) -> bool {
         match self {
+            Self::Title => text(Some(value), 256).is_some(),
+            Self::Note => text(Some(value), 64).is_some(),
+            Self::Files => value
+                .as_array()
+                .is_some_and(|files| files.iter().all(valid_file)),
+            Self::Body => value
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 65536 && !s.contains('\0')),
             Self::Offset => value.is_u64(),
             Self::Limit(max) => value.as_u64().is_some_and(|n| n <= max),
             Self::Root => text(Some(value), ROOT_LENGTH).is_some_and(segment),
@@ -53,6 +81,15 @@ fn string_schema(max: usize) -> Value {
 
 fn segment(s: &str) -> bool {
     !matches!(s, "" | "." | "..") && !s.contains(['/', '\\', ':'])
+}
+
+fn valid_file(value: &Value) -> bool {
+    let Some(fields) = value.as_object() else {
+        return false;
+    };
+    fields.len() == 2
+        && fields.get("root").is_some_and(|v| Field::Root.accepts(v))
+        && fields.get("path").is_some_and(|v| Field::Path.accepts(v))
 }
 
 struct Tool {
@@ -107,6 +144,10 @@ macro_rules! tools {
 use Field::{Limit, Offset, Path, Query, Root};
 
 tools! {
+    "publish_note" => ("Создать заметку Markdown. Ссылка: [имя](codeview://UUID/путь#L16) или #symbol=имя. Поле files задаёт файлы для показа независимо от ссылок.", &[Field::Title, Field::Body], &[Field::Files]),
+    "update_note" => ("Обновить свою заметку по id в этом соединении. Без files список сохраняется. Пустой массив очищает список.", &[Field::Note, Field::Title, Field::Body], &[Field::Files]),
+    "show_note_files" => ("Показать на холсте файлы заметки по id.", &[Field::Note], &[]),
+    "list_notes" => ("Получить список активных заметок.", &[], &[Offset, Limit(100)]),
     "read_graph" => (
         "Получить идентификаторы корней, файлы и их зависимости. Смещение задаётся в файлах.",
         &[], &[Root, Offset, Limit(200)]

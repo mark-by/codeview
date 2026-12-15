@@ -1,28 +1,111 @@
-use std::fs;
+use std::{
+    fs,
+    io::{Read as _, Write as _},
+    net::{SocketAddr, TcpStream},
+    thread,
+    time::Duration,
+};
 
+use anyhow::Context as _;
 use codeview_persistence::AppDirectories;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::Ui;
 
-#[cfg(unix)]
-#[test]
-fn bridge_fixture() -> anyhow::Result<()> {
-    let Some(path) = std::env::var_os("CODEVIEW_TEST_BRIDGE") else {
-        return Ok(());
-    };
-    crate::run_stdio(std::path::Path::new(&path))
+const PROTOCOL: &str = "2025-11-25";
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+struct HttpClient {
+    address: SocketAddr,
+    authorization: String,
+    session: Option<String>,
 }
 
-#[cfg(unix)]
-#[test]
-fn disconnect_revokes_an_initialized_stdio_client() -> anyhow::Result<()> {
-    use serde_json::Value;
-    use std::{
-        io::{BufRead as _, BufReader, Write as _},
-        process::{Command, Stdio},
-    };
+impl HttpClient {
+    fn from_config(config: &str) -> anyhow::Result<Self> {
+        let config: Value = serde_json::from_str(config)?;
+        let server = config
+            .pointer("/mcpServers/codeview")
+            .context("Нет CodeView")?;
+        assert_eq!(server.get("type"), Some(&json!("http")));
+        let port = server
+            .get("url")
+            .and_then(Value::as_str)
+            .and_then(|url| url.strip_prefix("http://127.0.0.1:"))
+            .and_then(|url| url.strip_suffix("/mcp"))
+            .context("Ожидался локальный URL MCP")?
+            .parse::<u16>()?;
+        let authorization = server
+            .pointer("/headers/Authorization")
+            .and_then(Value::as_str)
+            .context("Нет заголовка Authorization")?;
+        let token = authorization
+            .strip_prefix("Bearer ")
+            .context("Нет Bearer")?;
+        assert!(!token.is_empty() && !token.contains(char::is_whitespace));
+        Ok(Self {
+            address: ([127, 0, 0, 1], port).into(),
+            authorization: authorization.to_owned(),
+            session: None,
+        })
+    }
 
+    fn post(&mut self, request: &Value, expected: u16) -> anyhow::Result<Value> {
+        let mut stream = TcpStream::connect_timeout(&self.address, TIMEOUT)?;
+        stream.set_read_timeout(Some(TIMEOUT))?;
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        let body = request.to_string();
+        write!(
+            stream,
+            "POST /mcp HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+             Authorization: {}\r\nAccept: application/json, text/event-stream\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n",
+            self.address,
+            self.authorization,
+            body.len()
+        )?;
+        if let Some(session) = &self.session {
+            write!(
+                stream,
+                "Mcp-Session-Id: {session}\r\nMCP-Protocol-Version: {PROTOCOL}\r\n"
+            )?;
+        }
+        write!(stream, "\r\n{body}")?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response)?;
+        let (head, body) = response
+            .split_once("\r\n\r\n")
+            .context("Нет заголовков HTTP")?;
+        let status = head.split_whitespace().nth(1).context("Нет статуса HTTP")?;
+        assert_eq!(status.parse::<u16>()?, expected);
+        if expected != 200 {
+            if expected == 202 {
+                assert_eq!(body, "");
+            }
+            return Ok(Value::Null);
+        }
+        let header = |name: &str| {
+            head.lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.trim())
+                .with_context(|| format!("Нет заголовка {name}"))
+        };
+        assert_eq!(header("Content-Length")?.parse::<usize>()?, body.len());
+        assert!(header("Content-Type")?.starts_with("application/json"));
+        if self.session.is_none() {
+            let session = header("Mcp-Session-Id")?;
+            assert!(uuid::Uuid::parse_str(session).is_ok());
+            self.session = Some(session.to_owned());
+        }
+        let reply: Value = serde_json::from_str(body)?;
+        assert_eq!(reply.get("id"), request.get("id"));
+        Ok(reply)
+    }
+}
+
+#[test]
+fn disconnect_revokes_an_initialized_http_client() -> anyhow::Result<()> {
     let storage = tempfile::tempdir()?;
     let project = tempfile::tempdir()?;
     let dirs = AppDirectories::from_roots(
@@ -38,73 +121,37 @@ fn disconnect_revokes_an_initialized_stdio_client() -> anyhow::Result<()> {
     ui.click("agent-mcp-toggle");
     ui.wait_for(|view, _| view.mcp.enabled() || view.mcp.error().is_some());
     let config = ui.frame(|view, _, _| view.mcp.config().unwrap());
-    let json: Value = serde_json::from_str(&config)?;
-    let config = json.pointer("/mcpServers/codeview").unwrap();
-    let args = config.get("args").unwrap().as_array().unwrap();
-    let [flag, socket] = args.as_slice() else {
-        panic!("Ожидались флаг и путь сокета")
-    };
-    assert_eq!(flag, "--mcp-stdio");
-    let binary = std::env::var_os("CODEVIEW_TEST_BINARY");
-    let harness = binary.is_none();
-    let mut command = if let Some(path) = binary {
-        let mut command = Command::new(path);
-        command.args(args.iter().map(|arg| arg.as_str().unwrap()));
-        command
-    } else {
-        let mut command = Command::new(config.get("command").unwrap().as_str().unwrap());
-        command
-            .args([
-                "--exact",
-                "tests::dual_ui::mcp::bridge_fixture",
-                "--nocapture",
-            ])
-            .env("CODEVIEW_TEST_BRIDGE", socket.as_str().unwrap());
-        command
-    };
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut input = child.stdin.take().unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap());
-    let (tx, rx) = std::sync::mpsc::channel();
-    let client = std::thread::spawn(move || {
-        let mut banner = String::new();
-        while harness && !banner.contains("running 1 test") {
-            assert_ne!(output.read_line(&mut banner).unwrap(), 0);
-        }
-        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"Fixture","version":"1"}}});
+    let mut client = HttpClient::from_config(&config)?;
+    // Пока клиент ждёт HTTP-ответы, GPUI обрабатывает вызовы инструментов.
+    let worker = thread::spawn(move || -> anyhow::Result<_> {
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"Fixture","version":"1"}}});
         let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
         let read = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_graph","arguments":{}}});
         let write = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"main.rs","text":"changed"}}});
-        for request in [init, ready, read, write] {
-            writeln!(input, "{request}").unwrap();
-            if request.get("id").is_some() {
-                let mut line = String::new();
-                output.read_line(&mut line).unwrap();
-                tx.send(serde_json::from_str::<Value>(&line).unwrap())
-                    .unwrap();
-            }
+        let publish = |id, title| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"publish_note","arguments":{"title":title,"body":"See the entry point."}}});
+        let init = client.post(&init, 200)?;
+        assert_eq!(
+            init.pointer("/result/protocolVersion"),
+            Some(&json!(PROTOCOL))
+        );
+        client.post(&ready, 202)?;
+        let graph = client.post(&read, 200)?;
+        assert!(graph.get("result").unwrap().to_string().contains("main.rs"));
+        let denied = client.post(&write, 200)?;
+        assert!(denied.get("error").is_some());
+        for request in [publish(4, "A"), publish(5, "B")] {
+            assert!(client.post(&request, 200)?.get("result").is_some());
         }
-        for line in output.lines() {
-            assert!(!line.unwrap().contains("jsonrpc"));
-        }
+        Ok(client)
     });
-    let replies = std::cell::RefCell::new(Vec::new());
-    ui.wait_for(|_, _| {
-        replies.borrow_mut().extend(rx.try_iter());
-        replies.borrow().len() == 3
-    });
-    let replies = replies.into_inner();
-    let [init, graph, denied] = replies.as_slice() else {
-        anyhow::bail!("Клиент не получил три ответа");
-    };
-    assert!(init.get("result").is_some());
-    assert!(graph.get("result").unwrap().to_string().contains("main.rs"));
-    assert!(denied.get("error").is_some());
+    ui.wait_for(|_, _| worker.is_finished());
+    let mut client = worker.join().unwrap()?;
     let id = ui.frame(|view, _, _| {
         let clients = view.mcp.clients();
+        let notes = view.settings.as_ref().unwrap().notes();
+        let titles = notes.iter().map(codeview_persistence::Note::title).collect::<Vec<_>>();
+        assert_eq!(titles, ["B", "A"]);
+        assert!(notes.iter().all(|note| matches!(note.source(), codeview_persistence::NoteSource::Agent(name) if name == "Fixture")));
         let (id, name) = clients.first().unwrap();
         assert_eq!(name, "Fixture");
         *id
@@ -114,12 +161,124 @@ fn disconnect_revokes_an_initialized_stdio_client() -> anyhow::Result<()> {
         window.click(("agent-disconnect", id), cx);
     })?;
     ui.wait_for(|view, _| view.mcp.clients().is_empty());
-    ui.wait_for(|_, _| client.is_finished());
-    client.join().unwrap();
-    assert!(child.wait()?.success());
+    let probe = thread::spawn(move || {
+        let ping = json!({"jsonrpc":"2.0","id":6,"method":"ping"});
+        client.post(&ping, 404)
+    });
+    ui.wait_for(|_, _| probe.is_finished());
+    probe.join().unwrap()?;
     ui.click("agent-mcp-toggle");
     ui.frame(|view, _, _| assert!(!view.mcp.enabled()));
     assert_eq!(fs::read_to_string(file)?, "fn main() {}\n");
+    Ok(())
+}
+
+#[test]
+fn note_files_are_independent_of_links_and_only_the_owner_can_replace_them() -> anyhow::Result<()> {
+    // Arrange: ссылка ведёт в один файл, а список содержит другой.
+    let storage = tempfile::tempdir()?;
+    let project = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    for path in ["a.rs", "b.rs"] {
+        fs::write(project.path().join(path), "fn run() {}\n")?;
+    }
+    let mut ui = Ui::start(dirs, Some(project.path()));
+    ui.wait_for(|view, _| {
+        view.documents.len() == 2
+            && view
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.inventory().len() == 2)
+    });
+    let (id, linked, explicit) = ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            let files = view.snapshot.as_ref().unwrap().inventory();
+            let linked = files.keys().next().unwrap().clone();
+            let explicit = files.keys().next_back().unwrap().clone();
+            let body = crate::notes::markdown_link("A", &linked, None);
+            let agent = |id| Some((id, "Assistant".to_owned()));
+            let publish = json!({"title":"A","body":body,"files":[explicit]});
+            let result = view
+                .mcp_request((agent(1), "publish_note", publish), cx)
+                .unwrap();
+            let id = result.get("id").unwrap();
+            assert!(view.notes.active.is_none());
+
+            // Act: запрещаем подмену файлов и проверяем правку без files.
+            let update = json!({"id":id,"title":"B","body":body});
+            for file in [
+                json!({"root":codeview_model::RootId::new(),"path":linked.path()}),
+                json!({"root":linked.root(),"path":"missing.rs"}),
+            ] {
+                let invalid = json!({"id":id,"title":"X","body":"X","files":[linked,file]});
+                assert!(
+                    view.mcp_request((agent(1), "update_note", invalid), cx)
+                        .is_err()
+                );
+            }
+            let foreign = json!({"id":id,"title":"X","body":"X","files":[]});
+            assert!(
+                view.mcp_request((agent(2), "update_note", foreign), cx)
+                    .is_err()
+            );
+            assert_eq!(
+                view.settings
+                    .as_ref()
+                    .unwrap()
+                    .notes()
+                    .first()
+                    .unwrap()
+                    .title(),
+                "A"
+            );
+            view.mcp_request((agent(1), "update_note", update), cx)
+                .unwrap();
+
+            // Assert: только отдельная команда меняет вид. Повторный вызов не снимает фокус.
+            let note = view.settings.as_ref().unwrap().notes().first().unwrap();
+            assert_eq!(note.files(), std::slice::from_ref(&explicit));
+            let note_id = note.id();
+            let command = codeview_commands::CommandId::new("mcp.show_note_files").unwrap();
+            let registry = view.commands.as_ref().unwrap();
+            assert_eq!(
+                registry.descriptor(&command).unwrap().capability(),
+                codeview_commands::Capability::MutateView
+            );
+            for _ in 0..2 {
+                view.mcp_call(("show_note_files", json!({"id":id})), cx)
+                    .unwrap();
+                assert_eq!(view.notes.active, Some(note_id));
+            }
+            (note_id, linked, explicit)
+        })
+    });
+    ui.wait_for(|view, cx| {
+        let canvas = view.canvas.read(cx);
+        canvas.code_card(&explicit).is_some() && canvas.code_card(&linked).is_none()
+    });
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            for files in [vec![linked], vec![]] {
+                let update = json!({"id":id,"title":"B","body":"B","files":files});
+                let author = Some((1, "Assistant".to_owned()));
+                view.mcp_request((author, "update_note", update), cx)
+                    .unwrap();
+                assert_eq!(
+                    view.settings
+                        .as_ref()
+                        .unwrap()
+                        .notes()
+                        .first()
+                        .unwrap()
+                        .files(),
+                    files
+                );
+            }
+        });
+    });
     Ok(())
 }
 

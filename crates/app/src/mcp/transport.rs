@@ -1,73 +1,26 @@
-use std::{collections::BTreeSet, io, path::Path};
+use std::{convert::Infallible, net::Ipv4Addr, sync::Arc, time::Duration};
 
+use hyper::{server::conn::http1, service::service_fn};
+use hyper_util::rt::TokioIo;
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
-    sync::{mpsc, oneshot, watch},
+    net::{TcpListener, TcpStream},
+    sync::{mpsc, oneshot},
     task::{JoinHandle, JoinSet},
 };
+use uuid::Uuid;
 
 mod endpoint;
+mod sessions;
 #[cfg(test)]
 mod tests;
 
-use endpoint::Endpoint;
+use sessions::Sessions;
 
 const MAX_CLIENTS: usize = 16;
-const MAX_LINE: usize = 1024 * 1024;
-
-pub(crate) fn stdio(socket: &Path) -> anyhow::Result<()> {
-    endpoint::validate(socket)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let result = runtime.block_on(async {
-        let stream = UnixStream::connect(socket).await?;
-        relay(
-            stream,
-            BufReader::new(tokio::io::stdin()),
-            tokio::io::stdout(),
-        )
-        .await
-    });
-    // Чтение stdin выполняет блокирующий поток. Разрыв сокета не прерывает это чтение.
-    runtime.shutdown_background();
-    Ok(result?)
-}
-
-async fn relay(
-    mut stream: UnixStream,
-    input: impl AsyncBufRead + Unpin,
-    output: impl AsyncWrite + Unpin,
-) -> io::Result<()> {
-    let (reader, mut writer) = stream.split();
-    let responses = forward(BufReader::new(reader), output);
-    tokio::pin!(responses);
-    tokio::select! {
-        result = &mut responses => result,
-        result = forward(input, &mut writer) => {
-            result?;
-            writer.shutdown().await?;
-            // После EOF даём серверу дописать последний ответ, но не ждём зависший сервер.
-            tokio::time::timeout(std::time::Duration::from_secs(1), responses)
-                .await
-                .unwrap_or(Ok(()))
-        }
-    }
-}
-
-async fn forward(
-    mut input: impl AsyncBufRead + Unpin,
-    mut output: impl AsyncWrite + Unpin,
-) -> io::Result<()> {
-    while let Some(bytes) = read_line(&mut input).await? {
-        write_line(&mut output, bytes).await?;
-    }
-    Ok(())
-}
+const MAX_CONNECTIONS: usize = 64;
 
 #[derive(Debug)]
-pub(crate) enum Event {
+pub(super) enum Event {
     Connected(u64),
     Line {
         id: u64,
@@ -77,139 +30,91 @@ pub(crate) enum Event {
     Disconnected(u64),
 }
 
-#[derive(Debug)]
-pub(crate) struct Server {
-    endpoint: Endpoint,
-    active: watch::Sender<BTreeSet<u64>>,
+pub(super) struct Server {
+    endpoint: Arc<Endpoint>,
     listener: JoinHandle<()>,
+}
+
+struct Endpoint {
+    host: String,
+    authorization: String,
+    sessions: Sessions,
 }
 
 impl Server {
     pub(crate) fn start(events: mpsc::Sender<Event>) -> anyhow::Result<Self> {
-        let (endpoint, socket) = Endpoint::bind()?;
-        let active = watch::Sender::new(BTreeSet::new());
-        let listener = tokio::spawn(accept(socket, events, active.clone()));
-        Ok(Self {
-            endpoint,
-            active,
-            listener,
-        })
+        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        Self::listen(socket, events)
     }
 
-    pub(crate) fn socket(&self) -> &Path {
-        self.endpoint.socket()
+    fn listen(socket: std::net::TcpListener, events: mpsc::Sender<Event>) -> anyhow::Result<Self> {
+        socket.set_nonblocking(true)?;
+        let endpoint = Arc::new(Endpoint {
+            host: socket.local_addr()?.to_string(),
+            authorization: format!("Bearer {}", Uuid::new_v4()),
+            sessions: Sessions::new(events),
+        });
+        let socket = TcpListener::from_std(socket)?;
+        let listener = tokio::spawn(accept(socket, Arc::clone(&endpoint)));
+        Ok(Self { endpoint, listener })
+    }
+
+    pub(crate) fn url(&self) -> String {
+        format!("http://{}/mcp", self.endpoint.host)
+    }
+
+    pub(crate) fn authorization(&self) -> String {
+        self.endpoint.authorization.clone()
     }
 
     pub(crate) fn disconnect(&self, id: u64) {
-        self.active.send_if_modified(|ids| ids.remove(&id));
+        self.endpoint.sessions.revoke(id);
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         self.listener.abort();
-        self.active.send_modify(BTreeSet::clear);
     }
 }
 
-async fn accept(
-    socket: UnixListener,
-    events: mpsc::Sender<Event>,
-    active: watch::Sender<BTreeSet<u64>>,
-) {
-    let mut clients = JoinSet::new();
-    let mut ids = 1..=u64::MAX;
+async fn accept(socket: TcpListener, endpoint: Arc<Endpoint>) {
+    let mut connections = JoinSet::new();
     loop {
         let incoming = tokio::select! {
             biased;
-            () = events.closed() => break,
-            Some(result) = clients.join_next(), if !clients.is_empty() => {
+            () = endpoint.sessions.closed() => break,
+            Some(result) = connections.join_next(), if !connections.is_empty() => {
                 if let Err(error) = result {
-                    tracing::warn!(%error, "Ошибка задачи клиента MCP");
+                    tracing::warn!(%error, "Ошибка задачи HTTP-клиента MCP");
                 }
                 continue;
             }
             incoming = socket.accept() => incoming,
         };
-        let (stream, _) = match incoming {
-            Ok(connection) => connection,
+        match incoming {
+            Ok((stream, _)) if connections.len() < MAX_CONNECTIONS => {
+                connections.spawn(serve(stream, Arc::clone(&endpoint)));
+            }
+            Ok(_) => {}
             Err(error) => {
                 tracing::warn!(%error, "Не удалось принять подключение MCP");
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                continue;
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        };
-        if clients.len() >= MAX_CLIENTS {
-            continue;
-        }
-        let Some(id) = ids.next() else { break };
-        let events = events.clone();
-        let active = active.clone();
-        active.send_if_modified(|ids| ids.insert(id));
-        clients.spawn(async move {
-            let mut access = active.subscribe();
-            tokio::select! {
-                biased;
-                _ = access.wait_for(|ids| !ids.contains(&id)) => {}
-                result = serve(stream, id, &events) => {
-                    if let Err(error) = result {
-                        tracing::debug!(%error, id, "Соединение MCP закрыто");
-                    }
-                }
-            }
-            active.send_if_modified(|ids| ids.remove(&id));
-            if events.send(Event::Disconnected(id)).await.is_err() {
-                tracing::debug!("Получатель событий MCP закрыт");
-            }
-        });
-    }
-}
-
-async fn serve(stream: UnixStream, id: u64, events: &mpsc::Sender<Event>) -> anyhow::Result<()> {
-    let mut client = BufReader::new(stream);
-    events.send(Event::Connected(id)).await?;
-    while let Some(bytes) = read_line(&mut client).await? {
-        let (reply, response) = oneshot::channel();
-        events.send(Event::Line { id, bytes, reply }).await?;
-        if let Some(bytes) = response.await? {
-            write_line(client.get_mut(), bytes).await?;
         }
     }
-    Ok(())
 }
 
-async fn read_line(input: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
-    let mut bytes = Vec::new();
-    let mut limited = input.take((MAX_LINE + 1) as u64);
-    limited.read_until(b'\n', &mut bytes).await?;
-    if bytes.is_empty() {
-        return Ok(None);
+async fn serve(stream: TcpStream, endpoint: Arc<Endpoint>) {
+    let service =
+        service_fn(|request| async { Ok::<_, Infallible>(endpoint.handle(request).await) });
+    // Сессия MCP не зависит от времени жизни отдельного HTTP-соединения.
+    let connection = http1::Builder::new()
+        .keep_alive(false)
+        .serve_connection(TokioIo::new(stream), service);
+    match tokio::time::timeout(Duration::from_secs(30), connection).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::debug!(%error, "Соединение MCP закрыто"),
+        Err(_) => tracing::debug!("Истекло время HTTP-запроса MCP"),
     }
-    let terminator = bytes.pop();
-    // У строки предельной длины в буфер поместился только CR из пары CRLF.
-    if terminator == Some(b'\r') && input.read_u8().await? == b'\n' {
-        return Ok(Some(bytes));
-    }
-    if terminator != Some(b'\n') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Строка MCP превышает лимит или не завершена",
-        ));
-    }
-    if bytes.last() == Some(&b'\r') {
-        bytes.pop();
-    }
-    Ok(Some(bytes))
-}
-
-async fn write_line(output: &mut (impl AsyncWrite + Unpin), mut bytes: Vec<u8>) -> io::Result<()> {
-    if bytes.len() > MAX_LINE || bytes.contains(&b'\n') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Недопустимый ответ MCP",
-        ));
-    }
-    bytes.push(b'\n');
-    output.write_all(&bytes).await?;
-    output.flush().await
 }

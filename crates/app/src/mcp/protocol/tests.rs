@@ -151,6 +151,11 @@ fn bad_tool_input_returns_a_recoverable_error() -> Test {
         json!({"name":"read_file","arguments":{"root":"r","path":"a/../b"}}),
         json!({"name":"read_file","arguments":{"root":"r","path":"/tmp/x"}}),
         json!({"name":"focus_file","arguments":{"root":"r","path":"C:\\tmp"}}),
+        json!({"name":"show_note_files","arguments":{}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":null}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"path":"a"}]}}),
+        json!({"name":"update_note","arguments":{"id":"a","title":"A","body":"B","files":[{"root":"r","path":"../b"}]}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"r","path":"a","extra":0}]}}),
     ] {
         let reply = exchange(&mut connected()?, &request(2, "tools/call", params))?;
         assert_eq!(reply.pointer("/result/isError"), Some(&json!(true)));
@@ -350,12 +355,15 @@ fn tool_notification_is_silent_and_does_not_change_the_view() -> Test {
 }
 
 #[test]
-fn graph_and_search_accept_the_page_boundary() -> Test {
+fn tools_accept_page_boundaries_and_explicit_note_files() -> Test {
     for params in [
         json!({"name":"read_graph","arguments":{"limit":200}}),
         json!({"name":"search_files","arguments":{"query":"src/a","limit":200}}),
         json!({"name":"search_files","arguments":{"query":"я".repeat(1024)}}),
         json!({"name":"focus_file","arguments":{"root":"r","path":"a/b"}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"r","path":"a/b"}]}}),
+        json!({"name":"update_note","arguments":{"id":"a","title":"A","body":"B","files":[]}}),
+        json!({"name":"show_note_files","arguments":{"id":"a"}}),
     ] {
         let input = request(2, "tools/call", params);
         let response = connected()?

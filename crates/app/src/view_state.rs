@@ -124,11 +124,12 @@ impl CodeView {
         canvas: &CanvasView,
     ) -> Result<WorkspaceSettings, String> {
         let mut settings = self.settings.clone().ok_or("Open a folder first")?;
-        settings.set_mode(match canvas.mode() {
+        let (mode, state) = canvas.persistent_view();
+        settings.set_mode(match mode {
             CanvasMode::Graph => WorkspaceMode::CodeGraph,
             CanvasMode::TreeMap => WorkspaceMode::TreeMap,
         });
-        let camera = canvas.state().camera();
+        let camera = state.camera();
         let camera = codeview_persistence::Camera::new(
             f64::from(camera.offset().x()),
             f64::from(camera.offset().y()),
@@ -136,8 +137,8 @@ impl CodeView {
         )
         .map_err(|error| error.to_string())?;
         settings.set_camera(camera);
-        save_expansion(&mut settings, canvas.state().expansion());
-        save_filters(settings.filters_mut(), canvas);
+        save_expansion(&mut settings, state.expansion());
+        save_filters(settings.filters_mut(), state);
         save_panels(settings.panels_mut(), self.left_visible);
         Ok(settings)
     }
@@ -214,8 +215,8 @@ fn save_expansion(settings: &mut WorkspaceSettings, expansion: &ExpansionState) 
     );
 }
 
-fn save_filters(filters: &mut WorkspaceFilters, canvas: &CanvasView) {
-    let display = canvas.state().filters().display();
+fn save_filters(filters: &mut WorkspaceFilters, state: &codeview_canvas::CanvasState) {
+    let display = state.filters().display();
     let limit = display.ordinary_edge_limit();
     filters.set_ordinary_edge_limit(
         (limit != DisplayFilters::default().ordinary_edge_limit()).then_some(limit),
@@ -237,7 +238,7 @@ fn save_filters(filters: &mut WorkspaceFilters, canvas: &CanvasView) {
             filters.display_mut().deactivate(flag);
         }
     }
-    if canvas.state().filters().layout().code_files_only() {
+    if state.filters().layout().code_files_only() {
         filters.layout_mut().activate(CODE_ONLY_FILTER);
     } else {
         filters.layout_mut().deactivate(CODE_ONLY_FILTER);

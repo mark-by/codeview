@@ -1,0 +1,344 @@
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
+
+use codeview_model::FileId;
+use codeview_persistence::{Note, NoteId, NoteSource, WorkspaceSettings};
+use gpui_kit::{Bounds, Context, Pixels, component::VirtualListScrollHandle};
+
+use crate::CodeView;
+pub(crate) use links::markdown_link;
+use links::{Link, Target};
+
+mod connector;
+mod explanation;
+mod links;
+mod panel;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum NoteFilter {
+    #[default]
+    All,
+    Human,
+    Agent,
+    Trash,
+}
+
+struct NoteContent {
+    links: Vec<Link>,
+    rows: usize,
+}
+
+pub(crate) struct Notes {
+    pub(crate) open: bool,
+    filter: NoteFilter,
+    pub(crate) active: Option<NoteId>,
+    highlighted: Option<NoteId>,
+    scroll: VirtualListScrollHandle,
+    collapsed: BTreeSet<NoteId>,
+    highlights: bool,
+    content: BTreeMap<NoteId, NoteContent>,
+    hovered: Option<(NoteId, usize)>,
+    link_focus: Option<(NoteId, usize)>,
+    explanations: Vec<explanation::Explanation>,
+    excerpt: Option<explanation::Hover>,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    viewport: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Default for Notes {
+    fn default() -> Self {
+        Self {
+            open: false,
+            filter: NoteFilter::All,
+            active: None,
+            highlighted: None,
+            scroll: VirtualListScrollHandle::new(),
+            collapsed: BTreeSet::new(),
+            highlights: true,
+            content: BTreeMap::new(),
+            hovered: None,
+            link_focus: None,
+            explanations: Vec::new(),
+            excerpt: None,
+            bounds: Rc::default(),
+            viewport: Rc::default(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum NoteAction {
+    Close,
+    Filter(NoteFilter),
+    Add(String, String),
+    Update(NoteId, String, String),
+    Trash(NoteId),
+    Restore(NoteId),
+    TrashAll,
+    Collapse(NoteId),
+    CollapseAll(bool),
+    Highlights(bool),
+    Focus(NoteId),
+    Follow(NoteId, usize),
+    Fit(NoteId, usize),
+    Hover(NoteId, usize, bool),
+}
+
+impl Notes {
+    fn toggle_collapsed(&mut self, id: NoteId) {
+        if !self.collapsed.remove(&id) {
+            self.collapsed.insert(id);
+        }
+    }
+
+    fn collapse_all(&mut self, collapse: bool, settings: Option<&WorkspaceSettings>) {
+        self.collapsed.clear();
+        if collapse && let Some(settings) = settings {
+            self.collapsed.extend(settings.notes().iter().map(Note::id));
+        }
+    }
+
+    const fn reset_panel_selection(&mut self) {
+        self.hovered = None;
+        self.link_focus = None;
+        self.highlighted = None;
+    }
+}
+
+impl CodeView {
+    pub(crate) fn toggle_notes(&mut self, cx: &mut Context<'_, Self>) {
+        self.notes.open = !self.notes.open;
+        if !self.notes.open {
+            self.notes.reset_panel_selection();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_note_links(&mut self, cx: &mut Context<'_, Self>) {
+        self.notes.hovered = None;
+        self.notes.link_focus = None;
+        self.notes.excerpt = None;
+        self.notes.content = self
+            .settings
+            .iter()
+            .flat_map(WorkspaceSettings::notes)
+            .map(|note| {
+                let links = if note.trashed() {
+                    Vec::new()
+                } else {
+                    self.resolve_note_links(note.body(), cx)
+                };
+                let rows = panel::visible_rows(note.body(), &links);
+                (note.id(), NoteContent { links, rows })
+            })
+            .collect();
+        self.notes.explanations = self.index_explanations();
+        if let Some(id) = self.notes.active
+            && self.focus_note_by_id(id, cx).is_err()
+        {
+            self.leave_note_focus(cx);
+        }
+    }
+
+    pub(crate) fn focus_note_by_id(
+        &mut self,
+        id: NoteId,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), String> {
+        let note = self
+            .settings
+            .as_ref()
+            .and_then(|settings| {
+                settings
+                    .notes()
+                    .iter()
+                    .find(|note| note.id() == id && !note.trashed())
+            })
+            .ok_or("Note not found")?;
+        let snapshot = self.snapshot.as_ref().ok_or("Workspace unavailable")?;
+        let files = note
+            .files()
+            .iter()
+            .filter(|file| snapshot.inventory().contains_key(*file))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        if files.is_empty() {
+            return Err("No files in this note are available".into());
+        }
+        self.notes.active = Some(id);
+        self.canvas
+            .update(cx, |canvas, cx| canvas.set_note_files(Some(files), cx));
+        cx.notify();
+        Ok(())
+    }
+
+    pub(crate) fn dismiss_note_excerpt(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if self.notes.excerpt.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn leave_note_focus(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if self.notes.active.take().is_none() {
+            return false;
+        }
+        self.notes.excerpt = None;
+        self.canvas
+            .update(cx, |canvas, cx| canvas.set_note_files(None, cx));
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn note_links(&self, id: NoteId) -> &[Link] {
+        self.notes
+            .content
+            .get(&id)
+            .map_or(&[], |content| content.links.as_slice())
+    }
+
+    fn note_target(&self, key: (NoteId, usize)) -> Result<&Target, String> {
+        self.note_links(key.0)
+            .get(key.1)
+            .and_then(|link| link.target.as_ref())
+            .ok_or_else(|| "Target is no longer available".to_owned())
+    }
+
+    pub(crate) fn note_action(
+        &mut self,
+        action: NoteAction,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), String> {
+        match action {
+            NoteAction::Focus(id) => self.toggle_note_focus(id, cx),
+            NoteAction::Follow(id, index) => self.follow_note_target((id, index, false), cx),
+            NoteAction::Fit(id, index) => self.follow_note_target((id, index, true), cx),
+            NoteAction::Hover(id, index, enabled) => self.hover_note_link((id, index), enabled),
+            action => self.note_panel_action(action, cx),
+        }?;
+        cx.notify();
+        Ok(())
+    }
+
+    fn toggle_note_focus(&mut self, id: NoteId, cx: &mut Context<'_, Self>) -> Result<(), String> {
+        if self.notes.active == Some(id) {
+            self.leave_note_focus(cx);
+            return Ok(());
+        }
+        self.focus_note_by_id(id, cx)
+    }
+
+    fn hover_note_link(&mut self, key: (NoteId, usize), enabled: bool) -> Result<(), String> {
+        if enabled {
+            self.note_target(key)?;
+            self.notes.hovered = Some(key);
+        } else if self.notes.hovered == Some(key) {
+            self.notes.hovered = self.notes.link_focus;
+        }
+        Ok(())
+    }
+
+    fn note_panel_action(
+        &mut self,
+        action: NoteAction,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), String> {
+        match action {
+            NoteAction::Close => {
+                self.notes.open = false;
+                self.notes.reset_panel_selection();
+            }
+            NoteAction::Filter(filter) => {
+                self.notes.filter = filter;
+                self.notes.reset_panel_selection();
+            }
+            NoteAction::Collapse(id) => self.notes.toggle_collapsed(id),
+            NoteAction::CollapseAll(collapse) => {
+                self.notes.collapse_all(collapse, self.settings.as_ref());
+            }
+            NoteAction::Highlights(enabled) => {
+                self.notes.highlights = enabled;
+                self.notes.excerpt = None;
+            }
+            mutation => {
+                self.edit_notes((mutation, NoteSource::Human), cx)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn edit_notes(
+        &mut self,
+        (action, author): (NoteAction, NoteSource),
+        cx: &mut Context<'_, Self>,
+    ) -> Result<Option<NoteId>, String> {
+        self.edit_notes_with_files((action, author, None), cx)
+    }
+
+    pub(crate) fn edit_notes_with_files(
+        &mut self,
+        (action, author, files): (NoteAction, NoteSource, Option<Vec<FileId>>),
+        cx: &mut Context<'_, Self>,
+    ) -> Result<Option<NoteId>, String> {
+        let mut settings = self.settings.clone().ok_or("Open a folder first")?;
+        let result = apply_note_edit(&mut settings, action, author)?;
+        if let (Some(id), Some(files)) = (result, files) {
+            settings
+                .set_note_files(id, files)
+                .map_err(|e| e.to_string())?;
+        }
+        self.runtime.persist(settings.clone())?;
+        self.last_persisted = Some(settings.clone());
+        self.settings = Some(settings);
+        self.refresh_note_links(cx);
+        if let Some(id) = result {
+            self.notes.open = true;
+            self.notes.filter = NoteFilter::All;
+            self.notes.collapsed.remove(&id);
+        }
+        cx.notify();
+        Ok(result)
+    }
+}
+
+fn apply_note_edit(
+    settings: &mut WorkspaceSettings,
+    action: NoteAction,
+    author: NoteSource,
+) -> Result<Option<NoteId>, String> {
+    match action {
+        NoteAction::Add(title, body) => settings.add_note(author, (title, body)).map(Some),
+        NoteAction::Update(id, title, body) => {
+            check_note_author(settings, id, &author)?;
+            settings.update_note(id, (title, body)).map(|()| Some(id))
+        }
+        NoteAction::Trash(id) => settings.trash_note(id).map(|()| None),
+        NoteAction::Restore(id) => settings.restore_note(id).map(|()| Some(id)),
+        NoteAction::TrashAll => {
+            settings.trash_all_notes();
+            Ok(None)
+        }
+        _ => return Err("Invalid note action".into()),
+    }
+    .map_err(|e| e.to_string())
+}
+
+fn check_note_author(
+    settings: &WorkspaceSettings,
+    id: NoteId,
+    author: &NoteSource,
+) -> Result<(), String> {
+    let note = settings
+        .notes()
+        .iter()
+        .find(|note| note.id() == id && !note.trashed())
+        .ok_or("Note not found")?;
+    if matches!(author, NoteSource::Agent(_)) && note.source() != author {
+        return Err("Not the note author".into());
+    }
+    Ok(())
+}

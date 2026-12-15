@@ -73,6 +73,7 @@ impl AgentEditor {
             .child("Inspect the project graph and source code.")
             .child("Search project files.")
             .child("Focus files on the canvas.")
+            .child("List notes, publish notes and update notes created in this connection.")
             .child("Project files are read-only through MCP.")
     }
 }
@@ -143,7 +144,16 @@ impl Render for AgentEditor {
                     .text_color(cx.theme().danger)
                     .child(error)
             }))
-            .child(setting_row("Transport", div().text_sm().child("stdio"), cx))
+            .child(setting_row(
+                "Transport",
+                div().text_sm().child("Streamable HTTP"),
+                cx,
+            ))
+            .children(
+                view.mcp
+                    .url()
+                    .map(|url| setting_row("Endpoint", div().text_sm().child(url), cx)),
+            )
             .children(instructions.map(|instructions| {
                 setting_row(
                     "Setup prompt",
@@ -153,7 +163,7 @@ impl Render for AgentEditor {
             }))
             .children(config.map(|config| {
                 setting_row(
-                    "Configuration",
+                    "Configuration (includes token)",
                     Self::copy_button("agent-copy-config", config),
                     cx,
                 )

@@ -14,6 +14,8 @@ pub(super) enum Operation {
     OpenEditor,
     CopyPath,
     HideFile,
+    NoteFile,
+    NoteSymbol,
     FocusFolder,
     ToggleFolder,
     HideFolder,
@@ -33,6 +35,7 @@ impl Operation {
             | Self::FileOutline
             | Self::OpenEditor
             | Self::CopyPath
+            | Self::NoteFile
             | Self::HideFile => CommandScope::File,
             Self::FocusFolder | Self::ToggleFolder | Self::HideFolder | Self::ExcludeFolder => {
                 CommandScope::Folder
@@ -40,7 +43,7 @@ impl Operation {
             Self::Fit | Self::ShowAll | Self::SaveView | Self::GraphSettings => {
                 CommandScope::Background
             }
-            Self::Symbol(_) | Self::ClearSymbols => CommandScope::Symbol,
+            Self::Symbol(_) | Self::ClearSymbols | Self::NoteSymbol => CommandScope::Symbol,
         }
     }
 }
@@ -68,6 +71,7 @@ pub(super) const CONTEXT_COMMANDS: &[ContextCommand] = {
         command("file.open_in_editor", "Open in editor", OpenEditor),
         command("file.copy_relative_path", "Copy relative path", CopyPath),
         command("file.hide", "Hide file", HideFile),
+        command("file.note", "Add note…", NoteFile),
         command("folder.focus", "Focus folder", FocusFolder),
         command("folder.toggle", "Expand or collapse folder", ToggleFolder),
         command("folder.hide", "Hide folder", HideFolder),
@@ -87,6 +91,7 @@ pub(super) const CONTEXT_COMMANDS: &[ContextCommand] = {
             Symbol(QueryKind::References),
         ),
         command("symbol.callers", "Show callers", Symbol(QueryKind::Callers)),
+        command("symbol.note", "Add note…", NoteSymbol),
         command("symbol.callees", "Show callees", Symbol(QueryKind::Callees)),
         command(
             "symbol.implementation",
@@ -128,7 +133,10 @@ impl ContextCommand {
         });
         let capability = match self.operation {
             Operation::OpenEditor | Operation::CopyPath => Capability::ReadWorkspace,
-            Operation::ExcludeFolder | Operation::SaveView => Capability::MutateWorkspace,
+            Operation::ExcludeFolder
+            | Operation::SaveView
+            | Operation::NoteFile
+            | Operation::NoteSymbol => Capability::MutateWorkspace,
             _ => Capability::MutateView,
         };
         Ok(

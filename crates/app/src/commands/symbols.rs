@@ -12,7 +12,7 @@ use crate::{
 };
 
 impl CodeView {
-    fn resolve_symbol(
+    pub(super) fn resolve_symbol(
         &self,
         (file, offset): (&FileId, ByteOffset),
         cx: &App,
@@ -27,6 +27,12 @@ impl CodeView {
         position: (&FileId, ByteOffset),
         (operation, cx): (Operation, &App),
     ) -> Option<&'static str> {
+        if operation == Operation::NoteSymbol {
+            return self
+                .resolve_symbol(position, cx)
+                .is_none()
+                .then_some("Symbol no longer available");
+        }
         let Operation::Symbol(kind) = operation else {
             return Some("Select a symbol");
         };

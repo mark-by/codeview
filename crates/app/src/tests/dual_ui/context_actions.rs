@@ -95,6 +95,44 @@ impl Project {
 }
 
 #[test]
+fn file_note_dialog_keeps_the_clicked_target_and_does_not_change_the_source() -> anyhow::Result<()>
+{
+    let mut project = Project::open()?;
+    project.run(ContextTarget::File(project.main.clone()), "Focus file");
+    project.run(ContextTarget::File(project.lib.clone()), "Add note…");
+    project.ui.click("note-save");
+    let id = project.ui.frame(|view, _, _| {
+        let note = view.settings.as_ref().unwrap().notes().first().unwrap();
+        assert_eq!(note.source(), &codeview_persistence::NoteSource::Human);
+        assert_eq!(
+            view.note_links(note.id())
+                .first()
+                .unwrap()
+                .target
+                .as_ref()
+                .unwrap()
+                .file(),
+            &project.lib
+        );
+        note.id()
+    });
+    project.ui.click(&format!("note-link-button-{id}-0"));
+    project.ui.frame(|view, _, cx| {
+        let selection = view.canvas.read(cx).state().selection();
+        assert_eq!(
+            selection.selected_files().collect::<Vec<_>>(),
+            [&project.lib],
+            "Переход по ссылке: {:?}",
+            view.error
+        );
+    });
+    project.ui.click("notes-close");
+    project.ui.frame(|view, _, _| assert!(!view.notes.open));
+    assert_eq!(fs::read_to_string(project.root.path().join(LIB))?, SOURCE);
+    Ok(())
+}
+
+#[test]
 fn exclude_folder_waits_for_apply_and_keeps_source_files() -> anyhow::Result<()> {
     let mut project = Project::open()?;
     project.run(

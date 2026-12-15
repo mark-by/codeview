@@ -281,6 +281,8 @@ impl CodeView {
     }
 
     pub(crate) fn clear_roots(&mut self) {
+        self.notes = Default::default();
+        self.mcp.reset_authors();
         self.history = Default::default();
         self._snapshot_task = None;
         self.roots.subscriptions.clear();

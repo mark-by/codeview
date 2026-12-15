@@ -136,6 +136,22 @@ impl CodeView {
                                     );
                                 })),
                         )
+                        .child(
+                            Button::new("open-notes")
+                                .ghost()
+                                .small()
+                                .icon(IconName::MessageSquare)
+                                .accessibility_label("Notes")
+                                .tooltip(self.shortcuts.tooltip(AppCommand::ShowNotes, "Notes"))
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.dispatch(
+                                        AppCommand::ShowNotes,
+                                        HumanOrigin::Panel,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
                         .child(panels::panels_menu(self, cx))
                         .child(
                             Button::new("open-settings")

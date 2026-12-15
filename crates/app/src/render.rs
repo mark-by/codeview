@@ -21,6 +21,11 @@ impl Render for CodeView {
                 }),
             )
             .on_action(
+                cx.listener(|view, _: &super::shell::ShowNotes, window, cx| {
+                    view.action(AppCommand::ShowNotes, window, cx);
+                }),
+            )
+            .on_action(
                 cx.listener(|view, _: &super::shell::ShowHistory, window, cx| {
                     view.action(AppCommand::ShowHistory, window, cx);
                 }),
@@ -99,6 +104,7 @@ impl Render for CodeView {
                 } else {
                     root.child(
                         h_flex()
+                            .relative()
                             .items_stretch()
                             .flex_1()
                             .min_w_0()
@@ -120,13 +126,18 @@ impl Render for CodeView {
                                     .children(self.render_map_symbol_targets(cx))
                                     .children(self.render_symbol_layer(window, cx))
                                     .children(self.render_symbol_card(cx))
+                                    .children(self.note_viewport())
+                                    .children(self.note_explanations(cx))
+                                    .children(self.note_return_bar(cx))
                                     .when(!self.left_visible, |canvas| {
                                         canvas.children(self.render_status(cx))
                                     })
                                     .when(self.symbols.is_loading(), |canvas| {
                                         canvas.child(symbol_progress(cx))
                                     }),
-                            ),
+                            )
+                            .when(self.notes.open, |body| body.child(self.notes_panel(cx)))
+                            .children(self.note_connector(cx)),
                     )
                 }
             })

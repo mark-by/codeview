@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 
 use codeview_commands::{Capability, CommandDescriptor, CommandId, CommandRegistry, EnabledPolicy};
 use gpui_kit::{Context, Task};
@@ -12,20 +12,44 @@ mod protocol;
 mod tools;
 mod transport;
 
-/// Соединяет стандартные потоки процесса с локальным экземпляром CodeView.
-///
-/// # Errors
-/// Возвращает ошибку, если сокет недоступен или соединение прервано.
-pub fn run_stdio(socket: &Path) -> anyhow::Result<()> {
-    transport::stdio(socket)
+#[cfg(test)]
+#[tokio::test]
+async fn setup_explains_note_files_without_exposing_the_token() -> anyhow::Result<()> {
+    let (events, _receiver) = tokio::sync::mpsc::channel(1);
+    let server = Server::start(events)?;
+    let authorization = server.authorization();
+    let token = authorization.strip_prefix("Bearer ").unwrap();
+    let mcp = Mcp {
+        server: Some(server),
+        ..Mcp::default()
+    };
+    let instructions = mcp.instructions().unwrap();
+    assert!(!instructions.contains(token));
+    assert!(instructions.split_whitespace().any(|word| word == "files"));
+    assert!(instructions.contains("show_note_files"));
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn restarting_http_rotates_the_access_token() -> anyhow::Result<()> {
+    let (events, _receiver) = tokio::sync::mpsc::channel(1);
+    let first = Server::start(events.clone())?;
+    let previous = first.authorization();
+    drop(first);
+    let next = Server::start(events)?;
+    assert!(next.authorization().starts_with("Bearer "));
+    assert_ne!(next.authorization(), previous);
+    Ok(())
 }
 
 pub(crate) fn register(registry: &mut CommandRegistry) -> anyhow::Result<()> {
     for &tool in protocol::TOOLS {
         let id = CommandId::new(&format!("mcp.{tool}"))?;
         let capability = match tool {
-            "focus_file" => Capability::MutateView,
-            "read_graph" | "read_selection" | "read_file" | "search_files" => {
+            "focus_file" | "show_note_files" => Capability::MutateView,
+            "publish_note" | "update_note" => Capability::MutateWorkspace,
+            "read_graph" | "read_selection" | "read_file" | "search_files" | "list_notes" => {
                 Capability::ReadWorkspace
             }
             _ => anyhow::bail!("Не задано разрешение инструмента {tool}"),
@@ -44,8 +68,8 @@ pub(crate) struct Mcp {
     server: Option<Server>,
     task: Option<Task<()>>,
     sessions: BTreeMap<u64, Session>,
+    authors: BTreeMap<codeview_persistence::NoteId, u64>,
     error: Option<String>,
-    config: Option<String>,
 }
 
 impl Mcp {
@@ -69,14 +93,37 @@ impl Mcp {
     }
 
     pub(crate) fn config(&self) -> Option<String> {
-        self.config.clone()
+        let server = self.server.as_ref()?;
+        let config = json!({"mcpServers":{"codeview":{
+            "type":"http",
+            "url":server.url(),
+            "headers":{"Authorization":server.authorization()}
+        }}});
+        Some(config.to_string())
+    }
+
+    pub(crate) fn url(&self) -> Option<String> {
+        self.server.as_ref().map(Server::url)
     }
 
     pub(crate) fn instructions(&self) -> Option<String> {
-        let config = self.config()?;
+        let url = self.url()?;
         Some(format!(
-            "Подключите CodeView через stdio. Вызовите read_graph для получения root и относительных путей. Используйте read_file и read_selection для чтения, focus_file для перехода. Запись файлов запрещена.\n{config}"
+            "Подключитесь к CodeView через Streamable HTTP по адресу {url}. \
+             Используйте заголовок Authorization из Configuration в настройках Agent & MCP. Не публикуйте токен. \
+             Вызовите read_graph для получения root и относительных путей. \
+             Используйте read_file и read_selection для чтения, focus_file для перехода. \
+             Публикуйте заметки через publish_note с полями title и body. \
+             Для точных ссылок используйте [имя](codeview://UUID/путь#symbol=имя) или #L16. \
+             Обновляйте свои заметки через update_note с полем id. \
+             В publish_note и update_note передавайте в поле files массив объектов с полями root и path. \
+             При обновлении пропустите files для сохранения списка или передайте [] для его очистки. \
+             Чтобы показать файлы на холсте, вызовите show_note_files с полем id заметки. Запись файлов запрещена."
         ))
+    }
+
+    pub(crate) fn reset_authors(&mut self) {
+        self.authors.clear();
     }
 }
 
@@ -87,25 +134,18 @@ impl CodeView {
         }
         self.mcp = Mcp::default();
         cx.notify();
-        if !enabled {
-            return;
-        }
-        let (events, mut receiver) = tokio::sync::mpsc::channel(32);
-        let start = self.runtime.spawn(async move {
-            let command = std::env::current_exe()?;
-            let server = Server::start(events)?;
-            let args = json!(["--mcp-stdio", server.socket()]);
-            let config = json!({"mcpServers":{"codeview":{"command":command,"args":args}}});
-            Ok::<_, anyhow::Error>((server, config.to_string()))
-        });
-        let start = match start {
-            Ok(task) => task,
-            Err(error) => {
-                self.mcp.error = Some(error);
-                return;
+        if enabled {
+            match self.start_mcp(cx) {
+                Ok(task) => self.mcp.task = Some(task),
+                Err(error) => self.mcp.error = Some(error),
             }
-        };
-        self.mcp.task = Some(cx.spawn(async move |owner, cx| {
+        }
+    }
+
+    fn start_mcp(&self, cx: &Context<'_, Self>) -> Result<Task<()>, String> {
+        let (events, mut receiver) = tokio::sync::mpsc::channel(32);
+        let start = self.runtime.spawn(async move { Server::start(events) })?;
+        Ok(cx.spawn(async move |owner, cx| {
             let result = start
                 .await
                 .map_err(anyhow::Error::from)
@@ -113,10 +153,7 @@ impl CodeView {
             if owner
                 .update(cx, |view, cx| {
                     match result {
-                        Ok((server, config)) => {
-                            view.mcp.server = Some(server);
-                            view.mcp.config = Some(config);
-                        }
+                        Ok(server) => view.mcp.server = Some(server),
                         Err(error) => view.mcp.error = Some(error.to_string()),
                     }
                     cx.notify();
@@ -133,7 +170,7 @@ impl CodeView {
                     break;
                 }
             }
-        }));
+        }))
     }
 
     pub(crate) fn disconnect_mcp(&mut self, id: u64, cx: &mut Context<'_, Self>) {
@@ -141,6 +178,7 @@ impl CodeView {
             server.disconnect(id);
         }
         self.mcp.sessions.remove(&id);
+        self.mcp.authors.retain(|_, client| *client != id);
         cx.notify();
     }
 
@@ -151,16 +189,20 @@ impl CodeView {
             }
             Event::Disconnected(id) => {
                 self.mcp.sessions.remove(&id);
+                self.mcp.authors.retain(|_, client| *client != id);
             }
             Event::Line { id, bytes, reply } => {
                 let Some(mut session) = self.mcp.sessions.remove(&id) else {
                     return;
                 };
                 let connecting = session.name().is_none();
-                let response = session.handle(&bytes, |tool, args| self.mcp_call((tool, args), cx));
+                let author = session.name().map(|name| (id, name.to_owned()));
+                let response = session.handle(&bytes, |tool, args| {
+                    self.mcp_request((author, tool, args), cx)
+                });
                 self.mcp.sessions.insert(id, session);
                 if reply.send(response).is_err() {
-                    self.disconnect_mcp(id, cx);
+                    tracing::debug!(id, "HTTP-клиент не дождался ответа MCP");
                 }
                 if !connecting {
                     return;

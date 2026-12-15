@@ -27,6 +27,7 @@ pub(crate) enum AppCommand {
     ShowSavedViews,
     ShowChanges,
     ShowHistory,
+    ShowNotes,
     CompareRevisions,
     NextDiffMode,
     PreviousDiffMode,
@@ -59,6 +60,7 @@ impl AppCommand {
             Self::ShowSavedViews => "panel.saved_views",
             Self::ShowChanges => "panel.changes",
             Self::ShowHistory => "panel.history",
+            Self::ShowNotes => "panel.notes",
             Self::CompareRevisions => "git.compare",
             Self::NextDiffMode => "git.next_diff_mode",
             Self::PreviousDiffMode => "git.previous_diff_mode",
@@ -100,6 +102,7 @@ impl AppCommand {
             Self::ShowSavedViews => ("Saved views", Capability::MutateView),
             Self::ShowChanges => ("Changes", Capability::MutateView),
             Self::ShowHistory => ("History", Capability::MutateView),
+            Self::ShowNotes => ("Notes", Capability::MutateView),
             Self::CompareRevisions => ("Compare revisions…", Capability::MutateView),
             Self::NextDiffMode => ("Next diff mode", Capability::MutateView),
             Self::PreviousDiffMode => ("Previous diff mode", Capability::MutateView),
@@ -138,6 +141,7 @@ impl AppCommand {
             Self::Rescan
             | Self::ShowChanges
             | Self::ShowHistory
+            | Self::ShowNotes
             | Self::CompareRevisions
             | Self::NextDiffMode
             | Self::PreviousDiffMode
@@ -187,6 +191,7 @@ pub(super) fn app_commands() -> impl Iterator<Item = AppCommand> {
         AppCommand::ShowSavedViews,
         AppCommand::ShowChanges,
         AppCommand::ShowHistory,
+        AppCommand::ShowNotes,
         AppCommand::CompareRevisions,
         AppCommand::NextDiffMode,
         AppCommand::PreviousDiffMode,
@@ -405,6 +410,7 @@ impl CodeView {
             AppCommand::ShowSavedViews => self.set_navigation(NavigationSection::SavedViews, cx),
             AppCommand::ShowChanges => self.set_navigation(NavigationSection::Changes, cx),
             AppCommand::ShowHistory => self.show_history(cx),
+            AppCommand::ShowNotes => self.toggle_notes(cx),
             AppCommand::CompareRevisions => self.open_comparison(window, cx),
             AppCommand::NextDiffMode => self.cycle_diff(false, cx),
             AppCommand::PreviousDiffMode => self.cycle_diff(true, cx),
@@ -421,6 +427,8 @@ impl CodeView {
             AppCommand::FocusSelection => self
                 .canvas
                 .update(cx, codeview_canvas::CanvasView::focus_selection),
+            AppCommand::Canvas(CanvasCommand::Clear)
+                if self.dismiss_note_excerpt(cx) || self.leave_note_focus(cx) => {}
             AppCommand::Canvas(command) => self.canvas.update(cx, |canvas, cx| {
                 if command == CanvasCommand::MaximumZoom
                     && origin == CommandOrigin::Human(HumanOrigin::Palette)

@@ -100,6 +100,18 @@ impl CodeView {
     ) {
         let operation = command.operation;
         match target {
+            Some(ContextTarget::File(file)) if operation == Operation::NoteFile => {
+                let body = crate::notes::markdown_link(file.path().as_str(), file, None);
+                self.new_note_dialog(body, (window, cx));
+            }
+            Some(ContextTarget::Symbol { file, offset }) if operation == Operation::NoteSymbol => {
+                if let Some(target) = self.resolve_symbol((file, *offset), cx) {
+                    let name = target.id().path().join(".");
+                    let fragment = format!("symbol={name}");
+                    let body = crate::notes::markdown_link(&name, file, Some(&fragment));
+                    self.new_note_dialog(body, (window, cx));
+                }
+            }
             Some(ContextTarget::File(file)) => self.execute_file((file, operation), (window, cx)),
             Some(ContextTarget::Folder(folder)) if operation == Operation::ExcludeFolder => {
                 self.open_exclusion(folder, (window, cx));
