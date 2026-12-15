@@ -14,6 +14,7 @@ use crate::{
     root::RootEntry,
     rpc::RpcRequest,
     rust_sandbox,
+    server_io::WorkspaceReady,
     transport::Transport,
 };
 
@@ -34,28 +35,52 @@ impl Session {
         profile: &LaunchProfile,
         cache_dir: Option<&Path>,
     ) -> Result<Self, LspError> {
+        let (transport, workspace_ready) = Self::spawn(&root, profile, cache_dir).await?;
+        let language = profile.language();
+        let params = Self::initialize_params(&root, language);
+        let capabilities =
+            Self::initialize(&transport, (params, language), workspace_ready).await?;
+        Ok(Self {
+            root,
+            language,
+            transport,
+            capabilities,
+            documents: Mutex::new(HashMap::new()),
+        })
+    }
+
+    async fn spawn(
+        root: &RootEntry,
+        profile: &LaunchProfile,
+        cache_dir: Option<&Path>,
+    ) -> Result<(Transport, WorkspaceReady), LspError> {
         let protected = profile.language() == Language::Rust;
         let mut command = if protected {
-            rust_sandbox::command(profile, &root, cache_dir).await?
+            rust_sandbox::command(profile, root, cache_dir).await?
         } else {
             Command::new(profile.program())
         };
         command.args(profile.arguments());
-        let (transport, workspace_ready) =
-            Transport::spawn(command, root.path()).map_err(|error| {
-                if protected {
-                    rust_sandbox::unavailable(error)
-                } else {
-                    error.into()
-                }
-            })?;
+        Transport::spawn(command, root.path()).map_err(|error| {
+            if protected {
+                rust_sandbox::unavailable(error)
+            } else {
+                error.into()
+            }
+        })
+    }
+
+    fn initialize_params(root: &RootEntry, language: Language) -> InitializeParams {
         let mut client = client_capabilities();
-        if protected {
+        if language == Language::Rust {
             client.experimental = Some(json!({"serverStatusNotification": true}));
         }
-        let params = InitializeParams {
+        InitializeParams {
             process_id: Some(std::process::id()),
             capabilities: client,
+            // При загрузке проекта partialSemantic возвращает ссылки только из текущего файла.
+            initialization_options: matches!(language, Language::JavaScript | Language::TypeScript)
+                .then(|| json!({"tsserver": {"useSyntaxServer": "never"}})),
             workspace_folders: Some(vec![WorkspaceFolder {
                 uri: root.uri().clone(),
                 name: root.path().file_name().map_or_else(
@@ -68,7 +93,15 @@ impl Session {
                 version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             }),
             ..InitializeParams::default()
-        };
+        }
+    }
+
+    async fn initialize(
+        transport: &Transport,
+        (params, language): (InitializeParams, Language),
+        workspace_ready: WorkspaceReady,
+    ) -> Result<NegotiatedCapabilities, LspError> {
+        let protected = language == Language::Rust;
         let cancellation = CancellationToken::new();
         let result: Value = transport
             .request(RpcRequest::new("initialize", params, &cancellation))
@@ -80,24 +113,22 @@ impl Session {
                     error.into()
                 }
             })?;
-        // Расширение rust-analyzer не объявляет отдельную capability сервера.
-        let wait_for_workspace = protected
-            && result.pointer("/serverInfo/name").and_then(Value::as_str) == Some("rust-analyzer");
+        let server_name = result.pointer("/serverInfo/name").and_then(Value::as_str);
+        let wait_for_workspace = protected && server_name == Some("rust-analyzer");
         let capabilities = negotiated(result)?;
         transport.notify("initialized", json!({})).await?;
         if wait_for_workspace {
-            tokio::time::timeout(WORKSPACE_READY_TIMEOUT, workspace_ready)
-                .await
-                .map_err(|_| LspError::WorkspaceReadyTimeout)?
-                .map_err(|_| RequestError::Closed)??;
+            Self::wait_for_rust_workspace(workspace_ready).await?;
         }
-        Ok(Self {
-            root,
-            language: profile.language(),
-            transport,
-            capabilities,
-            documents: Mutex::new(HashMap::new()),
-        })
+        Ok(capabilities)
+    }
+
+    // rust-analyzer сообщает о готовности отдельно от ответа initialize.
+    async fn wait_for_rust_workspace(ready: WorkspaceReady) -> Result<(), LspError> {
+        tokio::time::timeout(WORKSPACE_READY_TIMEOUT, ready)
+            .await
+            .map_err(|_| LspError::WorkspaceReadyTimeout)?
+            .map_err(|_| RequestError::Closed)?
     }
 
     async fn open(&self, input: OpenDocument) -> Result<DocumentSnapshot, LspError> {

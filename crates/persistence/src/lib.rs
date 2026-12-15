@@ -20,7 +20,9 @@ pub use directories::AppDirectories;
 pub use error::{CameraError, PersistenceError, RootPathError};
 pub use generation::{CacheVerification, CachedGeneration, Generation};
 pub use settings::{WorkspaceMode, WorkspaceRoot, WorkspaceSettings};
-pub use view_state::{ExpansionState, FilterSet, Panel, PanelStates, WorkspaceFilters};
+pub use view_state::{
+    ExpansionState, FileTreeState, FilterSet, Panel, PanelStates, WorkspaceFilters,
+};
 pub use workspace_store::WorkspaceStore;
 
 #[cfg(test)]

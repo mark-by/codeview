@@ -18,6 +18,7 @@ use gpui_kit::{
 
 use crate::{CodeView, bind_keys, install_theme};
 
+mod file_tree;
 mod symbol_click;
 
 const CHECKBOX: &str = "skip-project-gitignore";

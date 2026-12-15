@@ -9,7 +9,8 @@ use super::{
 };
 
 impl CodeView {
-    pub(super) fn pick_root(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn pick_root(&mut self, window: &gpui_kit::Window, cx: &mut Context<'_, Self>) {
+        let window = window.window_handle();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -30,7 +31,11 @@ impl CodeView {
                 }
             };
             if let Some(root) = root {
-                let result = view.update(cx, |view, cx| view.open_root(Some(root), cx));
+                let result = cx
+                    .update_window(window, |_, window, cx| {
+                        view.update(cx, |view, cx| view.switch_project((root, window), cx))
+                    })
+                    .and_then(|result| result);
                 if let Err(error) = result {
                     tracing::debug!(%error, "selected root belongs to a closed view");
                 }
@@ -57,7 +62,9 @@ impl CodeView {
         self.lsp = None;
         self.symbols.clear();
         self.symbol_error = None;
+        self.source_graph = Arc::default();
         self.documents.clear();
+        self.files = super::file_tree::FileTree::default();
         self.snapshot = None;
         self.search_index = None;
         self.prepared_revision = None;

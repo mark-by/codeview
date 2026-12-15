@@ -32,7 +32,7 @@ pub use expansion::{ExpansionState, FolderId};
 pub use filter::{CanvasFilters, DisplayFilters, LayoutFilters};
 pub use geometry::{CanvasPoint, CanvasRect, Viewport};
 pub use primitives::{NodeDetail, RenderEdge, RenderNode};
-pub use scene::{CanvasContent, CanvasMode, CanvasScene, CanvasSceneError};
+pub use scene::{CanvasContent, CanvasMode, CanvasScene, CanvasSceneError, CanvasVisibility};
 pub use selection::Selection;
 pub(crate) use snapshot::Prepare;
 pub use snapshot::RenderSnapshot;

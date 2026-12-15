@@ -34,6 +34,7 @@ pub(crate) struct OpenedWorkspace {
 }
 
 pub(crate) struct PreparedSnapshot {
+    pub(crate) tree: Arc<super::file_tree::Tree>,
     pub(crate) inventory: Arc<BTreeMap<FileId, u64>>,
     pub(crate) revision: RootRevision,
     pub(crate) graph_revision: GraphRevision,
@@ -58,7 +59,7 @@ struct SettingsWriter {
 }
 
 enum SettingsWrite {
-    Save(WorkspaceSettings),
+    Save(Box<WorkspaceSettings>),
     Barrier(oneshot::Sender<()>),
 }
 
@@ -166,7 +167,7 @@ impl WorkspaceRuntime {
         self.settings_writer
             .as_ref()
             .map_err(Clone::clone)?
-            .send(SettingsWrite::Save(settings))
+            .send(SettingsWrite::Save(Box::new(settings)))
     }
 }
 
@@ -243,7 +244,17 @@ pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<Pr
             Some((file, Arc::new(source)))
         })
         .collect();
+    let inventory = snapshot.inventory();
+    let available = graph
+        .files()
+        .keys()
+        .filter(|file| !inventory.contains_key(*file));
+    let paths = inventory
+        .keys()
+        .chain(available)
+        .map(|file| file.path().clone());
     Ok(PreparedSnapshot {
+        tree: Arc::new(super::file_tree::Tree::new(paths)),
         inventory: snapshot.inventory().clone(),
         revision: snapshot.root_revision(),
         graph_revision: snapshot.graph().revision(),

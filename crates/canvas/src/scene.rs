@@ -42,12 +42,47 @@ impl fmt::Display for CanvasSceneError {
 impl Error for CanvasSceneError {}
 
 /// Данные сцены, подготовленные для одной ревизии workspace.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CanvasContent {
     graph: Arc<StaticGraph>,
     inventory: Arc<BTreeMap<FileId, u64>>,
-    sources: BTreeMap<FileId, Arc<SourceExcerpt>>,
-    dirty_folders: BTreeSet<FolderId>,
+    sources: Arc<BTreeMap<FileId, Arc<SourceExcerpt>>>,
+    dirty_folders: Arc<BTreeSet<FolderId>>,
+    visibility: CanvasVisibility,
+}
+
+/// Исключения левой панели для одного корня, независимо от раскрытия папок на холсте.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CanvasVisibility {
+    hidden: Arc<BTreeSet<String>>,
+    root_hidden: bool,
+}
+
+impl CanvasVisibility {
+    /// Исключает целые ветки, не меняя исходный граф и инвентарь.
+    pub fn new(paths: &BTreeSet<RelativePath>, root_hidden: bool) -> Self {
+        let hidden = paths.iter().map(|path| path.as_str().to_owned()).collect();
+        Self {
+            hidden: Arc::new(hidden),
+            root_hidden,
+        }
+    }
+
+    /// Проверяет путь и всех его родителей по границам компонентов.
+    pub fn hides(&self, mut path: &str) -> bool {
+        if self.root_hidden || self.hidden.is_empty() {
+            return self.root_hidden;
+        }
+        loop {
+            if self.hidden.contains(path) {
+                return true;
+            }
+            let Some((parent, _)) = path.rsplit_once('/') else {
+                return false;
+            };
+            path = parent;
+        }
+    }
 }
 
 impl CanvasContent {
@@ -60,14 +95,21 @@ impl CanvasContent {
         Self {
             graph,
             inventory: Arc::default(),
-            sources,
-            dirty_folders,
+            sources: Arc::new(sources),
+            dirty_folders: Arc::new(dirty_folders),
+            visibility: CanvasVisibility::default(),
         }
     }
 
     /// Метаданные дополняют только tree map, не список карточек.
     pub fn with_inventory(mut self, paths: Arc<BTreeMap<FileId, u64>>) -> Self {
         self.inventory = paths;
+        self
+    }
+
+    /// Применяет сохранённые исключения до расчёта первого кадра.
+    pub fn with_visibility(mut self, visibility: CanvasVisibility) -> Self {
+        self.visibility = visibility;
         self
     }
 }
@@ -81,7 +123,8 @@ pub struct CanvasScene {
     projection_options: ProjectionOptions,
     layout_key: Option<(CanvasMode, ExpansionState, LayoutFilters)>,
     sources: Arc<BTreeMap<FileId, Arc<SourceExcerpt>>>,
-    dirty_folders: BTreeSet<FolderId>,
+    dirty_folders: Arc<BTreeSet<FolderId>>,
+    visibility: CanvasVisibility,
     code_measurements: CodeMeasurements,
     code: CodeLayout,
     tree: TreeMap,
@@ -110,15 +153,37 @@ impl CanvasScene {
         content: CanvasContent,
         viewport: Viewport,
     ) -> Result<Self, CanvasSceneError> {
+        Self::prepare(
+            content,
+            (CanvasMode::Graph, CanvasState::default()),
+            viewport,
+        )
+    }
+
+    pub(crate) fn content(&self) -> CanvasContent {
+        CanvasContent {
+            graph: Arc::clone(&self.graph),
+            inventory: Arc::clone(&self.inventory),
+            sources: Arc::clone(&self.sources),
+            dirty_folders: Arc::clone(&self.dirty_folders),
+            visibility: self.visibility.clone(),
+        }
+    }
+
+    pub(crate) fn prepare(
+        content: CanvasContent,
+        (mode, state): (CanvasMode, CanvasState),
+        viewport: Viewport,
+    ) -> Result<Self, CanvasSceneError> {
         let CanvasContent {
             graph,
             inventory,
             sources,
             dirty_folders,
+            visibility,
         } = content;
-        let state = CanvasState::default();
-        let projection_options = projection_options(graph.files().keys(), &state);
-        let projection = graph.project(&projection_options);
+        let projection_options = ProjectionOptions::default();
+        let projection = StaticGraph::default().project(&projection_options);
         let code_measurements = measure_code(&graph, &sources);
         let mut scene = Self {
             graph,
@@ -126,12 +191,13 @@ impl CanvasScene {
             projection,
             projection_options,
             layout_key: None,
-            sources: Arc::new(sources),
+            sources,
             dirty_folders,
+            visibility,
             code_measurements,
             code: CodeLayout::default(),
             tree: TreeMap::default(),
-            mode: CanvasMode::Graph,
+            mode,
             snapshot: empty_snapshot(viewport),
             spatial: RTree::new(),
             folder_frames: FolderFrames::default(),
@@ -208,10 +274,13 @@ impl CanvasScene {
             return Ok(false);
         }
         let options = match self.mode {
-            CanvasMode::Graph => projection_options(self.graph.files().keys(), state),
+            CanvasMode::Graph => {
+                projection_options(self.graph.files().keys(), state, &self.visibility)
+            }
             CanvasMode::TreeMap => projection_options(
                 self.graph.files().keys().chain(self.inventory.keys()),
                 state,
+                &self.visibility,
             ),
         };
         if options != self.projection_options
@@ -331,11 +400,15 @@ impl From<LayoutError> for CanvasSceneError {
 fn projection_options<'a>(
     files: impl Iterator<Item = &'a FileId>,
     state: &CanvasState,
+    visibility: &CanvasVisibility,
 ) -> ProjectionOptions {
     let mut options = ProjectionOptions::default();
     for file in files {
-        if state.filters().layout().code_files_only() && !is_code(file) {
+        if visibility.hides(file.path().as_str())
+            || (state.filters().layout().code_files_only() && !is_code(file))
+        {
             options.set_file_in_layout(file.clone(), false);
+            continue;
         }
         for folder in folders(file) {
             options.set_collapsed(folder.clone(), !state.expansion().is_expanded(&folder));

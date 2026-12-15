@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use codeview_model::RootId;
 use serde::{Deserialize, Serialize};
 
-use crate::{Camera, ExpansionState, PanelStates, RootPathError, WorkspaceFilters};
+use crate::{Camera, ExpansionState, FileTreeState, PanelStates, RootPathError, WorkspaceFilters};
 
 /// Сохраняемая identity и абсолютный путь локального корня.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +78,8 @@ pub struct WorkspaceSettings {
     mode: WorkspaceMode,
     camera: Camera,
     expansion: ExpansionState,
+    #[serde(default)]
+    file_tree: FileTreeState,
     panels: PanelStates,
     filters: WorkspaceFilters,
     #[serde(default = "skip_by_default")]
@@ -96,6 +98,7 @@ impl WorkspaceSettings {
             mode: WorkspaceMode::default(),
             camera: Camera::default(),
             expansion: ExpansionState::default(),
+            file_tree: FileTreeState::default(),
             panels: PanelStates::default(),
             filters: WorkspaceFilters::default(),
             skip_gitignore: skip_by_default(),
@@ -145,6 +148,16 @@ impl WorkspaceSettings {
     /// Возвращает expansion state для изменения.
     pub const fn expansion_mut(&mut self) -> &mut ExpansionState {
         &mut self.expansion
+    }
+
+    /// Возвращает состояние дерева файлов левой панели.
+    pub const fn file_tree(&self) -> &FileTreeState {
+        &self.file_tree
+    }
+
+    /// Заменяет состояние дерева файлов, не меняя раскрытие папок на холсте.
+    pub fn set_file_tree(&mut self, state: FileTreeState) {
+        self.file_tree = state;
     }
 
     /// Возвращает состояние панелей.

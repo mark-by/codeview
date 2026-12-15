@@ -15,6 +15,131 @@ use crate::{lsp_workspace::LspWorkspace, tests::lsp_workflow::fake_client};
 const LOADER: &str = "symbol-search-progress";
 
 #[test]
+#[ignore = "Нужен typescript-language-server"]
+fn javascript_declaration_links_to_unopened_caller() -> anyhow::Result<()> {
+    check_unopened_caller(("lib.js", JS_FUNCTION), ("main.js", JS_CALL))
+}
+
+#[test]
+#[ignore = "Нужен typescript-language-server"]
+fn typescript_declaration_links_to_unopened_caller() -> anyhow::Result<()> {
+    check_unopened_caller(("lib.ts", JS_FUNCTION), ("main.ts", JS_CALL))
+}
+
+#[test]
+#[ignore = "Нужен typescript-language-server"]
+fn typescript_declaration_links_to_unopened_caller_in_javascript() -> anyhow::Result<()> {
+    check_unopened_caller(("lib.ts", JS_FUNCTION), ("main.js", JS_CALL))
+}
+
+#[test]
+#[ignore = "Нужен typescript-language-server"]
+fn typescript_declaration_links_to_unopened_caller_in_tsx() -> anyhow::Result<()> {
+    check_unopened_caller(
+        ("lib.ts", JS_FUNCTION),
+        (
+            "App.tsx",
+            "import { helper } from './lib';\nexport function App() { return <div>{helper()}</div>; }\n",
+        ),
+    )
+}
+
+#[test]
+#[ignore = "Нужен typescript-language-server"]
+fn javascript_module_links_to_unopened_caller() -> anyhow::Result<()> {
+    check_unopened_caller(
+        ("lib.mjs", JS_FUNCTION),
+        (
+            "main.mjs",
+            "import { helper } from './lib.mjs';\nhelper();\n",
+        ),
+    )
+}
+
+#[test]
+#[ignore = "Нужен языковой сервер Python"]
+fn python_declaration_links_to_unopened_caller() -> anyhow::Result<()> {
+    check_unopened_caller(
+        ("lib.py", "def helper():\n    return 17\n"),
+        (
+            "main.py",
+            "import lib\n\ndef run():\n    return lib.helper()\n",
+        ),
+    )
+}
+
+const JS_FUNCTION: &str = "export function helper() {\n    return 17;\n}\n";
+const JS_CALL: &str =
+    "import { helper } from './lib';\nfunction run() {\n    return helper();\n}\n";
+
+fn check_unopened_caller(
+    (name, source): (&str, &str),
+    (caller_name, caller): (&str, &str),
+) -> anyhow::Result<()> {
+    // Arrange: в проекте нет конфигурации, пользователь ещё не открывал main.
+    let project = tempfile::tempdir()?;
+    let storage = tempfile::tempdir()?;
+    fs::write(project.path().join(name), source)?;
+    fs::write(project.path().join(caller_name), caller)?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let mut ui = Ui::start(dirs, Some(project.path()));
+    ui.wait_for(|view, cx| {
+        view.canvas.read(cx).status() == CanvasStatus::Ready
+            && view
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.status().is_terminal())
+    });
+    let offset = u32::try_from(source.find("helper").expect("объявление"))?;
+    let call = u32::try_from(caller.rfind("helper").expect("вызов"))?;
+    let target = ui.frame(|view, _, cx| {
+        let file = view
+            .documents
+            .keys()
+            .find(|f| f.path().as_str() == name)
+            .expect("модуль");
+        let card = view.canvas.read(cx).code_card(file).expect("карточка");
+        let block = card
+            .source()
+            .declaration(ByteOffset::new(offset))
+            .expect("блок функции");
+        crate::symbol_targets::SymbolTarget::declaration((file, source), card.source(), block)
+            .expect("цель выбора")
+    });
+
+    // Act: первым выбираем объявление, а не место вызова.
+    ui.cx.update_window(ui.window, |_, _, cx| {
+        ui.view
+            .update(cx, |view, cx| view.select_symbol(target, false, cx));
+    })?;
+    ui.wait_for(|view, _| !view.symbols.is_loading());
+
+    // Assert: нужна линия к вызову, одной ссылки на импорт недостаточно.
+    ui.frame(|view, _, _| {
+        assert!(view.symbol_error.is_none(), "{:?}", view.symbol_error);
+        let overlay = view.symbols.state().overlay();
+        assert!(
+            overlay.navigation_targets().any(|target| {
+                target.kind() == QueryKind::References
+                    && matches!(target.location().location(), SourceLocation::Workspace(at)
+                        if at.file().path().as_str() == caller_name && at.range().start().get() == call)
+            }),
+            "Нет ссылки на вызов в {caller_name}: {:?}",
+            overlay.answers().iter().map(|a| (a.kind(), a.state(), a.locations())).collect::<Vec<_>>()
+        );
+        let links = view.symbol_anchors.link_offsets();
+        assert!(
+            links.contains(&(offset, call)),
+            "Линии: {links:?}, ожидали {offset} → {call} в {caller_name}"
+        );
+    });
+    Ok(())
+}
+
+#[test]
 fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::Result<()> {
     // Arrange: сервер возвращает определение one на первой строке и внешний адрес.
     let project = tempfile::tempdir()?;
@@ -129,6 +254,22 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
         assert!(links.contains(&(first, declaration)));
         assert!(links.contains(&(second, declaration)));
         assert!(!view.render_symbol_layer(window, cx).is_empty());
+    });
+    // Завершение инвентаризации повторно публикует ту же ревизию после клика.
+    let snapshot = ui.frame(|view, _, _| view.snapshot.clone().expect("снимок проекта"));
+    let prepared = crate::runtime::prepare_snapshot(&snapshot)?;
+    ui.cx.update_window(ui.window, |_, _, cx| {
+        ui.view
+            .update(cx, |view, cx| view.apply_prepared(Ok(prepared), cx));
+    })?;
+    ui.cx.run_until_parked();
+    ui.frame(|view, _, _| {
+        assert_eq!(view.symbols.state().overlay().answers().len(), 4);
+        assert!(
+            view.symbol_anchors
+                .link_offsets()
+                .contains(&(body.get(), 3))
+        );
     });
     ui.press(&["secondary--", "secondary--", "secondary--"]);
     ui.frame(|view, window, cx| {

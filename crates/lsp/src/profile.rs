@@ -11,6 +11,7 @@ pub struct LaunchProfile {
     language: Language,
     program: PathBuf,
     arguments: Box<[String]>,
+    standard: bool,
 }
 
 impl LaunchProfile {
@@ -31,6 +32,7 @@ impl LaunchProfile {
             language,
             program,
             arguments: arguments.into_boxed_slice(),
+            standard: false,
         })
     }
 
@@ -48,6 +50,7 @@ impl LaunchProfile {
         Self {
             language,
             program: PathBuf::from(program),
+            standard: true,
             arguments: arguments
                 .iter()
                 .map(|argument| (*argument).to_owned())
@@ -75,15 +78,51 @@ impl LaunchProfile {
         if self.program.components().count() != 1 {
             return executable(&self.program).await;
         }
-        let path = std::env::var_os("PATH")?;
-        for directory in std::env::split_paths(&path) {
-            let candidate = directory.join(&self.program);
-            if let Some(found) = executable(&candidate).await {
+        let path = std::env::var_os("PATH");
+        if self.standard && self.language == Language::Python {
+            return python_server(path.as_deref(), &self.program).await;
+        }
+        find_in_path(&path?, &self.program).await
+    }
+}
+
+async fn find_in_path(path: &std::ffi::OsStr, program: &Path) -> Option<PathBuf> {
+    for directory in std::env::split_paths(path) {
+        if let Some(found) = executable(&directory.join(program)).await {
+            return Some(found);
+        }
+    }
+    None
+}
+
+async fn python_server(path: Option<&std::ffi::OsStr>, program: &Path) -> Option<PathBuf> {
+    if let Some(custom) = std::env::var_os("CODEVIEW_PYRIGHT_LANGSERVER") {
+        return configured_python_server(Path::new(&custom)).await;
+    }
+    let based = Path::new("basedpyright-langserver");
+    if let Some(path) = path {
+        for name in [program, based] {
+            if let Some(found) = find_in_path(path, name).await {
                 return Some(found);
             }
         }
-        None
     }
+    #[cfg(target_os = "macos")]
+    {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        let bin =
+            home.join("Library/Application Support/Zed/languages/basedpyright/node_modules/.bin");
+        return executable(&bin.join(based)).await;
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+async fn configured_python_server(custom: &Path) -> Option<PathBuf> {
+    if !custom.is_absolute() {
+        return None;
+    }
+    executable(custom).await
 }
 
 #[cfg(unix)]
@@ -121,4 +160,24 @@ pub(crate) fn standard_profiles() -> HashMap<Language, LaunchProfile> {
     .into_iter()
     .map(|language| (language, LaunchProfile::standard(language)))
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn python_override_requires_an_absolute_executable() -> std::io::Result<()> {
+        let executable = std::env::current_exe()?;
+        assert_eq!(
+            configured_python_server(&executable).await.as_ref(),
+            Some(&executable)
+        );
+        assert!(
+            configured_python_server(Path::new("./pyright-langserver"))
+                .await
+                .is_none()
+        );
+        Ok(())
+    }
 }

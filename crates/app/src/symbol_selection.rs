@@ -69,9 +69,10 @@ impl CodeView {
             self.servers.insert(language, ServerState::Starting);
         }
         let root_revision = snapshot.root_revision();
+        let graph = std::sync::Arc::clone(&self.source_graph);
         let worker = self.runtime.spawn(async move {
             let prepared = lsp
-                .prepare_document(target.id().file().clone(), text, root_revision)
+                .prepare_selection((target.id().file(), text), (&snapshot, &graph))
                 .await;
             let server = lsp.state(language).await;
             SelectionPreparation {

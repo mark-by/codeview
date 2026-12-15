@@ -106,31 +106,22 @@ impl CodeView {
     }
 
     fn local_files(&self, cx: &mut Context<'_, Self>) -> Div {
-        let mut content = v_flex()
+        if self.snapshot.is_some() && self.search.read(cx).value().is_empty() {
+            return self.file_tree_panel(cx);
+        }
+        let content = v_flex()
             .gap_2()
             .child(div().text_sm().font_semibold().child("Local files"));
-        if let Some(snapshot) = &self.snapshot {
-            content = content
-                .child(
-                    div()
-                        .text_xs()
-                        .child(snapshot.root().path().display().to_string()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} files", snapshot.source().len())),
-                );
-        } else {
-            content = content.child(
+        if self.snapshot.is_some() {
+            return content.child(self.render_path_results(cx));
+        }
+        content
+            .child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child("Open a folder to build the graph and tree map."),
-            );
-        }
-        content
+            )
             .child(
                 Button::new("navigation-open-folder")
                     .small()
@@ -140,7 +131,6 @@ impl CodeView {
                         view.dispatch(AppCommand::OpenFolder, HumanOrigin::Panel, window, cx);
                     })),
             )
-            .child(self.render_path_results(cx))
     }
 
     fn tree_map_controls(&self, cx: &mut Context<'_, Self>) -> Div {

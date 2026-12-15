@@ -4,15 +4,17 @@ use std::{
     sync::Arc,
 };
 
+use codeview_graph::StaticGraph;
 use codeview_lsp::{ChangeDocument, Language, LspClient, OpenDocument, ServerSession, ServerState};
 use codeview_model::{DocumentRevision, FileId, RootId, RootRevision};
 use codeview_workspace::RevisionSnapshot;
 use tokio::sync::Mutex;
 
-#[derive(Debug)]
-struct DocumentBinding {
-    session: ServerSession,
+struct DocumentInput<'a> {
+    file: &'a FileId,
+    bytes: &'a [u8],
     revision: DocumentRevision,
+    root: RootRevision,
 }
 
 #[derive(Debug, Clone)]
@@ -36,7 +38,7 @@ impl PreparedDocument {
 pub(crate) struct LspWorkspace {
     root: RootId,
     client: Arc<LspClient>,
-    documents: Mutex<BTreeMap<FileId, DocumentBinding>>,
+    documents: Mutex<BTreeMap<(Language, FileId), PreparedDocument>>,
 }
 
 impl LspWorkspace {
@@ -78,6 +80,53 @@ impl LspWorkspace {
         Ok(())
     }
 
+    pub(crate) async fn prepare_selection(
+        &self,
+        (file, text): (&FileId, Arc<str>),
+        (snapshot, graph): (&RevisionSnapshot, &StaticGraph),
+    ) -> anyhow::Result<PreparedDocument> {
+        let revision = snapshot.root_revision();
+        let prepared = self.prepare_document(file.clone(), text, revision).await?;
+        if matches!(
+            prepared.session.language(),
+            Language::Python | Language::JavaScript | Language::TypeScript
+        ) {
+            self.open_importers((&prepared.session, file), (snapshot, graph))
+                .await?;
+        }
+        Ok(prepared)
+    }
+
+    // До первого запроса сервер должен видеть файлы, которые импортируют модуль.
+    // Места вызовов определяет только LSP.
+    async fn open_importers(
+        &self,
+        (session, file): (&ServerSession, &FileId),
+        (snapshot, graph): (&RevisionSnapshot, &StaticGraph),
+    ) -> anyhow::Result<()> {
+        for edge in graph.dependents(file) {
+            let caller = edge.source();
+            let compatible = match session.language() {
+                Language::Python => language_for(caller) == Some(Language::Python),
+                _ => Language::ecma(caller.path().as_str()).is_some(),
+            };
+            if !compatible {
+                continue;
+            }
+            let Some(source) = snapshot.source().get(caller.path()) else {
+                continue;
+            };
+            let input = DocumentInput {
+                file: caller,
+                bytes: source.content(),
+                revision: source.revision(),
+                root: snapshot.root_revision(),
+            };
+            self.bind(session, input).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn prepare_document(
         &self,
         file: FileId,
@@ -88,52 +137,63 @@ impl LspWorkspace {
             .ok_or_else(|| anyhow::anyhow!("No language server for {}", file.path().as_str()))?;
         self.update_revision(root_revision)?;
         let session = self.client.connect(self.root, language).await?;
-        let mut documents = self.documents.lock().await;
         let revision = DocumentRevision::from_content(text.as_bytes());
-        match documents.get(&file) {
-            Some(binding) if binding.revision == revision => {}
-            Some(_) => {
-                let snapshot = session
-                    .change(ChangeDocument::new(
-                        file.clone(),
-                        text.to_string(),
-                        root_revision,
-                    ))
-                    .await?;
-                debug_assert_eq!(snapshot.revision(), revision);
-            }
-            None => {
-                let snapshot = session
-                    .open(OpenDocument::new(
-                        file.clone(),
-                        text.to_string(),
-                        root_revision,
-                    ))
-                    .await?;
-                debug_assert_eq!(snapshot.revision(), revision);
-            }
-        }
-        documents.insert(
+        let input = DocumentInput {
+            file: &file,
+            bytes: text.as_bytes(),
+            revision,
+            root: root_revision,
+        };
+        self.bind(&session, input).await?;
+        Ok(PreparedDocument { session, revision })
+    }
+
+    async fn bind(&self, session: &ServerSession, input: DocumentInput<'_>) -> anyhow::Result<()> {
+        let DocumentInput {
             file,
-            DocumentBinding {
+            bytes,
+            revision,
+            root,
+        } = input;
+        let mut documents = self.documents.lock().await;
+        let key = (session.language(), file.clone());
+        let current = documents.get(&key);
+        if current.is_some_and(|binding| binding.revision == revision) {
+            return Ok(());
+        }
+        let text = std::str::from_utf8(bytes)?.to_owned();
+        let confirmed = if current.is_some() {
+            session
+                .change(ChangeDocument::new(file.clone(), text, root))
+                .await?
+        } else {
+            session
+                .open(OpenDocument::new(file.clone(), text, root))
+                .await?
+        };
+        debug_assert_eq!(confirmed.revision(), revision);
+        documents.insert(
+            key,
+            PreparedDocument {
                 session: session.clone(),
                 revision,
             },
         );
-        Ok(PreparedDocument { session, revision })
+        Ok(())
     }
 
     pub(crate) async fn synchronize(&self, snapshot: &RevisionSnapshot) -> anyhow::Result<()> {
         self.update_revision(snapshot.root_revision())?;
         let mut documents = self.documents.lock().await;
-        let open_files: Vec<FileId> = documents.keys().cloned().collect();
-        for file in open_files {
-            let Some(binding) = documents.get(&file) else {
+        let open_files: Vec<_> = documents.keys().cloned().collect();
+        for key in open_files {
+            let file = &key.1;
+            let Some(binding) = documents.get_mut(&key) else {
                 continue;
             };
             let Some(source) = snapshot.source().get(file.path()) else {
-                binding.session.close(&file).await?;
-                documents.remove(&file);
+                binding.session.close(file).await?;
+                documents.remove(&key);
                 continue;
             };
             if source.revision() == binding.revision {
@@ -150,9 +210,7 @@ impl LspWorkspace {
                     snapshot.root_revision(),
                 ))
                 .await?;
-            if let Some(binding) = documents.get_mut(&file) {
-                binding.revision = confirmed.revision();
-            }
+            binding.revision = confirmed.revision();
         }
         Ok(())
     }
@@ -171,11 +229,7 @@ pub(crate) fn language_for(file: &FileId) -> Option<Language> {
         Some(Language::Go)
     } else if path.ends_with(".py") {
         Some(Language::Python)
-    } else if path.ends_with(".ts") || path.ends_with(".tsx") {
-        Some(Language::TypeScript)
-    } else if path.ends_with(".js") || path.ends_with(".jsx") {
-        Some(Language::JavaScript)
     } else {
-        None
+        Language::ecma(path)
     }
 }

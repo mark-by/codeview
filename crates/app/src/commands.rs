@@ -211,7 +211,7 @@ impl CodeView {
 
     fn execute(&mut self, command: AppCommand, window: &mut Window, cx: &mut Context<'_, Self>) {
         match command {
-            AppCommand::OpenFolder => self.pick_root(cx),
+            AppCommand::OpenFolder => self.pick_root(window, cx),
             AppCommand::Rescan => self.rescan(cx),
             AppCommand::Cancel => self.cancel(cx),
             AppCommand::FocusSearch => {

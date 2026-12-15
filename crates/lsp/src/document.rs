@@ -109,7 +109,7 @@ impl Document {
         let params = DidOpenTextDocumentParams {
             text_document: TextDocumentItem {
                 uri,
-                language_id: language.lsp_id().to_owned(),
+                language_id: language.document_id(input.file.path().as_str()).to_owned(),
                 version: document.version.get(),
                 text: document.text.to_string(),
             },

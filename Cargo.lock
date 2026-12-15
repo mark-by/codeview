@@ -1137,6 +1137,7 @@ dependencies = [
  "codeview-symbols",
  "codeview-workspace",
  "gpui-kit",
+ "regex",
  "similar",
  "tempfile",
  "tokio",

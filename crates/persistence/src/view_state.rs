@@ -3,6 +3,52 @@ use std::collections::{BTreeMap, BTreeSet};
 use codeview_model::RelativePath;
 use serde::{Deserialize, Serialize};
 
+/// Видимость путей и состояние папок в дереве файлов левой панели.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileTreeState {
+    hidden: BTreeSet<RelativePath>,
+    collapsed: BTreeSet<RelativePath>,
+    root_hidden: bool,
+    root_collapsed: bool,
+}
+
+impl FileTreeState {
+    /// Создаёт состояние дерева. Флаги `root` указывают, скрыт ли корень и свёрнут ли он.
+    pub const fn new(
+        hidden: BTreeSet<RelativePath>,
+        collapsed: BTreeSet<RelativePath>,
+        root: (bool, bool),
+    ) -> Self {
+        let (root_hidden, root_collapsed) = root;
+        Self {
+            hidden,
+            collapsed,
+            root_hidden,
+            root_collapsed,
+        }
+    }
+
+    /// Возвращает пути скрытых файлов и папок.
+    pub const fn hidden(&self) -> &BTreeSet<RelativePath> {
+        &self.hidden
+    }
+
+    /// Возвращает пути свёрнутых папок.
+    pub const fn collapsed(&self) -> &BTreeSet<RelativePath> {
+        &self.collapsed
+    }
+
+    /// Показывает, скрыт ли корень проекта.
+    pub const fn root_hidden(&self) -> bool {
+        self.root_hidden
+    }
+
+    /// Показывает, свёрнут ли корень проекта.
+    pub const fn root_collapsed(&self) -> bool {
+        self.root_collapsed
+    }
+}
+
 /// Сохраняемый набор раскрытых папок.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExpansionState {

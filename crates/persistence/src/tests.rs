@@ -1,10 +1,12 @@
+use std::collections::BTreeSet;
+
 use codeview_model::{ContentHash, RelativePath, RootId};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
 use crate::{
-    AnalysisFingerprints, AppDirectories, CacheKey, CacheVerification, Camera, DerivedCache, Panel,
-    WorkspaceMode, WorkspaceRoot, WorkspaceSettings, WorkspaceStore,
+    AnalysisFingerprints, AppDirectories, CacheKey, CacheVerification, Camera, DerivedCache,
+    FileTreeState, Panel, WorkspaceMode, WorkspaceRoot, WorkspaceSettings, WorkspaceStore,
 };
 
 struct Fixture {
@@ -71,6 +73,90 @@ fn workspace_settings_round_trip_preserves_durable_state() {
 
     // Then
     assert_eq!(actual, Some(expected));
+}
+
+#[test]
+fn file_tree_survives_restart_with_independent_root_flags() {
+    // В дереве свёрнута папка, которая раскрыта на холсте.
+    let fixture = Fixture::new();
+    let mut settings = sample_settings(&fixture);
+    settings.set_skip_gitignore(false);
+    let hidden = BTreeSet::from([
+        RelativePath::new("src/main.rs").unwrap(),
+        RelativePath::new("vendor").unwrap(),
+    ]);
+    let collapsed = BTreeSet::from([RelativePath::new("src/domain").unwrap()]);
+    for root in [(true, false), (false, true)] {
+        settings.set_file_tree(FileTreeState::new(hidden.clone(), collapsed.clone(), root));
+
+        // Закрываем соединение после записи и открываем базу заново.
+        WorkspaceStore::open(&fixture.directories)
+            .unwrap()
+            .save(&settings)
+            .unwrap();
+        let loaded = WorkspaceStore::open(&fixture.directories)
+            .unwrap()
+            .load()
+            .unwrap()
+            .unwrap();
+
+        // Состояния корня и дочерних путей не зависят друг от друга.
+        let tree = loaded.file_tree();
+        assert_eq!(tree.hidden(), &hidden);
+        assert_eq!(tree.collapsed(), &collapsed);
+        assert_eq!((tree.root_hidden(), tree.root_collapsed()), root);
+        assert_eq!(loaded, settings);
+    }
+}
+
+#[test]
+fn legacy_workspace_defaults_only_the_file_tree() {
+    // В старых настройках нет поля дерева.
+    let fixture = Fixture::new();
+    let expected = sample_settings(&fixture);
+    let mut legacy = serde_json::to_value(&expected).unwrap();
+    legacy.as_object_mut().unwrap().remove("file_tree");
+
+    // Читаем настройки в старом формате.
+    let loaded: WorkspaceSettings = serde_json::from_value(legacy).unwrap();
+
+    // Как и в новом проекте, все пути видны и все папки раскрыты.
+    assert_eq!(loaded, expected);
+    let tree = loaded.file_tree();
+    assert!(tree.hidden().is_empty());
+    assert!(tree.collapsed().is_empty());
+    assert!(!tree.root_hidden());
+    assert!(!tree.root_collapsed());
+}
+
+#[test]
+fn file_tree_rejects_invalid_paths_in_workspace() {
+    // Внешняя запись содержит недопустимый путь только в одном из наборов.
+    let fixture = Fixture::new();
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    let connection = Connection::open(fixture.directories.workspace_database_path()).unwrap();
+    let mut json = serde_json::to_value(sample_settings(&fixture)).unwrap();
+    for (field, path) in [("hidden", "../outside.rs"), ("collapsed", "/absolute")] {
+        json["file_tree"] = serde_json::json!({
+            "hidden": [], "collapsed": [], "root_hidden": false, "root_collapsed": false
+        });
+        json["file_tree"][field] = serde_json::json!([path]);
+        connection
+            .execute(
+                "INSERT OR REPLACE INTO workspace (singleton, settings) VALUES (1, ?1)",
+                [json.to_string()],
+            )
+            .unwrap();
+
+        // Читаем запись через обычное хранилище.
+        let result = store.load();
+
+        // Хранилище должно отклонить снимок, а не отбросить путь.
+        assert!(
+            matches!(result, Err(crate::PersistenceError::InvalidWorkspace(_))),
+            "{field}: {result:?}"
+        );
+    }
 }
 
 #[test]

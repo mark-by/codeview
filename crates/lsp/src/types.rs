@@ -25,6 +25,26 @@ pub enum Language {
 }
 
 impl Language {
+    /// Расширения, которые обслуживает один typescript-language-server.
+    pub fn ecma(path: &str) -> Option<Self> {
+        match path.rsplit_once('.')?.1 {
+            "ts" | "tsx" | "mts" | "cts" => Some(Self::TypeScript),
+            "js" | "jsx" | "mjs" | "cjs" => Some(Self::JavaScript),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn document_id(self, path: &str) -> &'static str {
+        if !matches!(self, Self::JavaScript | Self::TypeScript) {
+            return self.lsp_id();
+        }
+        match path.rsplit_once('.') {
+            Some((_, "tsx")) => "typescriptreact",
+            Some((_, "jsx")) => "javascriptreact",
+            _ => Self::ecma(path).unwrap_or(self).lsp_id(),
+        }
+    }
+
     /// Возвращает идентификатор языка для `textDocument/didOpen`.
     pub const fn lsp_id(self) -> &'static str {
         match self {

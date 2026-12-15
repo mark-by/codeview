@@ -52,6 +52,7 @@ pub struct CanvasView {
     code_targets: Option<CodeTargets>,
     edge_view: Entity<EdgeView>,
     bundle_wait: Option<(crate::index::PendingBand, Task<()>)>,
+    visibility_task: Option<Task<()>>,
 }
 
 impl std::fmt::Debug for CanvasView {
@@ -81,6 +82,7 @@ impl CanvasView {
             code_targets: None,
             edge_view: cx.new(|cx| EdgeView::new(cx)),
             bundle_wait: None,
+            visibility_task: None,
         }
     }
 
@@ -147,6 +149,7 @@ impl CanvasView {
 
     /// Устанавливает graph и уже загруженные source excerpts, затем вмещает содержимое.
     pub fn set_content(&mut self, content: CanvasContent, cx: &mut Context<'_, Self>) {
+        self.visibility_task = None;
         self.clear_pointer();
         match CanvasScene::from_content(content, self.viewport) {
             Ok(mut scene) => {
@@ -158,6 +161,41 @@ impl CanvasView {
             }
             Err(error) => self.set_error(error.to_string(), cx),
         }
+    }
+
+    /// Меняет проекцию в фоне. Новое задание отменяет публикацию предыдущей раскладки.
+    pub fn set_visibility(
+        &mut self,
+        visibility: crate::CanvasVisibility,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let content = scene.content().with_visibility(visibility);
+        let mode = scene.mode();
+        let viewport = self.viewport;
+        let mut state = CanvasState::default();
+        *state.expansion_mut() = self.state.expansion().clone();
+        *state.filters_mut() = *self.state.filters();
+        self.visibility_task = Some(cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_spawn(
+                    async move { CanvasScene::prepare(content, (mode, state), viewport) },
+                )
+                .await;
+            if let Err(error) = view.update(cx, |view, cx| match result {
+                Ok(mut prepared) => {
+                    prepared.set_mode(view.mode());
+                    view.clear_pointer();
+                    view.scene = Some(prepared);
+                    view.fit_all(cx);
+                }
+                Err(error) => view.set_error(error.to_string(), cx),
+            }) {
+                tracing::debug!(%error, "Окно закрыто до обновления дерева");
+            }
+        }));
     }
 
     /// Переключает graph/tree map без изменения исходного graph.

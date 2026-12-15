@@ -196,6 +196,30 @@ async fn cancellation_is_sent_over_json_rpc() {
 }
 
 #[tokio::test]
+async fn explicit_python_profile_does_not_fall_back_to_another_server() {
+    let temp = tempfile::tempdir().expect("корень проекта");
+    let profile = LaunchProfile::new(
+        Language::Python,
+        PathBuf::from("codeview-nonexistent-custom-python-lsp"),
+        Vec::new(),
+    )
+    .expect("профиль Python");
+    let client = LspClient::new().with_profile(profile);
+    let root = codeview_model::RootId::new();
+    client
+        .register_root(root, temp.path().to_owned())
+        .await
+        .expect("регистрация");
+
+    let state = client
+        .state(root, Language::Python)
+        .await
+        .expect("состояние Python");
+
+    assert_eq!(state, ServerState::NotInstalled);
+}
+
+#[tokio::test]
 async fn missing_server_reports_not_installed() {
     let temp = tempfile::tempdir().expect("temporary root");
     let profile = LaunchProfile::new(

@@ -49,6 +49,8 @@ pub struct CodeView {
     pub(super) search: Entity<InputState>,
     pub(super) code_query: Entity<InputState>,
     pub(super) file_query: Entity<InputState>,
+    pub(super) tree_query: Entity<InputState>,
+    pub(super) files: super::file_tree::FileTree,
     pub(super) canvas: Entity<CanvasView>,
     pub(super) runtime: WorkspaceRuntime,
     pub(super) coordinator: Option<Arc<WorkspaceCoordinator>>,
@@ -60,6 +62,7 @@ pub struct CodeView {
     pub(super) last_persisted: Option<WorkspaceSettings>,
     pub(super) servers: BTreeMap<Language, ServerState>,
     pub(super) lsp: Option<Arc<LspWorkspace>>,
+    pub(super) source_graph: Arc<codeview_graph::StaticGraph>,
     pub(super) documents: BTreeMap<codeview_model::FileId, Arc<str>>,
     pub(super) symbols: SymbolController,
     pub(super) symbol_anchors: super::symbol_layer::Anchors,
@@ -104,6 +107,8 @@ impl CodeView {
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Files and folders in workspace"));
         let code_query = cx.new(|cx| InputState::new(window, cx).placeholder("Find in code"));
+        let tree_query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name, *.rs, src/, a|b"));
         let file_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("Find in selected file"));
         let owner = cx.entity().downgrade();
@@ -120,6 +125,11 @@ impl CodeView {
             }
         };
         let subscriptions = vec![
+            cx.subscribe(&tree_query, |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.filter_tree(cx);
+                }
+            }),
             cx.subscribe(&search, |view, _, event: &InputEvent, cx| match event {
                 InputEvent::Change => view.refresh_search(cx),
                 InputEvent::PressEnter { .. } => {
@@ -151,6 +161,8 @@ impl CodeView {
             search,
             code_query,
             file_query,
+            tree_query,
+            files: super::file_tree::FileTree::default(),
             canvas,
             runtime: WorkspaceRuntime::new(directories),
             coordinator: None,
@@ -161,6 +173,7 @@ impl CodeView {
             last_persisted: None,
             servers: BTreeMap::new(),
             lsp: None,
+            source_graph: Arc::default(),
             documents: BTreeMap::new(),
             symbols: SymbolController::default(),
             symbol_anchors: super::symbol_layer::Anchors::default(),

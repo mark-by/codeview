@@ -94,7 +94,7 @@ impl CodeView {
         prepared: anyhow::Result<PreparedSnapshot>,
         cx: &mut Context<'_, Self>,
     ) {
-        let mut prepared = match prepared {
+        let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.error = Some(error.to_string().into());
@@ -112,16 +112,29 @@ impl CodeView {
         {
             return;
         }
+        self.publish_snapshot(prepared, cx);
+    }
+
+    fn publish_snapshot(&mut self, prepared: PreparedSnapshot, cx: &mut Context<'_, Self>) {
+        let same_source = self
+            .prepared_revision
+            .is_some_and(|(revision, _)| revision == prepared.revision);
         self.prepared_revision = Some((prepared.revision, prepared.graph_revision));
         let restore = std::mem::take(&mut self.restore_view);
         let settings = self.settings.clone();
+        let tree_state = settings
+            .as_ref()
+            .map(|s| s.file_tree().clone())
+            .unwrap_or_default();
+        let visibility = self.files.load(prepared.tree, tree_state);
+        self.refresh_tree(cx);
         let expansion = SnapshotExpansion::new(restore, self.last_persisted.as_ref());
         let saved_camera = self
             .last_persisted
             .as_ref()
             .map(|settings| settings.camera());
-        let sources = std::mem::take(&mut prepared.sources);
-        self.documents = std::mem::take(&mut prepared.documents);
+        self.source_graph = Arc::clone(&prepared.graph);
+        self.documents = prepared.documents;
         self.canvas.update(cx, |canvas, cx| {
             let previous = *canvas.state().camera();
             let keep_fit = canvas.is_fitted();
@@ -133,9 +146,16 @@ impl CodeView {
                 prepared.graph.files().keys(),
                 expansion,
             );
-            let content = CanvasContent::new(prepared.graph, sources, prepared.dirty_folders)
-                .with_inventory(prepared.inventory);
+            let content =
+                CanvasContent::new(prepared.graph, prepared.sources, prepared.dirty_folders)
+                    .with_inventory(prepared.inventory)
+                    .with_visibility(visibility);
+            // Обновление инвентаря не должно отменять запросы LSP из той же ревизии.
+            let selection = same_source.then(|| std::mem::take(canvas.state_mut().selection_mut()));
             canvas.set_content(content, cx);
+            if let Some(selection) = selection {
+                *canvas.state_mut().selection_mut() = selection;
+            }
             if restore {
                 if let Some(settings) = &settings {
                     canvas.set_mode(Self::restored_mode(settings.mode()), cx);
