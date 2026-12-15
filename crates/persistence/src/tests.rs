@@ -58,6 +58,27 @@ fn cache_key(settings: &WorkspaceSettings) -> CacheKey {
 }
 
 #[test]
+fn connection_depth_defaults_for_old_settings_and_rejects_zero() {
+    let fixture = Fixture::new();
+    let mut settings = sample_settings(&fixture);
+    let mut json = serde_json::to_value(&settings).unwrap();
+    let filters = json
+        .get_mut("filters")
+        .and_then(serde_json::Value::as_object_mut)
+        .unwrap();
+    assert!(!filters.contains_key("connection_depth"));
+    filters.insert("connection_depth".into(), serde_json::json!(0));
+    assert!(serde_json::from_value::<WorkspaceSettings>(json).is_err());
+
+    settings
+        .filters_mut()
+        .set_connection_depth(std::num::NonZeroUsize::new(3));
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    store.save(&settings).unwrap();
+    assert_eq!(store.load().unwrap(), Some(settings));
+}
+
+#[test]
 fn workspace_settings_round_trip_preserves_durable_state() {
     // Given
     let fixture = Fixture::new();

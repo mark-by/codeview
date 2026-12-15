@@ -143,9 +143,21 @@ pub struct WorkspaceFilters {
     layout: FilterSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ordinary_edge_limit: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connection_depth: Option<std::num::NonZeroUsize>,
 }
 
 impl WorkspaceFilters {
+    /// Глубина обхода, если пользователь изменил значение по умолчанию.
+    pub const fn connection_depth(&self) -> Option<std::num::NonZeroUsize> {
+        self.connection_depth
+    }
+
+    /// Отсутствие значения сохраняет совместимость с прежними рабочими областями.
+    pub const fn set_connection_depth(&mut self, depth: Option<std::num::NonZeroUsize>) {
+        self.connection_depth = depth;
+    }
+
     /// Возвращает сохранённый лимит, если workspace его явно задал.
     pub const fn ordinary_edge_limit(&self) -> Option<usize> {
         self.ordinary_edge_limit
