@@ -35,6 +35,12 @@ pub enum PersistenceError {
     /// Durable-запись повреждена и требует явного восстановления.
     #[error("failed to decode durable workspace: {0}")]
     InvalidWorkspace(#[source] serde_json::Error),
+    /// Нарушены ограничения формата рабочей области.
+    #[error("Недопустимая рабочая область: {0}")]
+    WorkspaceData(&'static str),
+    /// Не удалось прочитать или сохранить локальную рабочую область.
+    #[error("Ошибка доступа к рабочей области: {0}")]
+    WorkspaceIo(#[from] std::io::Error),
     /// Запись настроек приложения не соответствует формату JSON.
     #[error("Не удалось прочитать настройки приложения: {0}")]
     DecodePreferences(#[source] serde_json::Error),

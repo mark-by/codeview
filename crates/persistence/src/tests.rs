@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use tempfile::TempDir;
 
 mod preferences;
+mod roots;
 
 use crate::{
     AnalysisFingerprints, AppDirectories, CacheKey, CacheVerification, Camera, DerivedCache,
@@ -160,10 +161,11 @@ fn file_tree_rejects_invalid_paths_in_workspace() {
     let connection = Connection::open(fixture.directories.workspace_database_path()).unwrap();
     let mut json = serde_json::to_value(sample_settings(&fixture)).unwrap();
     for (field, path) in [("hidden", "../outside.rs"), ("collapsed", "/absolute")] {
-        json["file_tree"] = serde_json::json!({
+        let mut tree = serde_json::json!({
             "hidden": [], "collapsed": [], "root_hidden": false, "root_collapsed": false
         });
-        json["file_tree"][field] = serde_json::json!([path]);
+        *tree.get_mut(field).unwrap() = serde_json::json!([path]);
+        *json.get_mut("file_tree").unwrap() = tree;
         connection
             .execute(
                 "INSERT OR REPLACE INTO workspace (singleton, settings) VALUES (1, ?1)",

@@ -56,6 +56,10 @@ pub struct ExpansionState {
 }
 
 impl ExpansionState {
+    pub(crate) const EMPTY: Self = Self {
+        expanded: BTreeSet::new(),
+    };
+
     /// Сохранённые пути раскрытых папок, независимо от готовности metadata scan.
     pub fn paths(&self) -> impl Iterator<Item = &RelativePath> {
         self.expanded.iter()

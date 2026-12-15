@@ -9,7 +9,7 @@ use crate::{
 /// Durable workspace store; не содержит runtime-процессов, задач и LSP answers.
 #[derive(Debug)]
 pub struct WorkspaceStore {
-    connection: Mutex<Connection>,
+    pub(crate) connection: Mutex<Connection>,
 }
 
 impl WorkspaceStore {
@@ -27,6 +27,11 @@ impl WorkspaceStore {
             "CREATE TABLE IF NOT EXISTS preferences (
                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                 settings TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS recent (
+                sequence INTEGER PRIMARY KEY,
+                path TEXT NOT NULL UNIQUE,
+                root_count INTEGER CHECK (root_count > 0)
             );",
         )?;
         Ok(Self {
@@ -84,6 +89,7 @@ impl WorkspaceStore {
     ///
     /// Возвращает ошибку JSON-кодирования или SQLite; предыдущий снимок сохраняется.
     pub fn save(&self, settings: &WorkspaceSettings) -> Result<(), PersistenceError> {
+        settings.validate_roots()?;
         let encoded =
             serde_json::to_string(settings).map_err(|source| PersistenceError::Encode {
                 kind: StorageKind::Workspace,
