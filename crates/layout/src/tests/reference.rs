@@ -3,6 +3,56 @@ use super::{FileId, NodeId, ProjectionOptions, StaticGraph, content, file};
 use crate::Rect;
 
 #[test]
+fn overview_accounts_for_the_gap_on_each_side_of_an_uneven_split() {
+    let rects = edit_rects_with(&[(1700, 900), (1700, 600), (1700, 1000)], &[]);
+    let [a, b, c] = rects.as_slice() else {
+        panic!("Ожидались три файла");
+    };
+    assert_origin(*a, 0., 0.);
+    assert_origin(*b, 0., 1400.);
+    assert_origin(*c, 2200., 500.);
+}
+
+#[test]
+fn overview_keeps_two_balanced_columns_when_a_third_would_reduce_fit() {
+    let rects = edit_rects_with(&[(1800, 600), (1800, 900), (1800, 800), (1800, 700)], &[]);
+    let [a, b, c, d] = rects.as_slice() else {
+        panic!("Ожидались четыре файла");
+    };
+    assert_origin(*a, 0., 0.);
+    assert_origin(*b, 0., 1100.);
+    assert_origin(*c, 2300., 0.);
+    assert_origin(*d, 2300., 1300.);
+}
+
+#[test]
+fn overview_uses_the_gap_when_a_third_column_barely_fits() {
+    let rects = edit_rects_with(&[(800, 750); 6], &[]);
+    let right = rects.iter().map(|r| r.x() + r.width()).fold(0., f64::max);
+    let bottom = rects.iter().map(|r| r.y() + r.height()).fold(0., f64::max);
+    assert_eq!((right, bottom), (4700., 2000.));
+}
+
+#[test]
+fn overview_balances_real_heights_without_splitting_a_mutual_pair() {
+    let [a, b, c, d] = ["a.rs", "b.rs", "c.rs", "d.rs"].map(file);
+    let mut delta = GraphDelta::default();
+    delta.set_file(a.clone(), content(&a, &[&b], 1));
+    delta.set_file(b.clone(), content(&b, &[&a], 1));
+    delta.set_file(c.clone(), content(&c, &[], 1));
+    delta.set_file(d.clone(), content(&d, &[], 1));
+    let mut sizes = CodeMeasurements::reference(Extent::new(650, 2000), 650);
+    sizes.set_size(NodeId::File(d.clone()), Extent::new(650, 9000));
+
+    let layout = measured(delta, sizes);
+    let [a, b, c, d] = [a, b, c, d].map(|id| file_rect(&layout, id));
+
+    assert_eq!(a.x(), b.x());
+    assert!(c.x() < d.x(), "Короткая карточка стоит над самой высокой");
+    assert_eq!(d.y(), 0.0);
+}
+
+#[test]
 fn hybrid_places_img2_before_img10_like_the_original() {
     let ids = ["img10.rs", "img2.rs"].map(file);
     let layout = edit_layout(&ids, &[(40, 40); 2], &[]);

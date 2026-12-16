@@ -59,7 +59,7 @@ pub(super) fn place(input: &RankInput, spacing: Spacing) -> (BTreeMap<NodeId, Re
     let gap = spacing.scaled(spacing.gap);
     let graph = ranking::Siblings::new(input);
     let columns = graph.columns();
-    let columns = columns::split_tall(columns, &graph);
+    let columns = columns::split_tall(columns, &graph, gap);
     let (mut rects, mut bounds) = columns::place(&columns, &graph, gap);
     if input.in_folder && !input.snug {
         let x = spacing.scaled(spacing.packing_x);

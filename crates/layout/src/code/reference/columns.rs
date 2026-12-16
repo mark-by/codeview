@@ -9,11 +9,19 @@ use super::ranking::Siblings;
 const BREAK_RANKS: f64 = 6.0;
 const RANK_SLOT_HEIGHT: f64 = 1650.0;
 
-pub(super) fn split_tall(mut columns: Vec<Vec<usize>>, graph: &Siblings<'_>) -> Vec<Vec<usize>> {
+pub(super) fn split_tall(
+    mut columns: Vec<Vec<usize>>,
+    graph: &Siblings<'_>,
+    gap: f64,
+) -> Vec<Vec<usize>> {
     let mut cuts = Cuts {
+        gap,
         positions: vec![None; graph.nodes.len()],
         crossings: Vec::new(),
     };
+    if graph.nodes.len() > 2 && graph.nodes.iter().any(|card| card.size.height > gap) {
+        return cuts.balance(columns, graph);
+    }
     while rank_ratio(&columns) > BREAK_RANKS {
         let mut best = None;
         let mut longest = 1;
@@ -21,7 +29,10 @@ pub(super) fn split_tall(mut columns: Vec<Vec<usize>>, graph: &Siblings<'_>) -> 
             if column.len() <= longest {
                 continue;
             }
-            if let Some(cut) = cuts.split_point(column, graph) {
+            if let Some(cut) = cuts
+                .legal(column, graph)
+                .min_by_key(|&cut| (cut.abs_diff(column.len().div_ceil(2)), cut))
+            {
                 best = Some((rank, cut));
                 longest = column.len();
             }
@@ -47,12 +58,65 @@ fn rank_ratio(columns: &[Vec<usize>]) -> f64 {
 }
 
 struct Cuts {
+    gap: f64,
     positions: Vec<Option<usize>>,
     crossings: Vec<isize>,
 }
 
 impl Cuts {
-    fn split_point(&mut self, column: &[usize], graph: &Siblings<'_>) -> Option<usize> {
+    fn balance(&mut self, columns: Vec<Vec<usize>>, graph: &Siblings<'_>) -> Vec<Vec<usize>> {
+        let gap = self.gap;
+        let mut bands: Vec<_> = columns
+            .into_iter()
+            .map(|column| (measure(&column, graph, gap), column))
+            .collect();
+        let mut width = bands.iter().map(|(size, _)| size.width + gap).sum::<f64>() - gap;
+        while let Some((index, (size, column))) = bands
+            .iter_mut()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.0.height.total_cmp(&b.0.height))
+        {
+            let budget = size.height * 1.65;
+            let Some(cut) = self.midpoint(column, graph) else {
+                break;
+            };
+            let (first, last) = column.split_at(cut);
+            let left = measure(first, graph, gap);
+            let right = measure(last, graph, gap);
+            width += left.width.min(right.width) + gap;
+            if width > budget {
+                break;
+            }
+            let rest = column.split_off(cut);
+            *size = left;
+            bands.insert(index.saturating_add(1), (right, rest));
+        }
+        bands.into_iter().map(|(_, column)| column).collect()
+    }
+
+    fn midpoint(&mut self, column: &[usize], graph: &Siblings<'_>) -> Option<usize> {
+        let gap = self.gap;
+        let middle = measure(column, graph, gap).height.midpoint(gap);
+        let mut prefix = 0.0;
+        let mut cards = column.iter().enumerate().peekable();
+        self.legal(column, graph)
+            .map(|cut| {
+                while let Some((_, id)) = cards.next_if(|(index, _)| *index < cut) {
+                    if let Some(card) = graph.nodes.get(*id) {
+                        prefix += card.size.height + gap;
+                    }
+                }
+                (cut, (prefix - middle).abs())
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(cut, _)| cut)
+    }
+
+    fn legal(
+        &mut self,
+        column: &[usize],
+        graph: &Siblings<'_>,
+    ) -> impl Iterator<Item = usize> + '_ {
         self.crossings.clear();
         self.crossings.resize(column.len(), 0);
         for (i, &node) in column.iter().enumerate() {
@@ -85,15 +149,25 @@ impl Cuts {
         }
         let mut active = 0;
         self.crossings
+            .split_last()
+            .map_or(&[][..], |(_, rest)| rest)
             .iter()
-            .take(column.len().saturating_sub(1))
             .enumerate()
-            .filter_map(|(i, delta)| {
+            .filter_map(move |(i, delta)| {
                 active += delta;
                 (active == 0).then_some(i + 1)
             })
-            .min_by_key(|&cut| (cut.abs_diff(column.len().div_ceil(2)), cut))
     }
+}
+
+fn measure(column: &[usize], graph: &Siblings<'_>, gap: f64) -> Dimensions {
+    let mut size = Dimensions::default();
+    for card in column.iter().filter_map(|&index| graph.nodes.get(index)) {
+        size.width = size.width.max(card.size.width);
+        size.height += card.size.height + gap;
+    }
+    size.height -= gap;
+    size
 }
 
 pub(super) fn place(
@@ -103,20 +177,7 @@ pub(super) fn place(
 ) -> (BTreeMap<NodeId, Rect>, Dimensions) {
     let metrics: Vec<_> = columns
         .iter()
-        .map(|column| {
-            let width = column
-                .iter()
-                .filter_map(|&node| graph.nodes.get(node))
-                .map(|card| card.size.width)
-                .fold(0., f64::max);
-            let height = column
-                .iter()
-                .filter_map(|&node| graph.nodes.get(node))
-                .map(|card| card.size.height + gap)
-                .sum::<f64>()
-                - gap;
-            Dimensions::new(width, height)
-        })
+        .map(|column| measure(column, graph, gap))
         .collect();
     let height = metrics.iter().map(|size| size.height).fold(0., f64::max);
     let mut rects = BTreeMap::new();
