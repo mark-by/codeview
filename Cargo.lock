@@ -1259,6 +1259,7 @@ name = "codeview-lsp"
 version = "0.1.3"
 dependencies = [
  "codeview-model",
+ "ignore",
  "lsp-types",
  "serde",
  "serde_json",

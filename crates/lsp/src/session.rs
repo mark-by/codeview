@@ -35,9 +35,8 @@ impl Session {
         profile: &LaunchProfile,
         cache_dir: Option<&Path>,
     ) -> Result<Self, LspError> {
-        let (transport, workspace_ready) = Self::spawn(&root, profile, cache_dir).await?;
         let language = profile.language();
-        let params = Self::initialize_params(&root, language);
+        let (transport, workspace_ready, params) = Self::spawn(&root, profile, cache_dir).await?;
         let capabilities =
             Self::initialize(&transport, (params, language), workspace_ready).await?;
         Ok(Self {
@@ -53,26 +52,33 @@ impl Session {
         root: &RootEntry,
         profile: &LaunchProfile,
         cache_dir: Option<&Path>,
-    ) -> Result<(Transport, WorkspaceReady), LspError> {
+    ) -> Result<(Transport, WorkspaceReady, InitializeParams), LspError> {
+        let mut params = Self::initialize_params(root, profile.language());
         let protected = profile.language() == Language::Rust;
+        let (path, dotnet) = profile.environment().await?;
         let (mut command, scratch) = if protected {
-            rust_sandbox::command(profile, root, cache_dir).await?
+            let launch = rust_sandbox::command(profile, (root, cache_dir), &path).await?;
+            if !launch.manifests.is_empty() {
+                params.initialization_options = Some(json!({"linkedProjects": launch.manifests}));
+            }
+            (launch.command, Some(launch.scratch))
         } else {
             (Command::new(profile.program()), None)
         };
-        let (path, dotnet) = profile.environment().await?;
         command.env("PATH", path);
         if let Some(dir) = dotnet {
             command.env("DOTNET_ROOT", dir);
         }
         command.args(profile.arguments());
-        Transport::spawn(command, root.path(), scratch).map_err(|error| {
-            if protected {
-                rust_sandbox::unavailable(error)
-            } else {
-                error.into()
-            }
-        })
+        let (transport, ready) =
+            Transport::spawn(command, root.path(), scratch).map_err(|error| {
+                if protected {
+                    rust_sandbox::unavailable(error)
+                } else {
+                    error.into()
+                }
+            })?;
+        Ok((transport, ready, params))
     }
 
     fn initialize_params(root: &RootEntry, language: Language) -> InitializeParams {

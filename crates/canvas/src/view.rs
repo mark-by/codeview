@@ -86,6 +86,7 @@ pub struct CanvasView {
     auto_fit: bool,
     diff_visible: bool,
     diff_options: crate::DiffOptions,
+    folds: Option<crate::canvas::scene::ExpandedBodies>,
 }
 
 impl std::fmt::Debug for CanvasView {
@@ -125,6 +126,7 @@ impl CanvasView {
             auto_fit: true,
             diff_visible: false,
             diff_options: crate::DiffOptions::default(),
+            folds: None,
         }
     }
 
@@ -144,6 +146,40 @@ impl CanvasView {
     /// Проверяет, включены ли Git-метки на холсте.
     pub const fn diff_visible(&self) -> bool {
         self.diff_visible
+    }
+
+    /// Показывает объявления вместо тел функций в обычном режиме графа.
+    pub const fn folded(&self) -> bool {
+        self.folds.is_some()
+    }
+
+    /// Меняет представление файлов, не изменяя исходники и граф.
+    pub fn set_folded(&mut self, folded: bool, cx: &mut Context<'_, Self>) {
+        if self.folded() != folded {
+            let fitted = self.is_fitted();
+            self.folds = folded.then(BTreeMap::new);
+            self.refresh_comparison(cx);
+            self.auto_fit = fitted;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_body(&mut self, (file, logical): (FileId, usize), cx: &Context<'_, Self>) {
+        if let Some(folds) = &mut self.folds {
+            let expanded = folds.entry(file.clone()).or_default();
+            if !expanded.insert(logical) {
+                expanded.remove(&logical);
+            }
+            if let Some(scene) = &self.scene {
+                let visibility = self
+                    .pending_visibility
+                    .as_ref()
+                    .unwrap_or_else(|| scene.visibility())
+                    .clone();
+                self.auto_fit = false;
+                self.prepare_anchored((visibility, Some((file, logical))), cx);
+            }
+        }
     }
 
     /// Сохраняет масштаб файла, который давали две прежние боковые панели.
@@ -229,7 +265,7 @@ impl CanvasView {
                 self.status = CanvasStatus::Ready;
                 self.error = None;
                 self.publish_scene(scene, cx);
-                if self.comparison_options().is_some() {
+                if self.comparison_options().is_some() || self.folded() {
                     self.refresh_comparison(cx);
                 }
             }
@@ -268,15 +304,24 @@ impl CanvasView {
     }
 
     fn prepare_visibility(&mut self, visibility: crate::CanvasVisibility, cx: &Context<'_, Self>) {
+        self.prepare_anchored((visibility, None), cx);
+    }
+
+    fn prepare_anchored(
+        &mut self,
+        (visibility, anchor): (crate::CanvasVisibility, Option<(FileId, usize)>),
+        cx: &Context<'_, Self>,
+    ) {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
         self.pending_visibility = Some(visibility.clone());
-        let content = scene
+        let mut content = scene
             .content()
             .with_visibility(visibility)
             .with_note_files(self.note_files())
             .with_comparison(self.comparison_options());
+        content.folds.clone_from(&self.folds);
         let mode = scene.mode();
         let viewport = self.viewport;
         let mut state = CanvasState::default();
@@ -294,7 +339,17 @@ impl CanvasView {
                     Ok(mut prepared) => {
                         prepared.set_mode(view.mode());
                         view.clear_pointer();
+                        let position = |view: &Self| {
+                            let (file, row) = anchor.as_ref()?;
+                            Some(view.code_card(file)?.line(*row).origin())
+                        };
+                        let before = position(view);
                         view.scene = Some(prepared);
+                        if let (Some(a), Some(b)) = (before, position(view)) {
+                            view.state
+                                .camera_mut()
+                                .pan_by(crate::CanvasDelta::new(a.x() - b.x(), a.y() - b.y()));
+                        }
                         if view.auto_fit {
                             view.fit_all(cx);
                         } else if !view.replay_pending_navigation(cx) {

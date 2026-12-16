@@ -16,6 +16,52 @@ use crate::{
 };
 
 #[test]
+fn folded_edge_follows_the_signature_then_the_call() -> Result<(), Box<dyn std::error::Error>> {
+    let root = RootId::new();
+    let from = FileId::new(root, RelativePath::new("source.rs")?);
+    let to = FileId::new(root, RelativePath::new("target.rs")?);
+    let range = |a, b| TextRange::new(ByteOffset::new(a), ByteOffset::new(b));
+    let source = SourceExcerpt::new("fn f() {\n  g();\n}").with_bodies([(
+        range(0, 17)?,
+        range(3, 4)?,
+        true,
+        Some(range(7, 17)?),
+    )]);
+    let call = DependencyRecord::new(from.clone(), "g".into(), range(11, 12)?)
+        .with_target(DependencyTarget::Resolved(to.clone()))
+        .with_target_range(Some(range(3, 4)?));
+    let mut delta = GraphDelta::default();
+    delta.set_file(
+        from.clone(),
+        FileGraph::new(ByteSize::new(17), [(1, call)].into()),
+    );
+    delta.set_file(
+        to.clone(),
+        FileGraph::new(ByteSize::new(9), BTreeMap::new()),
+    );
+    let mut graph = StaticGraph::default();
+    graph.apply(GraphRevision::INITIAL, delta)?;
+    let sources = [
+        (from.clone(), Arc::new(source)),
+        (to, Arc::new(SourceExcerpt::new("fn g() {}"))),
+    ]
+    .into();
+    let mut content = CanvasContent::new(Arc::new(graph), sources, BTreeSet::new());
+    for (expanded, display) in [(BTreeSet::new(), 0), ([0].into(), 1)] {
+        content.folds = Some([(from.clone(), expanded)].into());
+        let scene = CanvasScene::from_content(content.clone(), Viewport::new(5000., 5000.))?;
+        let edge = scene.snapshot().edges().first().ok_or("нет ребра")?;
+        let rect = scene
+            .node(&NodeId::File(from.clone()))
+            .ok_or("нет карточки")?;
+        let top = CanvasRect::from_world(rect).origin().y();
+        assert_eq!(edge.source_row(), Some(1));
+        assert!((edge.start().y() - top - edit_row_center(display)).abs() < 0.001);
+    }
+    Ok(())
+}
+
+#[test]
 fn unified_route_tracks_wrap_and_gap_without_renumbering() -> Result<(), Box<dyn std::error::Error>>
 {
     // Arrange: ссылка после переноса, а цель скрыта в начале второго файла.

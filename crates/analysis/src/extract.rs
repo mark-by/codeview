@@ -201,12 +201,23 @@ impl ExtractContext<'_> {
             declaration.kind
         };
         let name_range = node_range(name_node)?;
+        let body_range = callable_body(node, kind)?;
         Ok((
             SymbolOutline::new(id, declaration.kind, range),
             name.to_owned(),
-            SymbolBlock::new(range, name_range, kind),
+            SymbolBlock::new((range, name_range), kind, body_range),
         ))
     }
+}
+
+fn callable_body(node: Node<'_>, kind: SymbolKind) -> Result<Option<TextRange>, ExtractionError> {
+    if !kind.is_callable() {
+        return Ok(None);
+    }
+    node.child_by_field_name("body")
+        .filter(|body| !body.is_missing() && body.start_byte() < body.end_byte())
+        .map(node_range)
+        .transpose()
 }
 
 fn visit_children(context: &ExtractContext<'_>, node: Node<'_>, state: &mut ExtractionState) {

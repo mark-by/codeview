@@ -69,6 +69,75 @@ fn nested_rust_blocks_include_impl_and_local_function() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn callable_bodies_exclude_multiline_signatures_and_surrounding_declarations() -> TestResult {
+    // Arrange: проверяем точный текст тел в порядке обхода дерева.
+    type Case<'a> = (Language, &'a str, &'a str, &'a [Option<&'a str>]);
+    let cases: &[Case<'_>] = &[
+        (
+            Language::CSharp,
+            "C.cs",
+            "abstract class C { abstract void A(); int B(\n int x\n) => x; void D()\n{ B(1); } }",
+            &[None, None, Some("=> x"), Some("{ B(1); }")],
+        ),
+        (
+            Language::Rust,
+            "lib.rs",
+            "// я\r\nimpl C { fn run<T>(\r\n &self, x: T\r\n) where T: Copy\r\n{ fn f() {} } }",
+            &[None, Some("{ fn f() {} }"), Some("{}")],
+        ),
+        (
+            Language::Python,
+            "main.py",
+            "def run(\n    x: int = 1,\n):\n    y = x\n    return y\nprint(run())\n",
+            &[Some("y = x\n    return y")],
+        ),
+        (
+            Language::Go,
+            "main.go",
+            "package main\nfunc (c C) Run() { f() }\nfunc f() {}\n",
+            &[Some("{ f() }"), Some("{}")],
+        ),
+        (
+            Language::JavaScript,
+            "main.js",
+            "function f(x = {}) { return x; }",
+            &[Some("{ return x; }")],
+        ),
+        (
+            Language::TypeScript,
+            "main.ts",
+            "class C { f(): { x: number } { return { x: 1 }; } }",
+            &[None, Some("{ return { x: 1 }; }")],
+        ),
+        (
+            Language::Tsx,
+            "main.tsx",
+            "function App() { return <div/>; }",
+            &[Some("{ return <div/>; }")],
+        ),
+    ];
+    for &(language, path, source, expected) in cases {
+        // Act: берём фрагменты исходника по байтовым смещениям анализатора.
+        let delta = analyze(language, path, source)?;
+        let bodies = delta
+            .symbol_blocks()
+            .iter()
+            .map(|block| {
+                block
+                    .body_range()
+                    .map(|range| fragment(source, range))
+                    .transpose()
+            })
+            .collect::<TestResult<Vec<_>>>()?;
+
+        // Assert: классы, impl и объявления без реализации не имеют тела функции.
+        assert!(delta.errors().is_empty(), "{path}: {:?}", delta.errors());
+        assert_eq!(bodies, expected, "{path}");
+    }
+    Ok(())
+}
+
 fn assert_fixture(delta: &AnalysisDelta, expected: FixtureExpectation<'_>) -> TestResult {
     assert!(
         delta.errors().is_empty(),

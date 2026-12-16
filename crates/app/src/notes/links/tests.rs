@@ -1,4 +1,4 @@
-use codeview_analysis::{AnalysisInput, AnalyzerRegistry, Language, SymbolKind};
+use codeview_analysis::{AnalysisInput, AnalyzerRegistry, Language};
 
 use super::*;
 
@@ -15,10 +15,8 @@ fn links(file: &FileId, body: &str) -> Vec<Link> {
         .analyze(&input)
         .expect("объявления");
     let blocks = delta.symbol_blocks();
-    let source = SourceExcerpt::new(TEXT).with_blocks(blocks.iter().map(|block| {
-        let callable = matches!(block.kind(), SymbolKind::Function | SymbolKind::Method);
-        (block.range(), block.name_range(), callable)
-    }));
+    let source = SourceExcerpt::new(TEXT)
+        .with_bodies(blocks.iter().map(crate::app::runtime::source_declaration));
     resolve(body, |id| {
         (id == file).then_some(Document {
             text: TEXT,

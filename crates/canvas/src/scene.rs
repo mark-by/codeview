@@ -48,6 +48,8 @@ impl Error for CanvasSceneError {}
 /// Данные сцены, подготовленные для одной ревизии workspace.
 #[derive(Debug, Clone)]
 pub struct CanvasContent {
+    pub(crate) folds: Option<ExpandedBodies>,
+    previous_rows: Option<Arc<Comparison>>,
     comparison: Option<crate::DiffOptions>,
     removed: Arc<BTreeMap<FileId, Arc<SourceExcerpt>>>,
     revision: Option<RootRevision>,
@@ -57,6 +59,8 @@ pub struct CanvasContent {
     dirty_folders: Arc<BTreeSet<FolderId>>,
     visibility: CanvasVisibility,
 }
+
+pub(super) type ExpandedBodies = BTreeMap<FileId, BTreeSet<usize>>;
 
 /// Исключения левой панели для одного корня, независимо от раскрытия папок на холсте.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -138,6 +142,8 @@ impl CanvasContent {
     ) -> Self {
         Self {
             comparison: None,
+            folds: None,
+            previous_rows: None,
             removed: Arc::default(),
             revision: None,
             graph,
@@ -190,7 +196,7 @@ impl CanvasContent {
 /// Владелец graph/layout caches и последнего GPUI-независимого кадра.
 #[derive(Debug)]
 pub struct CanvasScene {
-    comparison: Comparison,
+    comparison: Arc<Comparison>,
     removed: Arc<BTreeMap<FileId, Arc<SourceExcerpt>>>,
     pub(crate) revision: Option<RootRevision>,
     graph: Arc<StaticGraph>,
@@ -245,6 +251,8 @@ impl CanvasScene {
     pub(crate) fn content(&self) -> CanvasContent {
         CanvasContent {
             comparison: None,
+            folds: None,
+            previous_rows: Some(Arc::clone(&self.comparison)),
             removed: Arc::clone(&self.removed),
             revision: self.revision,
             graph: Arc::clone(&self.graph),
@@ -265,6 +273,8 @@ impl CanvasScene {
         viewport: Viewport,
     ) -> Result<Self, CanvasSceneError> {
         let CanvasContent {
+            folds,
+            previous_rows,
             comparison,
             removed,
             revision,
@@ -276,7 +286,11 @@ impl CanvasScene {
         } = content;
         let projection_options = ProjectionOptions::default();
         let projection = StaticGraph::default().project(&projection_options);
-        let comparison = Comparison::prepare(comparison, &sources, &removed);
+        let comparison = Arc::new(Comparison::prepare(
+            comparison,
+            (&sources, &removed),
+            (folds, previous_rows.as_deref()),
+        ));
         let code_measurements = measure_code(&graph, &sources, &comparison);
         let mut scene = Self {
             comparison,
@@ -494,7 +508,7 @@ fn measure_code(
                     |source| budget.extent(source.lines().len()),
                 )
             },
-            |rows| edit_size(rows.rows().len(), width),
+            |rows| edit_size(rows.display_len(), width),
         );
         measurements.set_size(NodeId::File(file.clone()), size);
     }

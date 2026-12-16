@@ -1,7 +1,10 @@
 use codeview_canvas::{CanvasStatus, CanvasView, DisplayFilters};
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Sizable as _, WindowExt as _, button::Button, h_flex,
-    scroll::ScrollableElement as _, v_flex,
+    ActiveTheme, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
+    button::{Button, ButtonGroup},
+    h_flex,
+    scroll::ScrollableElement as _,
+    v_flex,
 };
 use gpui_kit::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled,
@@ -25,7 +28,7 @@ impl CodeView {
         let viewport_height = f32::from(window.viewport_size().height);
         let available =
             viewport_height - toolbar_clearance - f32::from(rems(2.).to_pixels(rem_size));
-        let panel_height = px(available).clamp(rem_size, rems(29.).to_pixels(rem_size));
+        let panel_height = px(available).clamp(rem_size, rems(33.).to_pixels(rem_size));
         let margin_top =
             px(viewport_height - f32::from(panel_height) - toolbar_clearance).max(rem_size);
         let owner = cx.weak_entity();
@@ -40,6 +43,29 @@ impl CodeView {
                 .bg(cx.theme().popover)
                 .child(connections.clone())
         });
+    }
+
+    fn file_view_control(&self, folded: bool, ready: bool) -> ButtonGroup {
+        let canvas = self.canvas.clone();
+        ButtonGroup::new("connections-file-view")
+            .small()
+            .outline()
+            .children(
+                [
+                    (false, "connections-file-view-full", "Full"),
+                    (true, "connections-file-view-folded", "Folded"),
+                ]
+                .map(|(mode, id, label)| {
+                    let canvas = canvas.clone();
+                    Button::new(id)
+                        .label(label)
+                        .selected(mode == folded)
+                        .disabled(!ready)
+                        .on_click(move |_, _, cx| {
+                            canvas.update(cx, |canvas, cx| canvas.set_folded(mode, cx));
+                        })
+                }),
+            )
     }
 
     fn connection_depth_control(&self, depth: usize, ready: bool) -> impl IntoElement {
@@ -128,9 +154,15 @@ impl Render for ConnectionsView {
             let view = owner.read(cx);
             let canvas = view.canvas.read(cx);
             let display = *canvas.state().filters().display();
+            let folded = canvas.folded();
             let ready = canvas.status() == CanvasStatus::Ready;
             v_flex()
                 .gap_0()
+                .child(setting_row(
+                    "File view",
+                    view.file_view_control(folded, ready),
+                    cx,
+                ))
                 .child(setting_row(
                     "Show dependencies",
                     view.dependencies_control("connections-dependencies", cx)

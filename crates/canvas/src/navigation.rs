@@ -154,6 +154,15 @@ impl CanvasView {
         let Some((highlight, end_row)) = Highlight::resolve(source, location) else {
             return;
         };
+        if self.folded()
+            && let Some(header) = scene
+                .diff_rows(file)
+                .and_then(|rows| rows.hiding_body(highlight.row, highlight.start))
+        {
+            self.defer_navigation(location, framing);
+            self.toggle_body((file.clone(), header), cx);
+            return;
+        }
         if let Some(start) = scene.diff_rows(file).and_then(|rows| {
             rows.expanded_gap(highlight.row).or_else(|| match framing {
                 Framing::Lines { .. } => rows.expanded_gap(end_row),

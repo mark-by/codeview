@@ -49,7 +49,11 @@ fn digits(row_count: usize) -> u32 {
 
 #[derive(Clone, Copy)]
 pub(super) enum SourceRows {
-    Edit { count: usize, zoom: f32 },
+    Edit {
+        count: usize,
+        logical_count: usize,
+        zoom: f32,
+    },
     Dynamic(usize),
 }
 
@@ -77,12 +81,20 @@ impl SourceGeometry {
         let mut content = bounds.inset(rem * INSET_REMS);
         let marker_lane = rem * MARKER_LANE_REMS;
         let (row, row_limit, count) = match rows {
-            SourceRows::Edit { count, zoom } => {
+            SourceRows::Edit {
+                count,
+                logical_count,
+                zoom,
+            } => {
                 // Layout уже выделил место каждой строке. Округление экрана
                 // может обрезать край последней строки, но не убрать её целиком.
                 content.origin.y = bounds.top() + (edit_top() - 1.0).mul_add(zoom, -zoom.min(1.0));
                 content.size.height = (bounds.bottom() - content.top()).max(0.0);
-                (AsPrimitive::<f32>::as_(EDIT_ROW) * zoom, count, count)
+                (
+                    AsPrimitive::<f32>::as_(EDIT_ROW) * zoom,
+                    count,
+                    logical_count,
+                )
             }
             SourceRows::Dynamic(count) => {
                 let row = rem * ROW_REMS;
@@ -155,6 +167,19 @@ impl SourceGeometry {
         .map(px)
     }
 
+    pub(super) fn fold_control(&self, index: usize) -> Bounds<Pixels> {
+        Bounds::new(
+            point(self.content.left(), self.y(index)),
+            size(self.marker_lane, self.row),
+        )
+        .intersect(&self.clip)
+        .map(px)
+    }
+
+    pub(super) fn gutter_clip(&self) -> Bounds<Pixels> {
+        self.content.intersect(&self.clip).map(px)
+    }
+
     pub(super) fn code_clip(&self) -> Bounds<Pixels> {
         Bounds::from_corners(
             point(self.code_x.min(self.content.right()), self.content.top()),
@@ -166,16 +191,27 @@ impl SourceGeometry {
 
     pub(super) fn dependency_marks<'a>(
         &'a self,
-        dependencies: &'a [usize],
-        rows: Range<usize>,
+        (dependencies, rows): (&'a [usize], Range<usize>),
+        folded: Option<&'a crate::DiffRows>,
     ) -> impl Iterator<Item = Bounds<Pixels>> + 'a {
-        let first = dependencies.partition_point(|&row| row < rows.start);
-        let last = dependencies.partition_point(|&row| row < rows.end);
+        let logical_start = folded
+            .and_then(|folded| folded.logical_row(rows.start))
+            .unwrap_or(rows.start);
+        let logical_end = folded.map_or(rows.end, |projection| {
+            projection.logical_row(rows.end).unwrap_or(usize::MAX)
+        });
+        let first = dependencies.partition_point(|&row| row < logical_start);
+        let last = dependencies.partition_point(|&row| row < logical_end);
         dependencies
             .get(first..last)
             .into_iter()
             .flatten()
-            .filter_map(|&row| self.dependency_mark(row))
+            .filter_map(move |&logical| {
+                let display = folded.map_or(Some(logical), |rows| rows.display_row(logical))?;
+                rows.contains(&display)
+                    .then(|| self.dependency_mark(display))
+                    .flatten()
+            })
     }
 
     fn dependency_mark(&self, index: usize) -> Option<Bounds<Pixels>> {
@@ -244,7 +280,11 @@ mod tests {
                 size(px(screen.width), px(screen.height)),
             );
             for rows in [
-                SourceRows::Edit { count: 100, zoom },
+                SourceRows::Edit {
+                    count: 100,
+                    logical_count: 100,
+                    zoom,
+                },
                 SourceRows::Dynamic(100),
             ] {
                 let geo =
@@ -265,6 +305,7 @@ mod tests {
             (px(16.), px(8.)),
             SourceRows::Edit {
                 count: 6,
+                logical_count: 6,
                 zoom: 1.0,
             },
         );
@@ -297,13 +338,14 @@ mod tests {
             (px(16.), px(8.)),
             SourceRows::Edit {
                 count: 6,
+                logical_count: 6,
                 zoom: 1.0,
             },
         );
 
         assert_eq!(
             geometry
-                .dependency_marks(&[0, 1, 3, 5], geometry.visible_rows())
+                .dependency_marks((&[0, 1, 3, 5], geometry.visible_rows()), None)
                 .collect::<Vec<_>>(),
             [
                 Bounds::from_corners(
@@ -363,7 +405,11 @@ mod tests {
         let g = SourceGeometry::new(
             (body, clip),
             (px(16.) * zoom, px(8.) * zoom),
-            SourceRows::Edit { count: rows, zoom },
+            SourceRows::Edit {
+                count: rows,
+                logical_count: rows,
+                zoom,
+            },
         );
         assert_eq!(g.visible_rows(), 14_676..14_677);
     }

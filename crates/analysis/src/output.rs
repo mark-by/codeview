@@ -35,20 +35,33 @@ pub enum SymbolKind {
     Namespace,
 }
 
+impl SymbolKind {
+    /// Функция или метод, в том числе без реализации.
+    pub const fn is_callable(self) -> bool {
+        matches!(self, Self::Function | Self::Method)
+    }
+}
+
 /// Синтаксическое объявление, включая блоки `impl` без собственного `SymbolId`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SymbolBlock {
     range: TextRange,
     name_range: TextRange,
     kind: SymbolKind,
+    body_range: Option<TextRange>,
 }
 
 impl SymbolBlock {
-    pub(crate) const fn new(range: TextRange, name_range: TextRange, kind: SymbolKind) -> Self {
+    pub(crate) const fn new(
+        (range, name_range): (TextRange, TextRange),
+        kind: SymbolKind,
+        body_range: Option<TextRange>,
+    ) -> Self {
         Self {
             range,
             name_range,
             kind,
+            body_range,
         }
     }
 
@@ -60,6 +73,11 @@ impl SymbolBlock {
     /// Диапазон имени. Для `impl` это имя целевого типа без пути и параметров.
     pub const fn name_range(&self) -> TextRange {
         self.name_range
+    }
+
+    /// Диапазон узла тела функции или метода в байтах UTF-8, включая скобки блока.
+    pub const fn body_range(&self) -> Option<TextRange> {
+        self.body_range
     }
 
     /// Вид объявления. Блок `impl` имеет вид [`SymbolKind::Type`].

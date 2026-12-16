@@ -14,7 +14,7 @@ impl SymbolBlock {
         };
         let range = node_range(node)?;
         let name_range = node_range(target)?;
-        Ok(Some(Self::new(range, name_range, SymbolKind::Type)))
+        Ok(Some(Self::new((range, name_range), SymbolKind::Type, None)))
     }
 }
 

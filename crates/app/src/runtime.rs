@@ -5,10 +5,11 @@ use std::{
     thread,
 };
 
+use codeview_analysis::SymbolBlock;
 use codeview_canvas::SourceExcerpt;
 use codeview_graph::{FolderId, StaticGraph};
 use codeview_lsp::{Language, ServerState};
-use codeview_model::{FileId, GraphRevision, RootRevision};
+use codeview_model::{FileId, GraphRevision, RootRevision, TextRange};
 use codeview_persistence::{
     AppDirectories, AppPreferences, ServerPreference, WorkspaceSettings, WorkspaceStore,
 };
@@ -327,6 +328,17 @@ pub(super) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<Pr
     prepare_comparison(snapshot, git_lines::collect(snapshot))
 }
 
+pub(super) const fn source_declaration(
+    block: &SymbolBlock,
+) -> (TextRange, TextRange, bool, Option<TextRange>) {
+    (
+        block.range(),
+        block.name_range(),
+        block.kind().is_callable(),
+        block.body_range(),
+    )
+}
+
 pub(super) fn prepare_comparison(
     snapshot: &RevisionSnapshot,
     mut data: git_lines::WorkingChanges,
@@ -352,13 +364,9 @@ pub(super) fn prepare_comparison(
             let text = std::str::from_utf8(source.content()).ok()?;
             let file = source.metadata().id().clone();
             documents.insert(file.clone(), Arc::from(text));
-            let blocks = snapshot.symbol_blocks(&file).iter().map(|block| {
-                use codeview_analysis::SymbolKind;
-                let callable = matches!(block.kind(), SymbolKind::Function | SymbolKind::Method);
-                (block.range(), block.name_range(), callable)
-            });
+            let blocks = snapshot.symbol_blocks(&file).iter().map(source_declaration);
             let mut source =
-                SourceExcerpt::for_path(text, file.path().as_str()).with_blocks(blocks);
+                SourceExcerpt::for_path(text, file.path().as_str()).with_bodies(blocks);
             if let Some(change) = changes.data.files.get(&file) {
                 source = change.decorate(source);
             }

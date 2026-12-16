@@ -1,18 +1,31 @@
-use std::path::Path;
+use std::{
+    collections::BTreeSet,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 
 use tempfile::TempDir;
 use tokio::process::Command;
 
 use super::{LaunchProfile, LspError, root::RootEntry};
 
+#[cfg(target_os = "macos")]
+mod projects;
+
+pub(super) struct Launch {
+    pub(super) command: Command,
+    pub(super) scratch: TempDir,
+    pub(super) manifests: BTreeSet<PathBuf>,
+}
+
 pub(super) async fn command(
     profile: &LaunchProfile,
-    root: &RootEntry,
-    cache: Option<&Path>,
-) -> Result<(Command, Option<TempDir>), LspError> {
+    (root, cache): (&RootEntry, Option<&Path>),
+    path: &OsStr,
+) -> Result<Launch, LspError> {
     #[cfg(target_os = "macos")]
     {
-        use std::path::PathBuf;
+        use std::fmt::Write as _;
 
         const PROFILE: &str = r#"
             (version 1)
@@ -26,7 +39,6 @@ pub(super) async fn command(
                 (literal (param "GLOBAL"))
                 (literal (param "JOURNAL")))
             (deny file-write* (subpath (param "ROOT")))
-            (allow file-write* (subpath (param "TARGET")))
         "#;
         const SANDBOX: &str = "/usr/bin/sandbox-exec";
 
@@ -38,8 +50,7 @@ pub(super) async fn command(
             return Err(unavailable("temporary directory is inside the workspace"));
         }
         let home = cargo_home(root.path()).await?;
-        let target = root.path().join("target");
-        prepare_target(root.path(), &target).await?;
+        let projects = projects::discover(root.path(), path, &home).await?;
         let scratch = tokio::task::spawn_blocking(move || tempfile::tempdir_in(cache))
             .await
             .map_err(unavailable)?
@@ -50,11 +61,17 @@ pub(super) async fn command(
             value.push(path);
             value
         };
-        let mut command = Command::new(PathBuf::from(SANDBOX));
+        let mut command = Command::new(SANDBOX);
+        let mut policy = PROFILE.to_owned();
+        for (index, target) in projects.outputs.iter().enumerate() {
+            let key = format!("TARGET{index}");
+            command.arg("-D").arg(parameter(&format!("{key}="), target));
+            writeln!(policy, "(allow file-write* (subpath (param \"{key}\")))")
+                .map_err(unavailable)?;
+        }
         for (key, path) in [
             ("SCRATCH=", writable),
             ("ROOT=", root.path()),
-            ("TARGET=", &target),
             ("REGISTRY=", &home.join("registry")),
             ("GIT=", &home.join("git")),
             ("LOCK=", &home.join(".package-cache")),
@@ -66,38 +83,21 @@ pub(super) async fn command(
         }
         command
             .arg("-p")
-            .arg(PROFILE)
+            .arg(policy)
             .arg(profile.program())
             .env("CARGO_HOME", home)
             .env("TMPDIR", writable);
-        Ok((command, Some(scratch)))
+        Ok(Launch {
+            command,
+            scratch,
+            manifests: projects.manifests,
+        })
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let (_profile, _root, _cache) = (profile, root, cache);
+        let _ = (profile, root, cache, path);
         Err(unavailable("this platform has no CodeView Rust sandbox"))
     }
-}
-
-#[cfg(target_os = "macos")]
-async fn prepare_target(root: &Path, target: &Path) -> Result<(), LspError> {
-    use tokio::fs;
-
-    // При первом запуске Cargo создаёт временный каталог рядом с target.
-    // Создаём только сам target, не разрешая запись в корень проекта.
-    if fs::try_exists(root.join("Cargo.toml"))
-        .await
-        .map_err(unavailable)?
-    {
-        fs::create_dir_all(target).await.map_err(unavailable)?;
-    }
-    if fs::symlink_metadata(target)
-        .await
-        .is_ok_and(|entry| entry.is_symlink())
-    {
-        return Err(unavailable("Cargo target directory must not be a symlink"));
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]

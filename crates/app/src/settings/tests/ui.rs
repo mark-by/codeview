@@ -88,6 +88,10 @@ fn settings_controls_update_live_canvas_and_reset_only_connections() -> anyhow::
         let toolbar = window.find("canvas-controls").bounds();
         assert!(reset.bottom() <= toolbar.top());
     })?;
+    click(&mut cx, window, "connections-file-view-folded");
+    cx.update(|cx| assert!(view.read(cx).canvas.read(cx).folded()));
+    click(&mut cx, window, "connections-file-view-full");
+    cx.update(|cx| assert!(!view.read(cx).canvas.read(cx).folded()));
     click(&mut cx, window, "connections-incoming");
     click(&mut cx, window, "connections-outgoing");
     click(&mut cx, window, "connections-depth-increment");

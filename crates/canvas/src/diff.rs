@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, ops::Range, sync::Arc};
 
 use codeview_model::FileId;
 
+mod folding;
 mod projection;
 #[cfg(test)]
 mod tests;
@@ -148,6 +149,7 @@ pub enum DiffRow {
 /// Готовая проекция с индексом переходов из рабочей версии.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DiffRows {
+    folds: Option<folding::Folds>,
     rows: Vec<DiffRow>,
     starts: Vec<usize>,
 }
@@ -160,11 +162,17 @@ impl DiffRows {
 
     /// Первый фрагмент строки или разделитель, который её скрывает.
     pub fn display_row(&self, logical: usize) -> Option<usize> {
+        if let Some(folds) = &self.folds {
+            return folds.display(logical);
+        }
         self.starts.get(logical).copied()
     }
 
     /// Индекс рабочей строки. Разделитель указывает на первую скрытую строку.
     pub fn logical_row(&self, display: usize) -> Option<usize> {
+        if let Some(folds) = &self.folds {
+            return folds.logical(display);
+        }
         match self.rows.get(display)? {
             DiffRow::Heading => None,
             DiffRow::Gap { start, .. } => Some(*start),
@@ -175,6 +183,9 @@ impl DiffRows {
     /// Находит фрагмент по смещению в байтах от начала рабочей строки.
     pub fn row_for_byte(&self, logical: usize, byte_in_line: usize) -> Option<usize> {
         let start = self.display_row(logical)?;
+        if self.is_folded() {
+            return Some(start);
+        }
         if matches!(self.rows.get(start)?, DiffRow::Gap { .. }) {
             return Some(start);
         }

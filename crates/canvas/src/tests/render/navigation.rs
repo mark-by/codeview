@@ -2,6 +2,45 @@ use super::*;
 use codeview_model::{Location, RootRevision};
 
 #[test]
+fn folded_navigation_opens_the_body_and_keeps_the_next_method_closed() {
+    let target = file("main.rs");
+    let range = |a, b| TextRange::new(ByteOffset::new(a), ByteOffset::new(b)).unwrap();
+    let source = SourceExcerpt::new("fn f() {\n  g();\n}\nfn g() {\n  work();\n}").with_bodies([
+        (range(0, 17), range(3, 4), true, Some(range(7, 17))),
+        (range(18, 38), range(21, 22), true, Some(range(25, 38))),
+    ]);
+    let mut delta = GraphDelta::default();
+    delta.set_file(
+        target.clone(),
+        FileGraph::new(ByteSize::new(38), BTreeMap::new()),
+    );
+    let mut graph = StaticGraph::default();
+    graph.apply(GraphRevision::INITIAL, delta).unwrap();
+    let sources = [(target.clone(), Arc::new(source))].into();
+    let scene = CanvasScene::new(Arc::new(graph), sources, Viewport::new(1024., 768.)).unwrap();
+    let (mut app, handle, view) = open_canvas(scene, CanvasState::default());
+    app.update(|cx| view.update(cx, |canvas, cx| canvas.set_folded(true, cx)));
+    app.run_until_parked();
+    let location = Location::new(target.clone(), range(11, 12));
+    app.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let card = view.read(cx).code_card(&target).unwrap();
+        assert_eq!(card.line(0), card.line(1));
+        view.update(cx, |canvas, cx| canvas.reveal_location(&location, cx));
+    })
+    .unwrap();
+    app.run_until_parked();
+    app.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let card = view.read(cx).code_card(&target).unwrap();
+        assert_ne!(card.line(0), card.line(1));
+        assert_eq!(card.line(3), card.line(4));
+        assert!(view.read(cx).has_navigation_highlight());
+    })
+    .unwrap();
+}
+
+#[test]
 fn restore_view_resolves_hidden_source_before_layout_finishes() {
     // Arrange: в предыдущем виде исходник скрыт.
     let Fixture {

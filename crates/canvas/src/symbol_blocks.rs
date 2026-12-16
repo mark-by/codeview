@@ -26,6 +26,7 @@ pub struct CodeBlock {
     end_column: usize,
     parent: Option<usize>,
     callable: bool,
+    pub(crate) body: Option<TextRange>,
 }
 
 impl CodeBlock {
@@ -54,14 +55,30 @@ impl SourceExcerpt {
     /// Индекс строится при подготовке исходника, а не при движении камеры.
     #[must_use]
     pub fn with_blocks(
-        mut self,
+        self,
         declarations: impl IntoIterator<Item = (TextRange, TextRange, bool)>,
     ) -> Self {
+        self.with_bodies(
+            declarations
+                .into_iter()
+                .map(|(range, name, callable)| (range, name, callable, None)),
+        )
+    }
+
+    /// Добавляет объявления и точные диапазоны тел из дерева той же ревизии.
+    #[must_use]
+    pub fn with_bodies(
+        mut self,
+        declarations: impl IntoIterator<Item = (TextRange, TextRange, bool, Option<TextRange>)>,
+    ) -> Self {
         let mut blocks: Vec<CodeBlock> = Vec::new();
-        for declaration in declarations {
-            let Some(mut block) = self.block(declaration) else {
+        for (range, name, callable, body) in declarations {
+            let Some(mut block) = self.block((range, name, callable)) else {
                 continue;
             };
+            block.body = body.filter(|b| {
+                callable && b.start() >= name.end() && b.start() < b.end() && b.end() <= range.end()
+            });
             let mut parent = blocks.len().checked_sub(1);
             while let Some(outer) = parent.and_then(|index| blocks.get(index)) {
                 if outer.range.end() >= block.range.end() {
@@ -112,6 +129,7 @@ impl SourceExcerpt {
             end_column,
             parent: None,
             callable,
+            body: None,
         })
     }
 
@@ -204,7 +222,7 @@ impl<'a> CodeCard<'a> {
     }
 
     fn token_row(self, index: usize, bytes: Range<usize>) -> Option<(CanvasRect, Range<usize>)> {
-        if let Some((rows, _)) = self.diff {
+        if let Some((rows, _)) = self.diff.filter(|(rows, _)| !rows.is_folded()) {
             let display = rows.row_for_byte(index, bytes.start)?;
             let DiffRow::Code {
                 right: Some(cell), ..
@@ -226,7 +244,7 @@ impl<'a> CodeCard<'a> {
     }
 
     fn code_left(self, row: CanvasRect, column: f32) -> f32 {
-        if let Some((_, mode)) = self.diff {
+        if let Some((_, mode)) = self.diff.filter(|(rows, _)| !rows.is_folded()) {
             let left = match mode {
                 DiffMode::Split => self.bounds.center().x,
                 DiffMode::Changes | DiffMode::Unified => self.bounds.origin.x + self.zoom.min(1.),
@@ -314,6 +332,7 @@ impl<'a> CodeCard<'a> {
         let first = self.line(rows.start);
         let logical = rows.end.saturating_sub(1);
         let last = if let Some((rows, _)) = self.diff
+            && !rows.is_folded()
             && let Some(display) = rows.display_row(logical)
             && rows.expanded_gap(logical).is_none()
         {
@@ -344,7 +363,7 @@ impl<'a> CodeCard<'a> {
         }
         let index = AsPrimitive::<usize>::as_(((point.y - first.origin.y) / first.height).floor());
         if let Some((rows, _)) = self.diff {
-            if !matches!(rows.rows().get(index)?, DiffRow::Code { .. }) {
+            if !rows.is_folded() && !matches!(rows.rows().get(index)?, DiffRow::Code { .. }) {
                 return None;
             }
             rows.logical_row(index)

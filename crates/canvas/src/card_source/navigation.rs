@@ -82,6 +82,7 @@ pub(in crate::canvas) fn match_span(
     .inset(px(zoom.min(1.)));
     let rows = SourceRows::Edit {
         count: source.lines().len(),
+        logical_count: source.lines().len(),
         zoom,
     };
     let geometry = SourceGeometry::new((bounds, bounds), (px(16. * zoom), digit), rows);

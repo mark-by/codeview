@@ -15,16 +15,39 @@ pub(super) struct Comparison {
     pub(super) removed: BTreeMap<FileId, u64>,
     pub(super) visible_sources: Option<Sources>,
     mode: DiffMode,
+    expanded: Option<super::ExpandedBodies>,
 }
 
 impl Comparison {
     pub(super) fn prepare(
         options: Option<DiffOptions>,
-        sources: &Sources,
-        deleted: &Sources,
+        (sources, deleted): (&Sources, &Sources),
+        (folds, previous): (Option<super::ExpandedBodies>, Option<&Self>),
     ) -> Self {
         let Some(options) = options else {
-            return Self::default();
+            let mut result = Self::default();
+            if let Some(expanded) = &folds {
+                let empty = std::collections::BTreeSet::new();
+                for (file, source) in sources {
+                    // Предыдущая проекция передаётся только для того же снимка исходников.
+                    if let Some(prev) = previous
+                        && let Some(old) = &prev.expanded
+                        && old.get(file) == expanded.get(file)
+                    {
+                        if let Some(rows) = prev.rows.get(file) {
+                            result.rows.insert(file.clone(), Arc::clone(rows));
+                        }
+                        continue;
+                    }
+                    if let Some(rows) =
+                        DiffRows::folded(source, expanded.get(file).unwrap_or(&empty))
+                    {
+                        result.rows.insert(file.clone(), Arc::new(rows));
+                    }
+                }
+            }
+            result.expanded = folds;
+            return result;
         };
         let mut result = Self {
             mode: options.mode,
@@ -72,7 +95,7 @@ impl CanvasScene {
         self.comparison.rows.get(file)
     }
 
-    pub(crate) const fn diff_mode(&self) -> DiffMode {
+    pub(crate) fn diff_mode(&self) -> DiffMode {
         self.comparison.mode
     }
 }

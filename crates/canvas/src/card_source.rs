@@ -3,14 +3,17 @@ use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use codeview_model::{ByteOffset, FileId};
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, ContentMask, Font, Hsla, IntoElement, LineLayout,
-    ParentElement, Pixels, Point, ShapedLine, Styled, TextAlign, TextRun, Window, canvas,
-    component::ActiveTheme, div, fill, font, point, px, size,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Font, Hsla, InteractiveElement,
+    IntoElement, LineLayout, MouseButton, ParentElement, Pixels, Point, Role, ShapedLine,
+    SharedString, StatefulInteractiveElement, Styled, TestSupportExt, TextAlign, TextRun,
+    WeakEntity, Window, canvas,
+    component::{ActiveTheme, Icon, Sizable as _},
+    div, fill, font, point, px, size,
 };
 use smallvec::SmallVec;
 
 use crate::canvas::{
-    LineChange, SourceExcerpt, SourceLine,
+    CanvasView, DiffRows, LineChange, SourceExcerpt, SourceLine,
     palette::dependency_edge,
     source::{SyntaxClass, code_paper},
 };
@@ -129,17 +132,27 @@ struct Frame {
     marks: Vec<(Bounds<Pixels>, Hsla)>,
     numbers: Vec<TextRow>,
     text: Vec<TextRow>,
-    targets: Vec<AnyElement>,
+    elements: Vec<(Bounds<Pixels>, AnyElement)>,
     clip: Bounds<Pixels>,
+    control_clip: Bounds<Pixels>,
 }
 
 impl Frame {
     fn element(
         &mut self,
-        (bounds, mut element): (Bounds<Pixels>, AnyElement),
+        (bounds, element): (Bounds<Pixels>, AnyElement),
         (window, cx): (&mut Window, &mut App),
     ) {
-        let clip = self.clip.intersect(&bounds);
+        let clip = self.clip;
+        self.push_element((clip, bounds, element), (window, cx));
+    }
+
+    fn push_element(
+        &mut self,
+        (clip, bounds, mut element): (Bounds<Pixels>, Bounds<Pixels>, AnyElement),
+        (window, cx): (&mut Window, &mut App),
+    ) {
+        let clip = clip.intersect(&bounds);
         if clip.size.width > px(0.) && clip.size.height > px(0.) {
             window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
                 element.prepaint_as_root(
@@ -149,7 +162,7 @@ impl Frame {
                     cx,
                 );
             });
-            self.targets.push(element);
+            self.elements.push((clip, element));
         }
     }
 
@@ -160,10 +173,12 @@ impl Frame {
         for number in self.numbers {
             number.paint(self.row, (window, cx));
         }
+        for (clip, mut element) in self.elements {
+            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                element.paint(window, cx);
+            });
+        }
         window.with_content_mask(Some(ContentMask { bounds: self.clip }), |window| {
-            for mut target in self.targets {
-                target.paint(window, cx);
-            }
             for row in self.text {
                 row.paint(self.row, (window, cx));
             }
@@ -201,6 +216,7 @@ struct CardSource {
     font_size: Pixels,
     targets: Option<(FileId, CodeTargets)>,
     dependency_rows: Option<Arc<[usize]>>,
+    folded: Option<(FileId, Arc<DiffRows>, WeakEntity<CanvasView>)>,
 }
 
 impl CardSource {
@@ -223,7 +239,7 @@ impl CardSource {
             let start = column.saturating_mul(self.columns.rows());
             let end = start
                 .saturating_add(self.columns.rows())
-                .min(self.source.lines().len());
+                .min(self.display_len());
             frames.push(self.paint_column((region, start..end), (window, cx)));
         }
         frames
@@ -249,8 +265,9 @@ impl CardSource {
             marks: Vec::new(),
             numbers: Vec::new(),
             text: Vec::new(),
-            targets: Vec::new(),
+            elements: Vec::new(),
             clip: geometry.code_clip(),
+            control_clip: geometry.gutter_clip(),
         };
         let number_ink = cx.theme().muted_foreground;
         let rows = geometry.visible_rows();
@@ -284,10 +301,17 @@ impl CardSource {
         (bounds, clip): (Bounds<Pixels>, Bounds<Pixels>),
         (digit, window): (Pixels, &Window),
     ) -> SourceGeometry {
-        let count = self.source.lines().len();
+        let count = self.display_len();
         let (rem, rows) = if self.graph {
             let zoom = self.zoom;
-            (px(16.), SourceRows::Edit { count, zoom })
+            (
+                px(16.),
+                SourceRows::Edit {
+                    count,
+                    logical_count: self.source.lines().len(),
+                    zoom,
+                },
+            )
         } else {
             (window.rem_size(), SourceRows::Dynamic(count))
         };
@@ -298,47 +322,76 @@ impl CardSource {
         )
     }
 
+    fn display_len(&self) -> usize {
+        self.folded.as_ref().map_or_else(
+            || self.source.lines().len(),
+            |(_, rows, _)| rows.display_len(),
+        )
+    }
+
     fn paint_changes(
         &self,
         (frame, geometry, rows): (&mut Frame, &SourceGeometry, Range<usize>),
         (window, cx): (&Window, &App),
     ) {
-        let theme = cx.theme();
-        for (range, change) in self.source.line_change_runs(rows) {
-            let (glyph, color) = match change {
-                LineChange::Added => ("+", theme.success),
-                LineChange::Modified => ("~", theme.info),
-            };
-            let bounds = if self.strips {
-                geometry.marker(range.clone())
-            } else {
-                geometry.change_mark(range.clone())
-            };
-            if self.changes == ChangeMarks::Highlighted
-                && bounds.size.width > px(0.0)
-                && bounds.size.height > px(0.0)
-            {
-                frame.marks.push((
-                    bounds,
-                    if self.strips {
-                        color
-                    } else {
-                        color.opacity(0.24)
-                    },
-                ));
+        if let Some((_, folded, _)) = &self.folded {
+            for display in rows {
+                let Some(logical) = folded.logical_row(display) else {
+                    continue;
+                };
+                let Some(change) = self.source.line_change(logical) else {
+                    continue;
+                };
+                self.paint_change(
+                    (frame, geometry, display..display.saturating_add(1), change),
+                    (window, cx),
+                );
             }
-            if !self.strips && geometry.numbers_visible() {
-                let run = text_run(&self.font, color, glyph.len());
-                let line =
-                    window
-                        .text_system()
-                        .shape_line(glyph.into(), self.font_size, &[run], None);
-                for index in range {
-                    frame.numbers.push(TextRow {
-                        origin: geometry.change_marker_origin(index),
-                        shaped: line.clone(),
-                    });
-                }
+            return;
+        }
+        for (range, change) in self.source.line_change_runs(rows) {
+            self.paint_change((frame, geometry, range, change), (window, cx));
+        }
+    }
+
+    fn paint_change(
+        &self,
+        (frame, geometry, range, change): (&mut Frame, &SourceGeometry, Range<usize>, LineChange),
+        (window, cx): (&Window, &App),
+    ) {
+        let theme = cx.theme();
+        let (glyph, color) = match change {
+            LineChange::Added => ("+", theme.success),
+            LineChange::Modified => ("~", theme.info),
+        };
+        let bounds = if self.strips {
+            geometry.marker(range.clone())
+        } else {
+            geometry.change_mark(range.clone())
+        };
+        if self.changes == ChangeMarks::Highlighted
+            && bounds.size.width > px(0.0)
+            && bounds.size.height > px(0.0)
+        {
+            frame.marks.push((
+                bounds,
+                if self.strips {
+                    color
+                } else {
+                    color.opacity(0.24)
+                },
+            ));
+        }
+        if !self.strips && geometry.numbers_visible() {
+            let run = text_run(&self.font, color, glyph.len());
+            let line = window
+                .text_system()
+                .shape_line(glyph.into(), self.font_size, &[run], None);
+            for index in range {
+                frame.numbers.push(TextRow {
+                    origin: geometry.change_marker_origin(index),
+                    shaped: line.clone(),
+                });
             }
         }
     }
@@ -354,8 +407,9 @@ impl CardSource {
             .filter(|_| !self.strips)
             .unwrap_or_default();
         let color = dependency_edge().opacity(0.55);
+        let folded = self.folded.as_ref().map(|(_, rows, _)| rows.as_ref());
         geometry
-            .dependency_marks(dependencies, rows)
+            .dependency_marks((dependencies, rows), folded)
             .map(move |bounds| (bounds, color))
     }
 }
@@ -370,6 +424,7 @@ struct ColumnPainter<'a> {
 }
 
 struct RowFragment<'a> {
+    display: usize,
     index: usize,
     code: Bounds<Pixels>,
     offset: usize,
@@ -378,12 +433,12 @@ struct RowFragment<'a> {
 
 impl<'a> ColumnPainter<'a> {
     fn paint_row(&mut self, index: usize, (window, cx): (&mut Window, &mut App)) {
-        if !self.card.strips && self.geometry.numbers_visible() {
-            self.paint_number(index, window);
-        }
         let Some(row) = self.fragment(index, (window, cx)) else {
             return;
         };
+        if !self.card.strips && self.geometry.numbers_visible() {
+            self.paint_number((row.display, row.index), window);
+        }
         if !row.code.intersects(&self.frame.clip) {
             return;
         }
@@ -394,30 +449,50 @@ impl<'a> ColumnPainter<'a> {
         }
     }
 
-    fn paint_number(&mut self, index: usize, window: &Window) {
-        let number = index.saturating_add(1).to_string();
+    fn paint_number(&mut self, (display, logical): (usize, usize), window: &Window) {
+        let number = logical.saturating_add(1).to_string();
         let run = text_run(&self.card.font, self.number_ink, number.len());
         let shaped =
             window
                 .text_system()
                 .shape_line(number.into(), self.card.font_size, &[run], None);
         self.frame.numbers.push(TextRow {
-            origin: self.geometry.number_origin(index, shaped.width),
+            origin: self.geometry.number_origin(display, shaped.width),
             shaped,
         });
     }
 
-    fn fragment(
+    fn projected_line(
         &mut self,
         index: usize,
-        context: (&mut Window, &mut App),
+        (window, cx): (&mut Window, &mut App),
+    ) -> Option<(usize, Option<&'a SourceLine>)> {
+        let Some((file, rows, owner)) = &self.card.folded else {
+            return Some((index, None));
+        };
+        let logical = rows.logical_row(index)?;
+        if !self.card.strips
+            && let Some(expanded) = rows.fold_control(logical)
+        {
+            self.paint_fold_control((file, owner, logical, expanded, index), (window, cx));
+        }
+        Some((logical, rows.folded_line(logical)))
+    }
+
+    fn fragment(
+        &mut self,
+        display: usize,
+        (window, cx): (&mut Window, &mut App),
     ) -> Option<RowFragment<'a>> {
-        let mut code = self.geometry.code_row(index);
+        let mut code = self.geometry.code_row(display);
         let source = &self.card.source;
-        let (offset, line) = if self.card.graph {
+        let (index, folded_line) = self.projected_line(display, (window, cx))?;
+        let (offset, line) = if let Some(line) = folded_line {
+            (0, line)
+        } else if self.card.graph {
             let pages = source.pages(index);
             let page = if pages.len() > 1 && !self.card.strips {
-                self.paint_controls((index, pages.len(), &mut code), context)?
+                self.paint_controls((index, pages.len(), &mut code), (window, cx))?
             } else {
                 0
             };
@@ -427,11 +502,71 @@ impl<'a> ColumnPainter<'a> {
             (0, source.lines().get(index)?)
         };
         Some(RowFragment {
+            display,
             index,
             code,
             offset,
             line,
         })
+    }
+
+    fn paint_fold_control(
+        &mut self,
+        (file, owner, logical, expanded, display): (
+            &FileId,
+            &WeakEntity<CanvasView>,
+            usize,
+            bool,
+            usize,
+        ),
+        (window, cx): (&mut Window, &mut App),
+    ) {
+        let action = if expanded { "Collapse" } else { "Expand" };
+        let id = SharedString::from(format!(
+            "fold-body:{}:{}:{logical}",
+            file.root().as_uuid(),
+            file.path().as_str()
+        ));
+        let file = file.clone();
+        let owner = owner.clone();
+        let icon = if expanded {
+            gpui_kit::assets::IconName::ChevronDown
+        } else {
+            gpui_kit::assets::IconName::ChevronRight
+        };
+        let control = div()
+            .id(id)
+            .test_support()
+            .role(Role::Button)
+            .aria_label(format!(
+                "{action} body at line {}",
+                logical.saturating_add(1)
+            ))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(cx.theme().muted_foreground)
+            .cursor_pointer()
+            .block_mouse_except_scroll()
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                if let Some(view) = owner.upgrade() {
+                    view.update(cx, |view, cx| {
+                        view.toggle_body((file.clone(), logical), cx);
+                    });
+                }
+            })
+            .child(
+                Icon::new(icon)
+                    .xsmall()
+                    .size(px(f32::from(self.card.font_size) * 0.75)),
+            )
+            .into_any_element();
+        let bounds = self.geometry.fold_control(display);
+        self.frame
+            .push_element((self.frame.control_clip, bounds, control), (window, cx));
     }
 
     fn paint_controls(
@@ -552,7 +687,7 @@ impl<'a> ColumnPainter<'a> {
                     targets.record(bounds, (line, offset, start));
                     let available = bounds.size.map(AvailableSpace::Definite);
                     element.prepaint_as_root(bounds.origin, available, window, cx);
-                    self.frame.targets.push(element);
+                    self.frame.elements.push((clip, element));
                 }
             }
         });
@@ -611,6 +746,7 @@ pub(super) struct GraphSource {
     pub(super) strips: bool,
     pub(super) targets: Option<(FileId, CodeTargets)>,
     pub(super) dependency_rows: Option<Arc<[usize]>>,
+    pub(super) folded: Option<(FileId, Arc<DiffRows>, WeakEntity<CanvasView>)>,
 }
 
 pub(super) fn render(
@@ -626,6 +762,7 @@ pub(super) fn render(
         strips,
         targets,
         dependency_rows,
+        folded,
     } = graph.unwrap_or(GraphSource {
         world_width: AsPrimitive::<f32>::as_(EDIT_WIDTH),
         highlight: None,
@@ -633,9 +770,18 @@ pub(super) fn render(
         strips: false,
         targets: None,
         dependency_rows: None,
+        folded: None,
     });
+    let display_len = folded
+        .as_ref()
+        .map_or_else(|| source.lines().len(), |(_, rows, _)| rows.display_len());
+    let column_width = if folded.is_some() {
+        AsPrimitive::<f32>::as_(EDIT_WIDTH)
+    } else {
+        world_width
+    };
     let source = CardSource {
-        columns: EditColumns::from_width(source.lines().len(), world_width),
+        columns: EditColumns::from_width(display_len, column_width),
         highlight,
         source,
         zoom,
@@ -652,6 +798,7 @@ pub(super) fn render(
         font_size: px(f32::from(cx.theme().mono_font_size) * zoom),
         targets,
         dependency_rows,
+        folded,
     };
     div()
         .flex_1()

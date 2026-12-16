@@ -210,6 +210,16 @@ fn render_graph_contents(
             let targets = targets
                 .filter(|_| !strips)
                 .map(|targets| (file.clone(), std::rc::Rc::clone(targets)));
+            let folded = comparison
+                .as_ref()
+                .filter(|input| input.rows.is_folded())
+                .map(|input| {
+                    (
+                        input.file.clone(),
+                        std::sync::Arc::clone(&input.rows),
+                        input.owner.clone(),
+                    )
+                });
             let graph = crate::canvas::card_source::GraphSource {
                 world_width: node.bounds().width() / zoom,
                 highlight,
@@ -217,8 +227,9 @@ fn render_graph_contents(
                 strips,
                 targets,
                 dependency_rows: node.dependency_rows.as_ref().map(std::sync::Arc::clone),
+                folded,
             };
-            let card = if let Some(mut input) = comparison {
+            let card = if let Some(mut input) = comparison.filter(|input| !input.rows.is_folded()) {
                 input.strips = strips;
                 card.child(crate::canvas::diff_paint::render(input, cx))
             } else {
