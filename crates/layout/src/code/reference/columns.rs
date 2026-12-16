@@ -12,10 +12,11 @@ const RANK_SLOT_HEIGHT: f64 = 1650.0;
 pub(super) fn split_tall(
     mut columns: Vec<Vec<usize>>,
     graph: &Siblings<'_>,
-    gap: f64,
+    packing: super::Packing,
 ) -> Vec<Vec<usize>> {
+    let gap = packing.gap;
     let mut cuts = Cuts {
-        gap,
+        packing,
         positions: vec![None; graph.nodes.len()],
         crossings: Vec::new(),
     };
@@ -58,14 +59,14 @@ fn rank_ratio(columns: &[Vec<usize>]) -> f64 {
 }
 
 struct Cuts {
-    gap: f64,
+    packing: super::Packing,
     positions: Vec<Option<usize>>,
     crossings: Vec<isize>,
 }
 
 impl Cuts {
     fn balance(&mut self, columns: Vec<Vec<usize>>, graph: &Siblings<'_>) -> Vec<Vec<usize>> {
-        let gap = self.gap;
+        let gap = self.packing.gap;
         let mut bands: Vec<_> = columns
             .into_iter()
             .map(|column| (measure(&column, graph, gap), column))
@@ -76,7 +77,7 @@ impl Cuts {
             .enumerate()
             .max_by(|(_, a), (_, b)| a.0.height.total_cmp(&b.0.height))
         {
-            let budget = size.height * 1.65;
+            let budget = size.height * self.packing.aspect;
             let Some(cut) = self.midpoint(column, graph) else {
                 break;
             };
@@ -95,7 +96,7 @@ impl Cuts {
     }
 
     fn midpoint(&mut self, column: &[usize], graph: &Siblings<'_>) -> Option<usize> {
-        let gap = self.gap;
+        let gap = self.packing.gap;
         let middle = measure(column, graph, gap).height.midpoint(gap);
         let mut prefix = 0.0;
         let mut cards = column.iter().enumerate().peekable();

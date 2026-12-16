@@ -1,10 +1,6 @@
-use std::collections::BTreeMap;
-
-use codeview_graph::NodeId;
-
 use crate::{Rect, geometry::Dimensions};
 
-use super::RankInput;
+use super::{Arrangement, RankInput};
 
 mod columns;
 mod ranking;
@@ -55,21 +51,108 @@ impl super::CodeMeasurements {
     }
 }
 
-pub(super) fn place(input: &RankInput, spacing: Spacing) -> (BTreeMap<NodeId, Rect>, Dimensions) {
+#[derive(Clone, Copy)]
+struct Packing {
+    gap: f64,
+    aspect: f64,
+}
+
+const OVERVIEW: f64 = 1.65;
+
+pub(super) fn place(input: &RankInput, spacing: Spacing) -> (Arrangement, Vec<Arrangement>) {
+    let mut graph = ranking::Siblings::new(input);
+    let ranks = graph.columns();
     let gap = spacing.scaled(spacing.gap);
-    let graph = ranking::Siblings::new(input);
-    let columns = graph.columns();
-    let columns = columns::split_tall(columns, &graph, gap);
-    let (mut rects, mut bounds) = columns::place(&columns, &graph, gap);
-    if input.in_folder && !input.snug {
+    let pack = |graph: &ranking::Siblings<'_>, aspect| {
+        let columns = columns::split_tall(ranks.clone(), graph, Packing { gap, aspect });
+        let (rects, footprint) = columns::place(&columns, graph, gap);
+        let mut layout = Arrangement { rects, footprint };
+        if input.in_folder && !input.snug {
+            layout.inset(spacing);
+        }
+        layout
+    };
+    let mut main = pack(&graph, OVERVIEW);
+    let mut alternatives = Vec::new();
+    if !input.needs_variants(&ranks) {
+        return (main, alternatives);
+    }
+    for aspect in [OVERVIEW * 0.5, OVERVIEW * 2.0] {
+        input.select_shapes(&mut graph, aspect);
+        let candidate = pack(&graph, aspect);
+        if candidate.footprint != main.footprint
+            && !alternatives
+                .iter()
+                .any(|other: &Arrangement| other.footprint == candidate.footprint)
+        {
+            alternatives.push(candidate);
+        }
+    }
+    if !input.alternatives.is_empty() {
+        main.prefer_fit(&mut alternatives);
+    }
+    (main, alternatives)
+}
+
+impl RankInput {
+    fn needs_variants(&self, ranks: &[Vec<usize>]) -> bool {
+        !self.alternatives.is_empty()
+            || (self.in_folder
+                && self.children.len() > 2
+                && ranks.iter().any(|rank| rank.len() > 1))
+    }
+
+    fn select_shapes(&self, graph: &mut ranking::Siblings<'_>, aspect: f64) {
+        for card in &mut graph.nodes {
+            if let Some(shapes) = self.alternatives.get(card.id) {
+                card.size = shapes.best(aspect);
+            }
+        }
+    }
+}
+
+fn cost(size: Dimensions, aspect: f64) -> f64 {
+    size.height.max(size.width / aspect)
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Shapes(Vec<Dimensions>);
+
+impl Shapes {
+    pub(super) fn new(main: &Arrangement, others: &[Arrangement]) -> Self {
+        Self(
+            std::iter::once(main.footprint)
+                .chain(others.iter().map(|shape| shape.footprint))
+                .collect(),
+        )
+    }
+
+    fn best(&self, aspect: f64) -> Dimensions {
+        self.0
+            .iter()
+            .copied()
+            .min_by(|a, b| cost(*a, aspect).total_cmp(&cost(*b, aspect)))
+            .unwrap_or_default()
+    }
+}
+
+impl Arrangement {
+    fn prefer_fit(&mut self, alternatives: &mut [Self]) {
+        for candidate in alternatives {
+            if cost(candidate.footprint, OVERVIEW) < cost(self.footprint, OVERVIEW) {
+                std::mem::swap(self, candidate);
+            }
+        }
+    }
+
+    fn inset(&mut self, spacing: Spacing) {
         let x = spacing.scaled(spacing.packing_x);
         let y = spacing.scaled(spacing.packing_y);
         let inset = Rect::new(x, y, Dimensions::default());
-        rects
+        self.rects
             .values_mut()
             .for_each(|rect| *rect = rect.translated(inset));
-        bounds.width += 2.0 * x;
-        bounds.height += 2.0 * y;
+        self.footprint.width += 2.0 * x;
+        self.footprint.height += 2.0 * y;
     }
-    (rects, bounds)
 }

@@ -3,6 +3,51 @@ use super::{FileId, NodeId, ProjectionOptions, StaticGraph, content, file};
 use crate::Rect;
 
 #[test]
+fn wide_shelf_above_a_module_makes_room_for_one_row_of_files() {
+    let ids = ["a/1", "a/2", "a/3", "a/4", "z"].map(file);
+    let mut sizes = [(1600, 1200); 5];
+    sizes[4] = (8000, 2000);
+    let layout = edit_layout(&ids, &sizes, &[]);
+    let [a, b, c, d, shelf] = ids.map(|id| file_rect(&layout, id));
+    assert_eq!([a.y(), b.y(), c.y(), d.y()], [a.y(); 4]);
+    assert!(a.x() < b.x() && b.x() < c.x() && c.x() < d.x());
+    assert!(shelf.y() > d.y() + d.height());
+}
+
+#[test]
+fn parent_changes_cached_child_shape_when_a_neighbor_widens() {
+    let files = ["a/1", "a/2", "a/3", "a/4", "a/5", "a/6"].map(file);
+    let neighbor = file("z");
+    let mut delta = GraphDelta::default();
+    for id in &files {
+        delta.set_file(id.clone(), content(id, &[&neighbor], 1));
+    }
+    delta.set_file(neighbor.clone(), content(&neighbor, &[], 1));
+    let mut graph = StaticGraph::default();
+    graph.apply(GraphRevision::INITIAL, delta).unwrap();
+    let projection = graph.project(&ProjectionOptions::default());
+    let mut sizes = CodeMeasurements::reference(Extent::new(800, 750), 650);
+    let mut layout = CodeLayout::default();
+    let node = NodeId::File(neighbor);
+    sizes.set_size(node.clone(), Extent::new(100, 100));
+    layout.update(&projection, &sizes).unwrap();
+    let before = layout.snapshot().rect(&node).unwrap().x();
+
+    sizes.set_size(node.clone(), Extent::new(8000, 5000));
+    let dirty = layout.update(&projection, &sizes).unwrap();
+    let after = layout.snapshot().rect(&node).unwrap().x();
+    assert!(after < before, "До: {before}, после: {after}");
+    assert_eq!(dirty.groups().len(), 1);
+    for id in files {
+        let rect = file_rect(&layout, id);
+        assert!(rect.x() + rect.width() < after);
+    }
+    let mut fresh = CodeLayout::default();
+    fresh.update(&projection, &sizes).unwrap();
+    assert_eq!(layout.snapshot().rects(), fresh.snapshot().rects());
+}
+
+#[test]
 fn overview_aligns_first_largest_module_after_a_smaller_sibling() {
     let ids = ["a/a.rs", "b/b.rs", "c/c.rs", "z/z.rs"].map(file);
     let sizes = [(12000, 400), (12000, 3000), (12000, 3000), (12000, 15000)];

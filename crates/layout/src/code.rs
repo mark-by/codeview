@@ -65,6 +65,14 @@ impl CodeMeasurements {
         self.sizes.insert(node, size);
     }
 
+    fn header(&self, in_folder: bool) -> u32 {
+        if in_folder && self.reference.is_none() {
+            self.folder_header
+        } else {
+            0
+        }
+    }
+
     fn expanded_size(&self, measured: Dimensions, footprint: Dimensions) -> Dimensions {
         if self.reference.is_some() {
             return footprint;
@@ -89,6 +97,7 @@ pub struct CodeLayout {
 #[derive(Debug, PartialEq)]
 struct RankInput {
     children: BTreeMap<NodeId, Dimensions>,
+    alternatives: BTreeMap<NodeId, reference::Shapes>,
     dependencies: GroupLinks,
     gap: u32,
     header: u32,
@@ -100,8 +109,23 @@ struct RankInput {
 #[derive(Debug)]
 struct PlacedGroup {
     input: RankInput,
+    main: Arrangement,
+    alternatives: Vec<Arrangement>,
+}
+
+#[derive(Debug)]
+struct Arrangement {
     rects: BTreeMap<NodeId, Rect>,
     footprint: Dimensions,
+}
+
+impl PlacedGroup {
+    fn offer_shapes(&self, node: &NodeId, alternatives: &mut BTreeMap<NodeId, reference::Shapes>) {
+        if !self.alternatives.is_empty() {
+            let shapes = reference::Shapes::new(&self.main, &self.alternatives);
+            alternatives.insert(node.clone(), shapes);
+        }
+    }
 }
 
 impl CodeLayout {
@@ -161,6 +185,7 @@ impl CodeLayout {
         let mut rebuilt: Groups<PlacedGroup> = Groups::new();
         // При обратном обходе потомки следуют раньше префиксов их путей.
         for (id, mut children) in groups.into_iter().rev() {
+            let mut alternatives = BTreeMap::new();
             let mut singleton_folder = false;
             let count = children.len();
             for (node, size) in &mut children {
@@ -173,23 +198,22 @@ impl CodeLayout {
                     });
                     if let Some(placed) = placed {
                         singleton_folder = count == 1;
-                        *size = measurements.expanded_size(*size, placed.footprint);
+                        *size = measurements.expanded_size(*size, placed.main.footprint);
+                        placed.offer_shapes(node, &mut alternatives);
                     }
                 }
             }
-            let snug = singleton_folder && id.is_some();
+            let in_folder = id.is_some();
+            let header = measurements.header(in_folder);
             let input = RankInput {
                 children,
+                alternatives,
                 dependencies: dependencies.remove(&id).unwrap_or_default(),
                 gap: measurements.gap,
-                header: if id.is_some() && measurements.reference.is_none() {
-                    measurements.folder_header
-                } else {
-                    0
-                },
+                header,
                 reference: measurements.reference,
-                snug,
-                in_folder: id.is_some(),
+                snug: singleton_folder && in_folder,
+                in_folder,
             };
             if self
                 .groups
@@ -207,14 +231,17 @@ impl CodeLayout {
 }
 
 fn place_group(input: RankInput, at_root: bool) -> PlacedGroup {
-    let (rects, footprint) = match input.reference {
+    let (main, alternatives) = match input.reference {
         Some(spacing) => reference::place(&input, spacing),
-        None => place(&input, at_root),
+        None => {
+            let (rects, footprint) = place(&input, at_root);
+            (Arrangement { rects, footprint }, Vec::new())
+        }
     };
     PlacedGroup {
         input,
-        rects,
-        footprint,
+        main,
+        alternatives,
     }
 }
 
@@ -222,7 +249,13 @@ fn flatten(groups: &Groups<PlacedGroup>) -> BTreeMap<NodeId, Rect> {
     let mut rects = BTreeMap::new();
     for (group_id, placed) in groups {
         let origin = group_origin(group_id, &rects, &placed.input);
-        for (node, rect) in &placed.rects {
+        let size = Dimensions::new(origin.width(), origin.height());
+        let shape = placed
+            .alternatives
+            .iter()
+            .find(|candidate| candidate.footprint == size)
+            .unwrap_or(&placed.main);
+        for (node, rect) in &shape.rects {
             rects.insert(node.clone(), rect.translated(origin));
         }
     }
@@ -231,14 +264,15 @@ fn flatten(groups: &Groups<PlacedGroup>) -> BTreeMap<NodeId, Rect> {
     for (id, placed) in groups.iter().rev() {
         if let (Some(folder), Some(spacing)) = (id, placed.input.reference)
             && let Some(bounds) = placed
-                .rects
+                .input
+                .children
                 .keys()
                 .filter_map(|id| rects.get(id).copied())
                 .reduce(Rect::union)
         {
             rects.insert(
                 NodeId::Folder(folder.clone()),
-                spacing.frame(bounds, placed.rects.len()),
+                spacing.frame(bounds, placed.input.children.len()),
             );
         }
     }
