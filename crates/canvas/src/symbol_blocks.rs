@@ -6,10 +6,12 @@ use gpui_kit::{App, EventEmitter, Window, component::ActiveTheme, font};
 
 use crate::{
     CanvasMode, CanvasPoint, CanvasRect, CanvasView, DiffMode, DiffRow, DiffRows, SourceExcerpt,
-    card_source::{BODY_INSETS, EDIT_ROW, column_advance, edit_row_center},
+    card_source::{BODY_INSETS, EDIT_ROW, EditColumns, column_advance, edit_row_center},
     source::TEXT_CELLS,
 };
 
+#[cfg(test)]
+mod column_tests;
 #[cfg(test)]
 mod diff_tests;
 
@@ -187,7 +189,18 @@ impl<'a> CodeCard<'a> {
         let start = self.source.line_offset(index)?;
         let bytes = (range.start().get() as usize).checked_sub(start)?
             ..(range.end().get() as usize).checked_sub(start)?;
-        let (row, columns) = if let Some((rows, _)) = self.diff {
+        let (row, columns) = self.token_row(index, bytes)?;
+        let x = self.code_left(row, column) + columns.start as f32 * column;
+        let width = columns.len() as f32 * column;
+        Some(CanvasRect::new(
+            CanvasPoint::new(x, row.origin.y),
+            width,
+            row.height,
+        ))
+    }
+
+    fn token_row(self, index: usize, bytes: Range<usize>) -> Option<(CanvasRect, Range<usize>)> {
+        if let Some((rows, _)) = self.diff {
             let display = rows.row_for_byte(index, bytes.start)?;
             let DiffRow::Code {
                 right: Some(cell), ..
@@ -197,25 +210,18 @@ impl<'a> CodeCard<'a> {
             };
             let local =
                 bytes.start.checked_sub(cell.offset)?..bytes.end.checked_sub(cell.offset)?;
-            (
+            Some((
                 self.display_line(display),
                 token_columns(cell.text.chars(), local)?,
-            )
+            ))
         } else {
             let line = self.source.lines().get(index)?;
             let chars = line.spans().iter().flat_map(|span| span.text().chars());
-            (self.line(index), token_columns(chars, bytes)?)
-        };
-        let x = self.code_left(column) + columns.start as f32 * column;
-        let width = columns.len() as f32 * column;
-        Some(CanvasRect::new(
-            CanvasPoint::new(x, row.origin.y),
-            width,
-            row.height,
-        ))
+            Some((self.line(index), token_columns(chars, bytes)?))
+        }
     }
 
-    fn code_left(self, column: f32) -> f32 {
+    fn code_left(self, row: CanvasRect, column: f32) -> f32 {
         if let Some((_, mode)) = self.diff {
             let left = match mode {
                 DiffMode::Split => self.bounds.center().x,
@@ -226,28 +232,74 @@ impl<'a> CodeCard<'a> {
                 .mul_add(column, inset.mul_add(self.zoom, left));
         }
         let gutter = (self.source.lines().len().max(1).ilog10() + 1) as f32;
-        self.bounds.origin.x + 28.0 * self.zoom + gutter * column
+        row.origin.x + 28.0 * self.zoom + gutter * column
+    }
+
+    fn columns(self) -> Option<EditColumns> {
+        self.diff.is_none().then(|| {
+            EditColumns::from_width(self.source.lines().len(), self.bounds.width / self.zoom)
+        })
     }
 
     pub(crate) fn line(self, row: usize) -> CanvasRect {
-        let display = self.diff.and_then(|(rows, _)| rows.display_row(row));
-        self.display_line(display.unwrap_or(row))
+        if let Some((rows, _)) = self.diff {
+            return self.display_line(rows.display_row(row).unwrap_or(row));
+        }
+        self.display_line(row)
     }
 
     fn display_line(self, row: usize) -> CanvasRect {
+        let (x, width, row) = if let Some(columns) = self.columns() {
+            let (index, local) = columns.position(row);
+            let width = self.bounds.width / columns.count() as f32;
+            (self.bounds.origin.x + index as f32 * width, width, local)
+        } else {
+            (self.bounds.origin.x, self.bounds.width, row)
+        };
         let height = EDIT_ROW as f32 * self.zoom;
         let y = self.bounds.origin.y + edit_row_center(row) * self.zoom - height * 0.5;
-        CanvasRect::new(
-            CanvasPoint::new(self.bounds.origin.x, y),
-            self.bounds.width,
-            height,
-        )
+        CanvasRect::new(CanvasPoint::new(x, y), width, height)
     }
 
-    /// Контур на уровне текста занимает ширину строки, на миниатюре — ширину кода.
-    pub fn outline(self, block: &CodeBlock, (column, miniature): (f32, bool)) -> CanvasRect {
-        let first = self.line(block.rows.start);
-        let logical = block.rows.end.saturating_sub(1);
+    /// Общие границы всех частей объявления.
+    pub fn outline(self, block: &CodeBlock, metrics: (f32, bool)) -> CanvasRect {
+        self.outlines(block, metrics)
+            .reduce(CanvasRect::union)
+            .unwrap_or_default()
+    }
+
+    /// По одному контуру на каждую колонку, которую занимает объявление.
+    pub fn outlines<'b>(
+        self,
+        block: &'b CodeBlock,
+        metrics: (f32, bool),
+    ) -> impl Iterator<Item = CanvasRect> + 'b
+    where
+        'a: 'b,
+    {
+        let columns = self.columns();
+        let mut start = block.rows.start;
+        std::iter::from_fn(move || {
+            if start >= block.rows.end {
+                return None;
+            }
+            let end = columns.map_or(block.rows.end, |columns| {
+                let (_, local) = columns.position(start);
+                block.rows.end.min(start + (columns.rows() - local))
+            });
+            let rect = self.outline_part((block, start..end), metrics);
+            start = end;
+            Some(rect)
+        })
+    }
+
+    fn outline_part(
+        self,
+        (block, rows): (&CodeBlock, Range<usize>),
+        (column, miniature): (f32, bool),
+    ) -> CanvasRect {
+        let first = self.line(rows.start);
+        let logical = rows.end - 1;
         let last = if let Some((rows, _)) = self.diff
             && let Some(display) = rows.display_row(logical)
             && rows.expanded_gap(logical).is_none()
@@ -257,7 +309,7 @@ impl<'a> CodeCard<'a> {
         } else {
             self.line(logical)
         };
-        let x = self.code_left(column);
+        let x = self.code_left(first, column);
         let left = x + block.indent as f32 * column;
         let right = first.right() - 8.0 * self.zoom;
         let right = if miniature {
@@ -272,24 +324,33 @@ impl<'a> CodeCard<'a> {
         )
     }
 
-    pub(crate) fn hit(self, point: CanvasPoint, metrics: (f32, bool)) -> Option<&'a CodeBlock> {
+    fn logical_row_at(self, point: CanvasPoint) -> Option<usize> {
         let first = self.display_line(0);
         if point.y < first.origin.y || !self.bounds.contains(point) {
             return None;
         }
         let index = ((point.y - first.origin.y) / first.height).floor() as usize;
-        let logical = if let Some((rows, _)) = self.diff {
+        if let Some((rows, _)) = self.diff {
             if !matches!(rows.rows().get(index)?, DiffRow::Code { .. }) {
                 return None;
             }
-            rows.logical_row(index)?
+            rows.logical_row(index)
         } else {
-            index
-        };
+            let columns = self.columns()?;
+            let column = ((point.x - first.origin.x) / first.width).floor() as usize;
+            if column >= columns.count() || index >= columns.rows() {
+                return None;
+            }
+            column.checked_mul(columns.rows())?.checked_add(index)
+        }
+    }
+
+    pub(crate) fn hit(self, point: CanvasPoint, metrics: (f32, bool)) -> Option<&'a CodeBlock> {
+        let logical = self.logical_row_at(point)?;
         let block = self.source.block_at_row(logical)?;
         self.source
             .ancestors(block)
-            .find(|b| self.outline(b, metrics).contains(point))
+            .find(|b| self.outlines(b, metrics).any(|rect| rect.contains(point)))
     }
 }
 

@@ -226,13 +226,10 @@ impl CanvasView {
                     .token(location.range(), f32::from(column))
                     .map(|token| token.origin().x()..token.right())
             } else {
-                card_source::match_span((source, highlight), (screen, zoom), cx)
+                card_source::match_span((source, highlight), (row.to_screen(camera), zoom), cx)
             };
-            if let Some(span) = span
-                && (span.start < 0. || span.end > self.viewport.width())
-            {
-                let center = span.start.midpoint(span.end);
-                camera.pan_by(CanvasDelta::new(self.viewport.width() * 0.5 - center, 0.));
+            if let Some(delta) = span.and_then(|span| search_pan(span, self.viewport.width())) {
+                camera.pan_by(delta);
             }
         }
         Some(())
@@ -288,4 +285,9 @@ impl CanvasView {
         }
         self.fit_all(cx);
     }
+}
+
+fn search_pan(span: Range<f32>, width: f32) -> Option<CanvasDelta> {
+    (span.start < 0. || span.end > width)
+        .then(|| CanvasDelta::new(width * 0.5 - span.start.midpoint(span.end), 0.))
 }

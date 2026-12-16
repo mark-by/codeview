@@ -5,9 +5,12 @@ use codeview_layout::LayoutSnapshot;
 use codeview_model::{FileId, TextRange};
 
 use crate::{
-    Camera, CanvasPoint, CanvasRect, RenderEdge, SourceExcerpt, card_source::edit_row_center,
+    Camera, CanvasPoint, CanvasRect, RenderEdge, SourceExcerpt,
+    card_source::{EditColumns, edit_row_center},
 };
 
+#[cfg(test)]
+mod column_tests;
 pub(crate) mod crowd;
 #[cfg(test)]
 mod diff_tests;
@@ -39,11 +42,28 @@ impl Anchor {
         Some(Self { logical, display })
     }
 
-    fn y(anchor: Option<Self>, card: CanvasRect) -> f32 {
-        anchor.map_or_else(
-            || card.center().y(),
-            |row| card.origin().y() + edit_row_center(row.display),
-        )
+    fn point(
+        anchor: Option<Self>,
+        (card, columns): (CanvasRect, Option<EditColumns>),
+        outgoing: bool,
+    ) -> CanvasPoint {
+        let edge = if outgoing {
+            card.right()
+        } else {
+            card.origin().x()
+        };
+        let Some(anchor) = anchor else {
+            return CanvasPoint::new(edge, card.center().y());
+        };
+        let (x, row) = if let Some(columns) = columns {
+            let (column, row) = columns.position(anchor.logical);
+            let width = card.width() / columns.count() as f32;
+            let boundary = column + usize::from(outgoing);
+            (card.origin().x() + boundary as f32 * width, row)
+        } else {
+            (edge, anchor.display)
+        };
+        CanvasPoint::new(x, card.origin().y() + edit_row_center(row))
     }
 }
 
@@ -77,14 +97,22 @@ impl EdgeGeometry {
         (sources, diff): (Option<&Sources>, &Rows),
     ) -> Vec<Self> {
         let mut edges = Vec::new();
-        let anchors = |node: &NodeId| {
+        let anchors = |node: &NodeId, card: CanvasRect| {
             let data = match node {
                 NodeId::File(file) => sources
                     .and_then(|sources| sources.get(file))
                     .map(|source| (source, diff.get(file).map(AsRef::as_ref))),
                 NodeId::Folder(_) => None,
             };
-            move |range| data.and_then(|(source, rows)| Anchor::resolve(source, rows, range))
+            let columns = match data {
+                Some((source, None)) => {
+                    Some(EditColumns::from_width(source.lines().len(), card.width()))
+                }
+                _ => None,
+            };
+            let resolve =
+                move |range| data.and_then(|(source, rows)| Anchor::resolve(source, rows, range));
+            (resolve, columns)
         };
         for edge in projection.edges() {
             let (Some(source), Some(target)) =
@@ -95,8 +123,8 @@ impl EdgeGeometry {
             let source = CanvasRect::from_world(source);
             let target = CanvasRect::from_world(target);
             let pair_count = edge.source_ranges().len();
-            let source_anchor = anchors(edge.source());
-            let target_anchor = anchors(edge.target());
+            let (source_anchor, source_columns) = anchors(edge.source(), source);
+            let (target_anchor, target_columns) = anchors(edge.target(), target);
             let mut rows = BTreeMap::new();
             for (source_range, target_range) in edge.source_ranges().zip(edge.target_ranges()) {
                 let key = (
@@ -106,11 +134,9 @@ impl EdgeGeometry {
                 *rows.entry(key).or_insert(0) += 1;
             }
             for ((source_row, target_row), count) in rows {
-                let source_y = Anchor::y(source_row, source);
-                let target_y = Anchor::y(target_row, target);
                 let endpoints = [
-                    CanvasPoint::new(source.right(), source_y),
-                    CanvasPoint::new(target.origin().x(), target_y),
+                    Anchor::point(source_row, (source, source_columns), true),
+                    Anchor::point(target_row, (target, target_columns), false),
                 ];
                 edges.push(Self {
                     world: EdgeCurve::new(endpoints, 1.0),

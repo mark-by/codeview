@@ -263,6 +263,45 @@ fn location(file: &FileId, start: usize, len: usize) -> Location {
 }
 
 #[test]
+fn navigation_reaches_last_column_and_paints_the_original_logical_row() {
+    let text = format!("{}needle", "x\n".repeat(12_000));
+    let (scene, state, ids) = crate::tests::layout::graph_scene([
+        ("generated.go", text.clone()),
+        ("a.go", "a".into()),
+        ("b.go", "b".into()),
+        ("c.go", "c".into()),
+        ("d.go", "d".into()),
+        ("e.go", "e".into()),
+    ]);
+    let NodeId::File(target) = &ids[0] else {
+        panic!("Ожидался файл")
+    };
+    let hit = location(target, text.len() - 6, 6);
+    let painted = Rc::new(Cell::new(None));
+    let observed = painted.clone();
+    let (mut app, handle, view) = open_configured_canvas((scene, state), None, move |v| {
+        v.with_code_targets(move |_, row, _| {
+            if row.index() == 12_000 {
+                observed.set(row.glyph_bounds(0..6));
+            }
+            vec![]
+        })
+    });
+    app.update_window(handle, |_, window, cx| {
+        view.update(cx, |canvas, cx| canvas.reveal_location(&hit, cx));
+        window.render_frame(cx);
+        let card = view.read(cx).code_card(target).unwrap();
+        let last = card.at(hit.range().start()).unwrap();
+        assert!(last.origin().x() > card.line(0).origin().x());
+        assert!((last.center().y() - 384.).abs() < 1.);
+        let glyphs = painted.get().expect("Последняя строка не нарисована");
+        assert!((f32::from(glyphs.center().y) - 384.).abs() < 2.);
+        assert!(glyphs.left() >= px(0.) && glyphs.right() <= px(1024.));
+    })
+    .unwrap();
+}
+
+#[test]
 fn navigation_centers_wrapped_match_in_collapsed_file_and_virtualizes_rows() {
     // Arrange: совпадение во второй части последней строки свёрнутого файла.
     let target = file("src/nested/main.rs");

@@ -461,7 +461,7 @@ impl CanvasScene {
     }
 }
 
-use crate::card_source::{BODY_INSETS, EDIT_WIDTH, edit_size};
+use crate::card_source::{BODY_INSETS, RowBudget, edit_size};
 
 // Метрики CodeView при масштабе 1: rem = 16, заголовок 1.5 rem.
 const HEADER: u32 = 24;
@@ -476,6 +476,7 @@ fn measure_code(
     let header_height = HEADER + CARD_BORDERS;
     let fallback = Extent::new(MIN_WIDTH, header_height);
     let width = comparison.width();
+    let budget = RowBudget::for_project(sources.values().map(|source| source.lines().len()));
     let mut measurements = CodeMeasurements::reference(fallback, width);
     for file in graph.files().keys().chain(comparison.removed.keys()) {
         let name_width = label_width(file.path().as_str(), BODY_INSETS);
@@ -484,7 +485,7 @@ fn measure_code(
         } else {
             sources.get(file).map_or_else(
                 || Extent::new(name_width.max(MIN_WIDTH), header_height),
-                |source| edit_size(source.lines().len(), EDIT_WIDTH),
+                |source| budget.extent(source.lines().len()),
             )
         };
         measurements.set_size(NodeId::File(file.clone()), size);

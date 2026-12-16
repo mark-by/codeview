@@ -6,6 +6,28 @@ use codeview_model::{FileId, GraphRevision, RootId};
 use crate::{CanvasDelta, CanvasPoint, CanvasScene, CanvasState, SourceExcerpt, Viewport};
 
 #[test]
+fn outlier_keeps_one_file_identity_but_flows_into_columns() {
+    let (scene, _, ids) = graph_scene([
+        ("generated.go", "x\n".repeat(54_301)),
+        ("a.go", "x\n".repeat(80)),
+        ("b.go", "x\n".repeat(80)),
+        ("c.go", "x\n".repeat(80)),
+        ("d.go", "x\n".repeat(80)),
+        ("e.go", "x\n".repeat(80)),
+        ("f.go", "x\n".repeat(80)),
+        ("g.go", "x\n".repeat(80)),
+        ("h.go", "x\n".repeat(80)),
+    ]);
+    let file = scene.node(&ids[0]).unwrap();
+    let normal = scene.node(&ids[1]).unwrap();
+    let columns = file.width() / normal.width();
+    assert!(columns > 1., "Ширина: {}", file.width());
+    assert_eq!(columns.fract(), 0.);
+    let rows = (54_301.0 / columns).ceil();
+    assert!((file.height() - (rows + 1.2) * 20.7).abs() < 1e-8);
+}
+
+#[test]
 fn graph_card_fits_all_rows_and_columns_without_camera_dependent_layout() {
     let path = "workspace/WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
     let (mut scene, mut state, [short, long, wide]) = graph_scene([
@@ -110,7 +132,7 @@ fn expanded_nested_folder_wraps_visible_children_without_a_label_band() {
     );
 }
 
-fn graph_scene<const N: usize>(
+pub(super) fn graph_scene<const N: usize>(
     entries: [(&str, String); N],
 ) -> (CanvasScene, CanvasState, [NodeId; N]) {
     let root = RootId::from_uuid(Default::default());

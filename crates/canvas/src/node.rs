@@ -210,6 +210,7 @@ fn render_graph_contents(
                 .filter(|_| !strips)
                 .map(|targets| (file.clone(), targets.clone()));
             let graph = crate::card_source::GraphSource {
+                world_width: node.bounds().width() / zoom,
                 highlight,
                 zoom,
                 strips,

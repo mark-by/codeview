@@ -48,6 +48,7 @@ pub(super) struct SourceGeometry {
     card_left: Pixels,
     card_right: Pixels,
     row: Pixels,
+    first_row: usize,
     row_limit: usize,
     marker_lane: Pixels,
     number_right: Pixels,
@@ -90,11 +91,18 @@ impl SourceGeometry {
             card_left: bounds.left(),
             card_right: bounds.right(),
             row,
+            first_row: 0,
             row_limit,
             marker_lane,
             number_right,
             code_x: number_right + rem * NUMBER_GAP_REMS,
         }
+    }
+
+    pub(super) fn in_column(mut self, range: Range<usize>) -> Self {
+        self.first_row = range.start;
+        self.row_limit = self.row_limit.min(range.len());
+        self
     }
 
     pub(super) fn visible_rows(&self) -> Range<usize> {
@@ -104,7 +112,8 @@ impl SourceGeometry {
         let bottom = self.clip.bottom().min(self.content.bottom());
         let first = ((self.clip.top() - self.content.top()) / self.row).floor() as usize;
         let end = ((bottom - self.content.top()) / self.row).ceil() as usize;
-        first.min(self.row_limit)..end.min(self.row_limit)
+        self.first_row.saturating_add(first.min(self.row_limit))
+            ..self.first_row.saturating_add(end.min(self.row_limit))
     }
 
     pub(super) fn strip_rows(&self, rows: Range<usize>, scale: f32) -> StepBy<Range<usize>> {
@@ -122,7 +131,7 @@ impl SourceGeometry {
     }
 
     fn y(&self, index: usize) -> Pixels {
-        self.content.top() + self.row * index as f32
+        self.content.top() + self.row * index.saturating_sub(self.first_row) as f32
     }
 
     pub(super) fn code_row(&self, index: usize) -> Bounds<Pixels> {

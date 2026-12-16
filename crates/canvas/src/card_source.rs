@@ -10,11 +10,13 @@ use crate::{
     source::{SyntaxClass, code_paper},
 };
 
+mod columns;
 mod geometry;
 mod navigation;
 mod tail;
 
 use crate::navigation::Highlight;
+pub(crate) use columns::{EditColumns, RowBudget};
 pub(crate) use geometry::{
     BODY_INSETS, EDIT_DETAIL_ZOOM, EDIT_ROW, EDIT_WIDTH, column_advance, edit_row_center, edit_size,
 };
@@ -151,21 +153,21 @@ impl Frame {
             window.paint_quad(fill(bounds, color));
         }
         for number in self.numbers {
-            number.paint(self.row, window, cx);
+            number.paint(self.row, (window, cx));
         }
         window.with_content_mask(Some(ContentMask { bounds: self.clip }), |window| {
             for mut target in self.targets {
                 target.paint(window, cx);
             }
             for row in self.text {
-                row.paint(self.row, window, cx);
+                row.paint(self.row, (window, cx));
             }
         });
     }
 }
 
 impl TextRow {
-    fn paint(self, row: Pixels, window: &mut Window, cx: &mut App) {
+    fn paint(self, row: Pixels, (window, cx): (&mut Window, &mut App)) {
         if let Err(error) = self
             .shaped
             .paint(self.origin, row, TextAlign::Left, None, window, cx)
@@ -176,6 +178,7 @@ impl TextRow {
 }
 
 struct CardSource {
+    columns: EditColumns,
     highlight: Option<Highlight>,
     source: Arc<SourceExcerpt>,
     zoom: f32,
@@ -190,7 +193,35 @@ struct CardSource {
 }
 
 impl CardSource {
-    fn prepaint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Frame {
+    fn prepaint(
+        self,
+        bounds: Bounds<Pixels>,
+        (window, cx): (&mut Window, &mut App),
+    ) -> SmallVec<[Frame; 1]> {
+        let clip = window.content_mask().bounds;
+        let mut frames = SmallVec::new();
+        let width = bounds.size.width / self.columns.count() as f32;
+        for column in 0..self.columns.count() {
+            let mut region = bounds;
+            region.origin.x += width * column as f32;
+            region.size.width = width;
+            if !region.intersects(&clip) {
+                continue;
+            }
+            let start = column.saturating_mul(self.columns.rows());
+            let end = start
+                .saturating_add(self.columns.rows())
+                .min(self.source.lines().len());
+            frames.push(self.paint_column((region, start..end), (window, cx)));
+        }
+        frames
+    }
+
+    fn paint_column(
+        &self,
+        (bounds, range): (Bounds<Pixels>, Range<usize>),
+        (window, cx): (&mut Window, &mut App),
+    ) -> Frame {
         let system = window.text_system();
         let (column, digit) = navigation::advances(system, &self.font, self.font_size);
         let clip = if self.strips {
@@ -198,26 +229,9 @@ impl CardSource {
         } else {
             window.content_mask().bounds
         };
-        let lines = self.source.lines();
-        let rows = if self.graph {
-            SourceRows::Edit {
-                count: lines.len(),
-                zoom: self.zoom,
-            }
-        } else {
-            SourceRows::Dynamic(lines.len())
-        };
-        let geometry = SourceGeometry::new(
-            bounds,
-            clip,
-            if self.graph {
-                px(16.)
-            } else {
-                window.rem_size()
-            } * self.zoom,
-            digit,
-            rows,
-        );
+        let geometry = self
+            .geometry((bounds, clip), (digit, window))
+            .in_column(range);
         let mut frame = Frame {
             row: geometry.row_height(),
             marks: Vec::new(),
@@ -226,8 +240,7 @@ impl CardSource {
             targets: Vec::new(),
             clip: geometry.code_clip(),
         };
-        let theme = cx.theme();
-        let number_ink = theme.muted_foreground;
+        let number_ink = cx.theme().muted_foreground;
         let rows = geometry.visible_rows();
         if self.diff_visible {
             self.paint_changes((&mut frame, &geometry, rows.clone()), (window, cx));
@@ -240,133 +253,33 @@ impl CardSource {
         } else {
             rows.step_by(1)
         };
+        let mut painter = ColumnPainter {
+            card: self,
+            geometry,
+            frame: &mut frame,
+            clip,
+            column,
+            number_ink,
+        };
         for index in visible {
-            if !self.strips && geometry.numbers_visible() {
-                let number = index.saturating_add(1).to_string();
-                let run = text_run(&self.font, number_ink, number.len());
-                let number =
-                    window
-                        .text_system()
-                        .shape_line(number.into(), self.font_size, &[run], None);
-                frame.numbers.push(TextRow {
-                    origin: geometry.number_origin(index, number.width),
-                    shaped: number,
-                });
-            }
-            let mut code = geometry.code_row(index);
-            let (offset, line) = if self.graph {
-                let pages = self.source.pages(index);
-                let mut page = 0;
-                if pages.len() > 1 && !self.strips {
-                    let parts = tail::LineParts::new(self.source.clone(), index, pages.len());
-                    let initial = self
-                        .highlight
-                        .filter(|hit| hit.row == index)
-                        .map(|hit| hit.page);
-                    let state = window.use_keyed_state(parts.key(initial), cx, |_, cx| {
-                        tail::Tail::new(initial.unwrap_or_default(), cx)
-                    });
-                    page = state.read(cx).page(pages.len());
-                    let width = navigation::control_width(self.zoom, code.size.width);
-                    code.size.width -= width;
-                    let control = Bounds::new(code.top_right(), size(width, code.size.height));
-                    let reader = state.read(cx).reader(code.size.height);
-                    frame.element((control, parts.control(state, self.zoom, cx)), (window, cx));
-                    if let Some(reader) = reader {
-                        frame.element((code, reader), (window, cx));
-                        continue;
-                    }
-                }
-                let Some((_, offset, line)) = self.source.visual_row(pages.start + page) else {
-                    continue;
-                };
-                (offset, line)
-            } else {
-                let Some(line) = lines.get(index) else {
-                    continue;
-                };
-                (0, line)
-            };
-            if self.strips {
-                if !code.intersects(&frame.clip) {
-                    continue;
-                }
-                code.size.width = code.size.width.min(frame.clip.right() - code.left());
-                let cell = column
-                    .min(geometry.code_row(index).size.width / crate::source::TEXT_CELLS as f32);
-                if let Some(block) = self.source.block_at_row(index) {
-                    let columns = block.columns();
-                    let left = code.left() + cell * columns.start as f32;
-                    let right = code.right().min(code.left() + cell * columns.end as f32);
-                    if left < right {
-                        let bounds = Bounds::from_corners(
-                            point(left, code.top()),
-                            point(right, code.bottom()),
-                        );
-                        frame.marks.push((bounds, dependency_edge().opacity(0.42)));
-                    }
-                }
-                frame.marks.extend(
-                    run_rects(line, code, cell)
-                        .filter(|(rect, _)| clip.intersects(rect))
-                        .map(|(rect, class)| (rect, class.ink())),
-                );
-                continue;
-            }
-            if !code.intersects(&frame.clip)
-                || (line.spans().is_empty() && self.highlight.is_none_or(|hit| hit.row != index))
-            {
-                continue;
-            }
-            let (shaped, tabs) = navigation::shape(
-                (window.text_system(), &self.font, self.font_size),
-                line,
-                self.graph.then_some(code.size.width),
-            );
-            if let Some(hit) = self.highlight
-                && let Some(base) = self.source.line_offset(index)
-                && let Some(bounds) = navigation::mark((&shaped, &tabs), code, (hit, base + offset))
-                && bounds.intersects(&frame.clip)
-            {
-                frame.marks.push((
-                    bounds.intersect(&frame.clip),
-                    cx.theme().warning.opacity(0.5),
-                ));
-            }
-            if let Some((file, targets)) = &self.targets {
-                let clip = frame.clip.intersect(&code);
-                let mask = Some(ContentMask { bounds: clip });
-                window.with_content_mask(mask, |window| {
-                    for (range, mut element) in (targets.render)(
-                        file,
-                        CodeRow {
-                            index,
-                            excerpt: &self.source,
-                            source: line,
-                            line_offset: self.source.line_offset(index),
-                            fragment_offset: offset,
-                            shaped: &shaped,
-                            code,
-                            tabs: &tabs,
-                        },
-                        cx,
-                    ) {
-                        let start = range.start;
-                        if let Some(bounds) = target_bounds(&shaped, code, clip, &tabs, range) {
-                            targets.record(bounds, (self.source.line_offset(index), offset, start));
-                            let available = bounds.size.map(AvailableSpace::Definite);
-                            element.prepaint_as_root(bounds.origin, available, window, cx);
-                            frame.targets.push(element);
-                        }
-                    }
-                });
-            }
-            frame.text.push(TextRow {
-                origin: code.origin,
-                shaped,
-            });
+            painter.paint_row(index, (window, cx));
         }
         frame
+    }
+
+    fn geometry(
+        &self,
+        (bounds, clip): (Bounds<Pixels>, Bounds<Pixels>),
+        (digit, window): (Pixels, &Window),
+    ) -> SourceGeometry {
+        let count = self.source.lines().len();
+        let (rem, rows) = if self.graph {
+            let zoom = self.zoom;
+            (px(16.), SourceRows::Edit { count, zoom })
+        } else {
+            (window.rem_size(), SourceRows::Dynamic(count))
+        };
+        SourceGeometry::new(bounds, clip, rem * self.zoom, digit, rows)
     }
 
     fn paint_changes(
@@ -429,6 +342,199 @@ impl CardSource {
     }
 }
 
+struct ColumnPainter<'a> {
+    card: &'a CardSource,
+    geometry: SourceGeometry,
+    frame: &'a mut Frame,
+    clip: Bounds<Pixels>,
+    column: Pixels,
+    number_ink: Hsla,
+}
+
+struct RowFragment<'a> {
+    index: usize,
+    code: Bounds<Pixels>,
+    offset: usize,
+    line: &'a SourceLine,
+}
+
+impl<'a> ColumnPainter<'a> {
+    fn paint_row(&mut self, index: usize, (window, cx): (&mut Window, &mut App)) {
+        if !self.card.strips && self.geometry.numbers_visible() {
+            self.paint_number(index, window);
+        }
+        let Some(row) = self.fragment(index, (window, cx)) else {
+            return;
+        };
+        if !row.code.intersects(&self.frame.clip) {
+            return;
+        }
+        if self.card.strips {
+            self.paint_strip(&row);
+        } else {
+            self.paint_text(&row, (window, cx));
+        }
+    }
+
+    fn paint_number(&mut self, index: usize, window: &Window) {
+        let number = index.saturating_add(1).to_string();
+        let run = text_run(&self.card.font, self.number_ink, number.len());
+        let shaped =
+            window
+                .text_system()
+                .shape_line(number.into(), self.card.font_size, &[run], None);
+        self.frame.numbers.push(TextRow {
+            origin: self.geometry.number_origin(index, shaped.width),
+            shaped,
+        });
+    }
+
+    fn fragment(
+        &mut self,
+        index: usize,
+        context: (&mut Window, &mut App),
+    ) -> Option<RowFragment<'a>> {
+        let mut code = self.geometry.code_row(index);
+        let source = &self.card.source;
+        let (offset, line) = if self.card.graph {
+            let pages = source.pages(index);
+            let page = if pages.len() > 1 && !self.card.strips {
+                self.paint_controls((index, pages.len(), &mut code), context)?
+            } else {
+                0
+            };
+            let (_, offset, line) = source.visual_row(pages.start + page)?;
+            (offset, line)
+        } else {
+            (0, source.lines().get(index)?)
+        };
+        Some(RowFragment {
+            index,
+            code,
+            offset,
+            line,
+        })
+    }
+
+    fn paint_controls(
+        &mut self,
+        (index, pages, code): (usize, usize, &mut Bounds<Pixels>),
+        (window, cx): (&mut Window, &mut App),
+    ) -> Option<usize> {
+        let card = self.card;
+        let parts = tail::LineParts::new(Arc::clone(&card.source), index, pages);
+        let initial = card
+            .highlight
+            .filter(|hit| hit.row == index)
+            .map(|hit| hit.page);
+        let state = window.use_keyed_state(parts.key(initial), cx, |_, cx| {
+            tail::Tail::new(initial.unwrap_or_default(), cx)
+        });
+        let page = state.read(cx).page(pages);
+        let width = navigation::control_width(card.zoom, code.size.width);
+        code.size.width -= width;
+        let control = Bounds::new(code.top_right(), size(width, code.size.height));
+        let reader = state.read(cx).reader(code.size.height);
+        let element = parts.control(state, card.zoom, cx);
+        self.frame.element((control, element), (window, cx));
+        if let Some(reader) = reader {
+            self.frame.element((*code, reader), (window, cx));
+            return None;
+        }
+        Some(page)
+    }
+
+    fn paint_strip(&mut self, row: &RowFragment<'_>) {
+        let mut code = row.code;
+        let cell = self
+            .column
+            .min(code.size.width / crate::source::TEXT_CELLS as f32);
+        code.size.width = code.size.width.min(self.frame.clip.right() - code.left());
+        if let Some(block) = self.card.source.block_at_row(row.index) {
+            let columns = block.columns();
+            let left = code.left() + cell * columns.start as f32;
+            let right = code.right().min(code.left() + cell * columns.end as f32);
+            if left < right {
+                let bounds =
+                    Bounds::from_corners(point(left, code.top()), point(right, code.bottom()));
+                self.frame
+                    .marks
+                    .push((bounds, dependency_edge().opacity(0.42)));
+            }
+        }
+        self.frame.marks.extend(
+            run_rects(row.line, code, cell)
+                .filter(|(rect, _)| self.clip.intersects(rect))
+                .map(|(rect, class)| (rect, class.ink())),
+        );
+    }
+
+    fn paint_text(&mut self, row: &RowFragment<'_>, (window, cx): (&mut Window, &mut App)) {
+        let card = self.card;
+        if row.line.spans().is_empty() && card.highlight.is_none_or(|hit| hit.row != row.index) {
+            return;
+        }
+        let (shaped, tabs) = navigation::shape(
+            (window.text_system(), &card.font, card.font_size),
+            row.line,
+            card.graph.then_some(row.code.size.width),
+        );
+        if card.highlight.is_some() || card.targets.is_some() {
+            let code = CodeRow {
+                index: row.index,
+                excerpt: &card.source,
+                source: row.line,
+                line_offset: card.source.line_offset(row.index),
+                fragment_offset: row.offset,
+                shaped: &shaped,
+                code: row.code,
+                tabs: &tabs,
+            };
+            self.paint_highlight(&code, cx);
+            self.paint_targets(code, (window, cx));
+        }
+        self.frame.text.push(TextRow {
+            origin: row.code.origin,
+            shaped,
+        });
+    }
+
+    fn paint_highlight(&mut self, row: &CodeRow<'_>, cx: &App) {
+        let (Some(hit), Some(base)) = (self.card.highlight, row.line_offset) else {
+            return;
+        };
+        let location = (hit, base + row.fragment_offset);
+        if let Some(bounds) = navigation::mark((row.shaped, row.tabs), row.code, location)
+            && bounds.intersects(&self.frame.clip)
+        {
+            self.frame.marks.push((
+                bounds.intersect(&self.frame.clip),
+                cx.theme().warning.opacity(0.5),
+            ));
+        }
+    }
+
+    fn paint_targets(&mut self, row: CodeRow<'_>, (window, cx): (&mut Window, &mut App)) {
+        let Some((file, targets)) = &self.card.targets else {
+            return;
+        };
+        let clip = self.frame.clip.intersect(&row.code);
+        let (shaped, code, tabs) = (row.shaped, row.code, row.tabs);
+        let (line, offset) = (row.line_offset, row.fragment_offset);
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            for (range, mut element) in (targets.render)(file, row, cx) {
+                let start = range.start;
+                if let Some(bounds) = target_bounds(shaped, code, clip, tabs, range) {
+                    targets.record(bounds, (line, offset, start));
+                    let available = bounds.size.map(AvailableSpace::Definite);
+                    element.prepaint_as_root(bounds.origin, available, window, cx);
+                    self.frame.targets.push(element);
+                }
+            }
+        });
+    }
+}
+
 fn expand_tabs(tabs: &[(usize, usize)], byte: usize) -> usize {
     byte + tabs
         .iter()
@@ -479,6 +585,7 @@ fn shaped_extent(shaped: &LineLayout, range: Range<usize>) -> Option<(Pixels, Pi
 }
 
 pub(super) struct GraphSource {
+    pub(super) world_width: f32,
     pub(super) highlight: Option<Highlight>,
     pub(super) zoom: f32,
     pub(super) strips: bool,
@@ -493,12 +600,14 @@ pub(super) fn render(
 ) -> impl IntoElement {
     let is_graph = graph.is_some();
     let GraphSource {
+        world_width,
         highlight,
         zoom,
         strips,
         targets,
         dependency_rows,
     } = graph.unwrap_or(GraphSource {
+        world_width: EDIT_WIDTH as f32,
         highlight: None,
         zoom: 1.0,
         strips: false,
@@ -506,6 +615,7 @@ pub(super) fn render(
         dependency_rows: None,
     });
     let source = CardSource {
+        columns: EditColumns::from_width(source.lines().len(), world_width),
         highlight,
         source,
         zoom,
@@ -525,8 +635,12 @@ pub(super) fn render(
         .bg(code_paper())
         .child(
             canvas(
-                move |bounds, window, cx| source.prepaint(bounds, window, cx),
-                |_, frame, window, cx| frame.paint(window, cx),
+                move |bounds, window, cx| source.prepaint(bounds, (window, cx)),
+                |_, frames, window, cx| {
+                    for frame in frames {
+                        frame.paint(window, cx);
+                    }
+                },
             )
             .size_full(),
         )

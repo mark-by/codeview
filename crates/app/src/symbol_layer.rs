@@ -78,24 +78,26 @@ impl SymbolLayer<'_> {
             return;
         };
         let miniature = self.metrics.1;
-        let bounds = card.outline(block, self.metrics);
-        if !bounds.intersects(self.view.visible_bounds()) {
-            return;
-        }
         let theme = self.cx.theme();
         let ink = if selected {
             theme.foreground
         } else {
             theme.info
         };
-        let alpha = if selected { 0.11 } else { 0.07 };
-        let frame = rect(bounds)
-            .bg(ink.opacity(alpha))
-            .border(px(if miniature { 1.5 } else { 0.5 }))
-            .border_color(ink.opacity(if selected || miniature { 0.78 } else { 0.38 }));
-        self.elements.push(frame.into_any_element());
         let name = block.name_range();
-        if selected && let Some(row) = card.at(name.start()) {
+        let row = card.at(name.start());
+        let mut label = None;
+        for bounds in card.outlines(block, self.metrics) {
+            if !bounds.intersects(self.view.visible_bounds()) {
+                continue;
+            }
+            self.push_outline(bounds, (ink, selected));
+            if row.is_some_and(|line| line.intersects(bounds)) {
+                label = Some(bounds);
+            }
+        }
+        let Some(bounds) = label else { return };
+        if selected && let Some(row) = row {
             let bar = CanvasRect::new(
                 CanvasPoint::new(bounds.origin().x(), row.origin().y()),
                 bounds.width(),
@@ -112,6 +114,16 @@ impl SymbolLayer<'_> {
         {
             self.label((bounds.origin(), text), ink);
         }
+    }
+
+    fn push_outline(&mut self, bounds: CanvasRect, (ink, selected): (Hsla, bool)) {
+        let miniature = self.metrics.1;
+        let alpha = if selected { 0.11 } else { 0.07 };
+        let frame = rect(bounds)
+            .bg(ink.opacity(alpha))
+            .border(px(if miniature { 1.5 } else { 0.5 }))
+            .border_color(ink.opacity(if selected || miniature { 0.78 } else { 0.38 }));
+        self.elements.push(frame.into_any_element());
     }
 
     fn label(&mut self, (origin, text): (CanvasPoint, &str), ink: Hsla) {
@@ -212,8 +224,10 @@ impl SymbolLayer<'_> {
         let Some(block) = card.source().declaration(offset) else {
             return;
         };
-        let bounds = card.outline(block, self.metrics);
-        if bounds.intersects(self.view.visible_bounds()) {
+        for bounds in card.outlines(block, self.metrics) {
+            if !bounds.intersects(self.view.visible_bounds()) {
+                continue;
+            }
             self.elements.push(
                 rect(bounds)
                     .border_1()

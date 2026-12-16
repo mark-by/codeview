@@ -3,6 +3,16 @@ use super::{FileId, NodeId, ProjectionOptions, StaticGraph, content, file};
 use crate::Rect;
 
 #[test]
+fn tallest_rank_balances_small_modules_around_its_dominant_module() {
+    let ids = ["a/a", "b/b", "c/c", "z/z"].map(file);
+    let sizes = [(10000, 4000), (1000, 1000), (1000, 1000), (10000, 9000)];
+    let layout = edit_layout(&ids, &sizes, &[(0, 3), (1, 3), (2, 3)]);
+    let [a, b, c, z] = ids.map(|id| file_rect(&layout, id));
+    assert_eq!(a.y() + 2000., z.y() + 4500.);
+    assert!(b.y().min(c.y()) < a.y() && b.y().max(c.y()) > a.y());
+}
+
+#[test]
 fn wide_shelf_above_a_module_makes_room_for_one_row_of_files() {
     let ids = ["a/1", "a/2", "a/3", "a/4", "z"].map(file);
     let mut sizes = [(1600, 1200); 5];

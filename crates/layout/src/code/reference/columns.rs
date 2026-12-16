@@ -20,7 +20,13 @@ pub(super) fn split_tall(
         positions: vec![None; graph.nodes.len()],
         crossings: Vec::new(),
     };
-    if graph.nodes.len() > 2 && graph.nodes.iter().any(|card| card.size.height > gap) {
+    let variable_height = columns
+        .iter()
+        .filter(|rank| rank.len() > 1)
+        .flatten()
+        .filter_map(|&node| graph.nodes.get(node))
+        .any(|card| card.size.height > gap);
+    if graph.nodes.len() > 2 && variable_height {
         return cuts.balance(columns, graph);
     }
     while rank_ratio(&columns) > BREAK_RANKS {
@@ -92,25 +98,57 @@ impl Cuts {
             *size = left;
             bands.insert(index.saturating_add(1), (right, rest));
         }
+        let height = bands.iter().map(|(size, _)| size.height).fold(0., f64::max);
+        for (size, column) in &mut bands {
+            if column.len() >= 3 && size.height.total_cmp(&height).is_eq() {
+                self.center(column, graph);
+            }
+        }
         bands.into_iter().map(|(_, column)| column).collect()
+    }
+
+    fn center(&mut self, column: &mut [usize], graph: &Siblings<'_>) {
+        let gap = self.packing.gap;
+        let Some(pivot) = anchor(column, graph, gap) else {
+            return;
+        };
+        let height = measure(column, graph, gap).height;
+        let middle = height * 0.5;
+        let mut closest = (0, (pivot - middle).abs());
+        for (cut, prefix) in self.offsets(column, graph) {
+            let shifted = (pivot - prefix).rem_euclid(height + gap);
+            let distance = (shifted - middle).abs();
+            if distance < closest.1 {
+                closest = (cut, distance);
+            }
+        }
+        column.rotate_left(closest.0);
     }
 
     fn midpoint(&mut self, column: &[usize], graph: &Siblings<'_>) -> Option<usize> {
         let gap = self.packing.gap;
         let middle = measure(column, graph, gap).height.midpoint(gap);
+        self.offsets(column, graph)
+            .min_by(|a, b| (a.1 - middle).abs().total_cmp(&(b.1 - middle).abs()))
+            .map(|(cut, _)| cut)
+    }
+
+    fn offsets<'a>(
+        &'a mut self,
+        column: &'a [usize],
+        graph: &'a Siblings<'_>,
+    ) -> impl Iterator<Item = (usize, f64)> + 'a {
+        let gap = self.packing.gap;
         let mut prefix = 0.0;
         let mut cards = column.iter().enumerate().peekable();
-        self.legal(column, graph)
-            .map(|cut| {
-                while let Some((_, id)) = cards.next_if(|(index, _)| *index < cut) {
-                    if let Some(card) = graph.nodes.get(*id) {
-                        prefix += card.size.height + gap;
-                    }
+        self.legal(column, graph).map(move |cut| {
+            while let Some((_, id)) = cards.next_if(|(index, _)| *index < cut) {
+                if let Some(card) = graph.nodes.get(*id) {
+                    prefix += card.size.height + gap;
                 }
-                (cut, (prefix - middle).abs())
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(cut, _)| cut)
+            }
+            (cut, prefix)
+        })
     }
 
     fn legal(
