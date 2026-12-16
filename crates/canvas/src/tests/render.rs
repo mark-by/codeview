@@ -13,9 +13,9 @@ use gpui_kit::assets::Assets;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    App, Bounds, HeadlessAppContext, InputEvent as _, Modifiers, MouseButton, MouseDownEvent,
+    App, HeadlessAppContext, InputEvent as _, Modifiers, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NoopTextSystem, ScrollDelta, ScrollEvent, Window,
-    WindowBounds, WindowOptions, div, point, px, size,
+    div, point, px, size,
 };
 
 use crate::{
@@ -1525,35 +1525,23 @@ fn open_sized_canvas(
     gpui_kit::Entity<CanvasView>,
 ) {
     let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(Assets));
-    let mut canvas = None;
-    let (window, _) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         crate::bind_keys(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    gpui_kit::Point::default(),
-                    size(px(width), px(768.0)),
-                ))),
-                show: false,
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                let view = cx.new(|cx| {
-                    let mut view = configure(CanvasView::new(window, cx));
-                    view.scene = Some(scene);
-                    view.state = state;
-                    view.fit_all(cx);
-                    view
-                });
-                canvas = Some(view.clone());
-                cx.new(|_| FittedCanvas(view, quick_settings, width))
-            },
-        )
-        .expect("headless canvas")
     });
-    (cx, window, canvas.expect("canvas created"))
+    let viewport = size(px(width), px(768.0));
+    let (window, fitted) = super::open_canvas_window(&mut cx, viewport, |window, cx| {
+        let view = cx.new(|cx| {
+            let mut view = configure(CanvasView::new(window, cx));
+            view.scene = Some(scene);
+            view.state = state;
+            view.fit_all(cx);
+            view
+        });
+        cx.new(|_| FittedCanvas(view, quick_settings, width))
+    });
+    let canvas = cx.update(|cx| fitted.read(cx).0.clone());
+    (cx, window, canvas)
 }
 
 struct FittedCanvas(gpui_kit::Entity<CanvasView>, Option<Rc<Cell<u32>>>, f32);

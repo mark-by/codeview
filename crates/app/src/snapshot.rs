@@ -61,13 +61,13 @@ impl CodeView {
                             Ok(result) => result,
                             Err(error) => Err(anyhow::Error::from(error)),
                         };
-                        if let Err(error) = result {
-                            if let Err(update_error) = view.update(cx, |view, cx| {
+                        if let Err(error) = result
+                            && let Err(update_error) = view.update(cx, |view, cx| {
                                 view.symbol_error = Some(error.to_string().into());
                                 cx.notify();
-                            }) {
-                                tracing::debug!(%update_error, "document sync error belongs to a closed view");
-                            }
+                            })
+                        {
+                            tracing::debug!(%update_error, "document sync error belongs to a closed view");
                         }
                     })
                     .detach();

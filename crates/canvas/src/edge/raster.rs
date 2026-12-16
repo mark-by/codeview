@@ -217,13 +217,13 @@ impl Grid {
             let mut last: Option<[Vertex; 2]> = None;
             cubic.ribbon((self.scale, g.width()), |t, left, right| {
                 let pair = [Vertex::new(left, t), Vertex::new(right, t)];
-                if let Some([a, b]) = last {
-                    if ink.fade.is_none_or(|fade| fade.intersects(a.t, t)) {
-                        self.bin(
-                            &mut bins,
-                            (&[a, b, pair[1], pair[0]], index.saturating_mul(2), ink),
-                        );
-                    }
+                if let Some([a, b]) = last
+                    && ink.fade.is_none_or(|fade| fade.intersects(a.t, t))
+                {
+                    self.bin(
+                        &mut bins,
+                        (&[a, b, pair[1], pair[0]], index.saturating_mul(2), ink),
+                    );
                 }
                 last = Some(pair);
             });

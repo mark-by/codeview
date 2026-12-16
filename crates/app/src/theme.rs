@@ -93,24 +93,26 @@ fn install_dark_palette(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use codeview_canvas::CanvasView;
     use codeview_persistence::Appearance;
     use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
-    use gpui_kit::{AppContext as _, TestAppContext, WindowOptions, px, rgb};
+    use gpui_kit::{AppContext as _, Empty, TestAppContext, px, rgb};
 
     use super::{apply, install};
+
+    fn theme_window(cx: &mut TestAppContext) -> gpui_kit::AnyWindowHandle {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            install(cx);
+        });
+        // NoopTextSystem присваивает всем шрифтам один FontId. Отрисовка текста
+        // сделала бы имя системного шрифта зависимым от порядка обхода кеша.
+        cx.add_window(|_, _| Empty).into()
+    }
 
     #[gpui_kit::test]
     fn apply_updates_mode_fonts_and_comfortable_interface_scale(cx: &mut TestAppContext) {
         // Arrange: приложение запущено с исходной тёмной темой.
-        let (window, _canvas) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            install(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| CanvasView::new(window, cx))
-            })
-            .expect("открыть headless-окно оформления")
-        });
+        let window = theme_window(cx);
         let mut appearance = Appearance::default();
         appearance.light = true;
         appearance.interface_font = Some("Test Interface".into());
@@ -142,14 +144,7 @@ mod tests {
     #[gpui_kit::test]
     fn apply_defaults_restore_compact_dark_product_palette(cx: &mut TestAppContext) {
         // Arrange: в тёмной теме выбраны другие шрифты и масштаб.
-        let (window, _canvas) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            install(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| CanvasView::new(window, cx))
-            })
-            .expect("открыть headless-окно оформления")
-        });
+        let window = theme_window(cx);
         let (default_interface, default_code) = cx.update(|cx| {
             let theme = Theme::global(cx);
             (theme.font_family.clone(), theme.mono_font_family.clone())
@@ -160,6 +155,8 @@ mod tests {
         custom.compact = false;
         cx.update_window(window, |_, window, cx| {
             apply(&custom, window, cx);
+            assert_eq!(cx.theme().font_family.as_ref(), "Custom Interface");
+            assert_eq!(cx.theme().mono_font_family.as_ref(), "Custom Code");
         })
         .expect("выбрать пользовательские шрифты");
 

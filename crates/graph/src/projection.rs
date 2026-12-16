@@ -167,18 +167,17 @@ impl StaticGraph {
                 if !options.includes_kind(record.kind()) {
                     continue;
                 }
-                if let DependencyTarget::Resolved(target) = record.target() {
-                    if let Some(target) = projection
+                if let DependencyTarget::Resolved(target) = record.target()
+                    && let Some(target) = projection
                         .endpoint(target)
                         .filter(|target| *target != source)
-                    {
-                        groups.entry((source, target)).or_default().push(Member {
-                            id: EdgeId::new(file.clone(), *local),
-                            kind: record.kind(),
-                            range: record.range(),
-                            target_range: record.target_range(),
-                        });
-                    }
+                {
+                    groups.entry((source, target)).or_default().push(Member {
+                        id: EdgeId::new(file.clone(), *local),
+                        kind: record.kind(),
+                        range: record.range(),
+                        target_range: record.target_range(),
+                    });
                 }
             }
         }

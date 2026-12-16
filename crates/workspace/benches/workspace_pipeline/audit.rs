@@ -47,10 +47,12 @@ pub(super) fn validate_graph(
                 .collect::<BenchResult<BTreeSet<_>>>()?;
             let mut actual = BTreeSet::new();
             for record in file.edges().values() {
-                if let DependencyTarget::Resolved(target) = record.target() {
-                    if record.source() == id && target != id && files.contains_key(target) {
-                        actual.insert(target.path());
-                    }
+                if let DependencyTarget::Resolved(target) = record.target()
+                    && record.source() == id
+                    && target != id
+                    && files.contains_key(target)
+                {
+                    actual.insert(target.path());
                 }
             }
             if !actual.iter().copied().eq(expected.iter()) {

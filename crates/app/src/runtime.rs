@@ -137,10 +137,10 @@ impl SettingsWriter {
 impl Drop for SettingsWriter {
     fn drop(&mut self) {
         drop(self.requests.take());
-        if let Some(worker) = self.worker.take() {
-            if worker.join().is_err() {
-                tracing::error!("workspace settings writer panicked");
-            }
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            tracing::error!("workspace settings writer panicked");
         }
     }
 }

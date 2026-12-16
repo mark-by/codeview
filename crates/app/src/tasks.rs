@@ -509,11 +509,9 @@ mod tests {
         use codeview_persistence::{AppDirectories, WorkspaceRoot, WorkspaceSettings};
         use gpui_kit::assets::AllAssets;
         use gpui_kit::test::TestWindowExt as _;
-        use gpui_kit::{
-            AppContext as _, Bounds, HeadlessAppContext, NoopTextSystem, Point, WindowBounds,
-            WindowOptions, px, size,
-        };
+        use gpui_kit::{AppContext as _, HeadlessAppContext, NoopTextSystem, px, size};
 
+        use crate::app::test_support::open_headless_window;
         use crate::{CodeView, bind_keys, install_theme};
 
         // Given: CodeView показывает status strip без ожидания filesystem.
@@ -524,24 +522,15 @@ mod tests {
         );
         let mut cx =
             HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(AllAssets));
-        let (window, view) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             install_theme(cx);
             bind_keys(cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        Point::default(),
-                        size(px(1280.), px(720.)),
-                    ))),
-                    show: false,
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| CodeView::new((window, cx), dirs, None)),
-            )
-            .expect("открыть headless CodeView")
         });
+        let (window, view) =
+            open_headless_window(&mut cx, size(px(1280.), px(720.)), |window, cx| {
+                cx.new(|cx| CodeView::new((window, cx), dirs, None))
+            });
         cx.run_until_parked();
         cx.update(|cx| {
             assert!(!view.read(cx).workspace_load.opening);

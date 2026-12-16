@@ -8,6 +8,8 @@ CodeView is a desktop code viewer that shows your codebase at a glance.
 It maps files, folders, and their dependencies on an interactive canvas.
 You can see how the parts fit together before you read the code.
 
+⚠️ **Status:** CodeView is in development.
+
 ## 🧭 Explore an unfamiliar codebase
 
 Suppose you need to trace an error in a project you do not know.

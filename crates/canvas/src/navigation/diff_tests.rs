@@ -7,7 +7,7 @@ use codeview_graph::{ByteSize, FileGraph, GraphDelta, StaticGraph};
 use codeview_model::{
     ByteOffset, FileId, GraphRevision, Location, RelativePath, RootId, TextRange,
 };
-use gpui_kit::{HeadlessAppContext, NoopTextSystem, WindowOptions, assets::Assets, prelude::*};
+use gpui_kit::{HeadlessAppContext, NoopTextSystem, assets::Assets, prelude::*, px, size};
 
 use crate::{CanvasContent, CanvasView, DiffMode, DiffOptions, SourceExcerpt};
 
@@ -29,15 +29,11 @@ fn navigation_reveals_folded_match_once() -> Result<(), Box<dyn std::error::Erro
     let range = TextRange::new(ByteOffset::new(200), ByteOffset::new(203))?;
     let location = Location::new(file.clone(), range);
     let mut app = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(Assets));
-    let mut canvas = None;
-    app.update(|cx| {
-        gpui_kit::init(cx);
-        let options = WindowOptions {
-            show: false,
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            let view = cx.new(|cx| {
+    app.update(gpui_kit::init);
+    let viewport = size(px(1024.), px(768.));
+    let (_, view) =
+        crate::canvas::test_support::open_headless_window(&mut app, viewport, |window, cx| {
+            cx.new(|cx| {
                 let mut view = CanvasView::new(window, cx);
                 let diff = DiffOptions {
                     mode: DiffMode::Split,
@@ -48,12 +44,8 @@ fn navigation_reveals_folded_match_once() -> Result<(), Box<dyn std::error::Erro
                 view.set_diff_visible(true, cx);
                 view.set_content(content, cx);
                 view
-            });
-            canvas = Some(view.clone());
-            view
-        })
-    })?;
-    let view = canvas.ok_or("нет холста")?;
+            })
+        });
     app.run_until_parked();
 
     // Act: до завершения раскладки подсветка не должна появиться на разделителе.

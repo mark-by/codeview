@@ -7,11 +7,9 @@ use std::{
 use codeview_persistence::{AppDirectories, RecentWorkspace, WorkspaceStore};
 use gpui_kit::assets::AllAssets;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, HeadlessAppContext, NoopTextSystem, Point,
-    WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{AnyWindowHandle, AppContext as _, HeadlessAppContext, NoopTextSystem, px, size};
 
+use crate::app::test_support::open_headless_window;
 use crate::{CodeView, bind_keys, install_theme};
 
 use super::{RecentProject, recent_subtitle};
@@ -44,24 +42,15 @@ impl WelcomeUi {
         remember_recent(&store, recent_projects);
         let mut cx =
             HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(AllAssets));
-        let (window, view) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             install_theme(cx);
             bind_keys(cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        Point::default(),
-                        size(px(800.), px(510.)),
-                    ))),
-                    show: false,
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| CodeView::new((window, cx), directories, None)),
-            )
-            .expect("headless Welcome")
         });
+        let (window, view) =
+            open_headless_window(&mut cx, size(px(800.), px(510.)), |window, cx| {
+                cx.new(|cx| CodeView::new((window, cx), directories, None))
+            });
         cx.run_until_parked();
         let deadline = Instant::now()
             .checked_add(Duration::from_secs(8))

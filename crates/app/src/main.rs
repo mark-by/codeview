@@ -23,18 +23,20 @@ fn main() -> anyhow::Result<()> {
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         install_theme(cx);
         bind_keys(cx);
-        let directories = directories.clone();
-        let startup_root = startup_root.clone();
-        match open_window(TitleBar::window_options(), cx, |window, cx| {
+        let opening = open_window(TitleBar::window_options(), cx, move |window, cx| {
             cx.new(|cx| CodeView::new((window, cx), directories, startup_root))
-        }) {
-            Ok(_) => {
-                #[cfg(target_os = "macos")]
-                // Пока AppKit считает стартовое окно скрытым, GPUI не подаёт кадры.
-                cx.activate(true);
+        });
+        cx.spawn(async move |cx| {
+            if let Err(error) = opening.await {
+                *app_startup_error.borrow_mut() = Some(error);
+                cx.update(|cx| cx.quit());
+                return;
             }
-            Err(error) => *app_startup_error.borrow_mut() = Some(error),
-        }
+            #[cfg(target_os = "macos")]
+            // Пока AppKit считает стартовое окно скрытым, GPUI не подаёт кадры.
+            cx.update(|cx| cx.activate(true));
+        })
+        .detach();
     });
 
     let startup_error = startup_error.borrow_mut().take();

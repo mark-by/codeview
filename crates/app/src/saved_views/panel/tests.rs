@@ -6,12 +6,10 @@ use codeview_canvas::CanvasStatus;
 use codeview_persistence::AppDirectories;
 use gpui_kit::assets::AllAssets;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{
-    AppContext as _, Bounds, HeadlessAppContext, NoopTextSystem, WindowBounds, WindowOptions, px,
-    size,
-};
+use gpui_kit::{AppContext as _, HeadlessAppContext, NoopTextSystem, px, size};
 
 use crate::app::shell::{CodeView, NavigationSection};
+use crate::app::test_support::open_headless_window;
 
 #[test]
 fn saved_views_save_button_opens_name_input() {
@@ -26,23 +24,13 @@ fn saved_views_save_button_opens_name_input() {
     );
     let mut cx =
         HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(AllAssets));
-    let (window, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         crate::install_theme(cx);
         crate::bind_keys(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    gpui_kit::Point::default(),
-                    size(px(1280.), px(900.)),
-                ))),
-                show: false,
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| CodeView::new((window, cx), directories, Some(project))),
-        )
-        .expect("тестовое окно CodeView")
+    });
+    let (window, view) = open_headless_window(&mut cx, size(px(1280.), px(900.)), |window, cx| {
+        cx.new(|cx| CodeView::new((window, cx), directories, Some(project)))
     });
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {

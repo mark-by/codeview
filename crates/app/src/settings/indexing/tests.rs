@@ -1,13 +1,13 @@
 use std::{path::Path, sync::Arc};
 
 use gpui_kit::{
-    AppContext as _, Bounds, HeadlessAppContext, NoopTextSystem, PlatformInput, ScrollDelta,
-    ScrollEvent, WeakEntity, WindowBounds, WindowOptions, assets::AllAssets, point, px, size,
-    test::TestWindowExt as _,
+    AppContext as _, HeadlessAppContext, NoopTextSystem, PlatformInput, ScrollDelta, ScrollEvent,
+    WeakEntity, assets::AllAssets, point, px, size, test::TestWindowExt as _,
 };
 
 use super::{Draft, IndexingEditor, project_label};
 use crate::app::indexing::Rules;
+use crate::app::test_support::open_headless_window;
 
 #[test]
 fn draft_changes_stay_local_until_rules_are_requested() {
@@ -61,24 +61,16 @@ fn project_label_disambiguates_equal_folder_names() {
 fn long_exclusion_list_scrolls_to_apply() -> anyhow::Result<()> {
     let mut cx =
         HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(AllAssets));
-    let (window, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        let bounds = Bounds::new(gpui_kit::Point::default(), size(px(480.), px(320.)));
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            show: false,
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| {
-                let mut editor = IndexingEditor::new(WeakEntity::new_invalid(), window, cx);
-                for index in 0..40 {
-                    editor.draft.add(format!("excluded-{index}"));
-                }
-                editor
-            })
+    cx.update(gpui_kit::init);
+    let (window, _) = open_headless_window(&mut cx, size(px(480.), px(320.)), |window, cx| {
+        cx.new(|cx| {
+            let mut editor = IndexingEditor::new(WeakEntity::new_invalid(), window, cx);
+            for index in 0..40 {
+                editor.draft.add(format!("excluded-{index}"));
+            }
+            editor
         })
-    })?;
+    });
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("indexing-apply").bounds().bottom() > window.viewport_size().height);

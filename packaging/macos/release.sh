@@ -61,6 +61,37 @@ make_icon() {
     iconutil -c icns "$icons" -o "$app/Contents/Resources/CodeView.icns"
 }
 
+check_release() {
+    local status remote branch head tags releases
+    status=$(git status --porcelain --untracked-files=all)
+    [[ -z "$status" ]] || fail 'Для публикации нужно чистое рабочее дерево.'
+    [[ $(git rev-parse HEAD) == "$commit" ]] || fail 'HEAD изменился во время сборки.'
+    branch=$(git symbolic-ref --quiet --short HEAD) || fail 'Переключитесь на ветку из origin.'
+    remote=$(git remote get-url origin)
+    [[ ${remote%.git} =~ ^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]] ||
+        fail 'origin должен указывать на репозиторий github.com.'
+    [[ -z "$github_repo" || "$github_repo" == "${BASH_REMATCH[2]}" ]] || fail 'Адрес origin изменился.'
+    github_repo=${BASH_REMATCH[2]}
+    head=$(git ls-remote --exit-code origin "refs/heads/$branch")
+    [[ ${head%%$'\t'*} == "$commit" ]] || fail "Отправьте ветку $branch в origin."
+    tags=$(git ls-remote origin "refs/tags/$tag")
+    [[ -z "$tags" ]] || fail "Тег $tag уже существует на origin."
+    releases=$(gh api --hostname github.com --paginate "repos/$github_repo/releases?per_page=100" \
+        --jq ".[] | select(.tag_name == \"$tag\") | .id") || fail 'Проверьте авторизацию gh.'
+    [[ -z "$releases" ]] || fail "Релиз или черновик $tag уже существует на GitHub."
+}
+
+if [[ ${1:-} == --publish ]]; then
+    command -v gh >/dev/null || fail 'Для публикации нужен GitHub CLI (gh).'
+    unset GH_DEBUG
+    export GH_PROMPT_DISABLED=1
+    github_repo=
+    commit=$(git rev-parse --verify HEAD)
+    package=$(cargo pkgid --locked -p codeview-app)
+    tag="v${package##*@}"
+    check_release
+fi
+
 target=${CARGO_TARGET_DIR:-target}
 # Разделитель Cargo сохраняет пробелы в путях. Более точные замены идут последними.
 flags=${RUSTFLAGS:-}
@@ -141,18 +172,28 @@ if [[ -n "$key_path" ]]; then
 fi
 
 if [[ ${1:-} == --publish ]]; then
+    [[ $tag == "v$version" ]] || fail 'Версия изменилась во время сборки.'
+    check_release
     token=$(<"$keys/upload-token")
     [[ $token =~ ^[A-Za-z0-9_-]+$ ]] || fail 'Неверный формат токена.'
+    notes=${NOTES:-CodeView $version}
+    gh release create "$tag" "$dmg" --repo "github.com/$github_repo" \
+        --draft --target "$commit" --title "$tag" --notes "$notes" ||
+        fail "Не удалось создать черновик $tag с DMG. Проверьте GitHub."
+    echo "При сбое проверьте черновик $tag и состояние обновления на сервере."
     status=$(printf 'Authorization: Bearer %s\n' "$token" |
         curl -q -sS -H @- -o /dev/null -w '%{http_code}' \
             -F "updater_artifact=@$archive" -F "signature=@$archive.sig" \
-            -F "extra_artifacts=@$dmg" --form-string "notes=CodeView $version" \
+            -F "extra_artifacts=@$dmg" --form-string "notes=$notes" \
             "$origin/api/admin/desktop/releases/codeview/stable/$version/darwin-aarch64")
     case "$status" in
-        201) echo "Опубликован CodeView $version для Apple Silicon." ;;
+        201) echo "Обновление CodeView $version загружено." ;;
         409) fail "Версия $version уже опубликована. Измените workspace.package.version в Cargo.toml." ;;
         *) fail "Сервер публикации вернул HTTP $status." ;;
     esac
+    gh release edit "$tag" --repo "github.com/$github_repo" --draft=false ||
+        fail "Обновление загружено. Проверьте публикацию $tag на GitHub."
+    echo "Релиз $tag опубликован."
 fi
 
 # Заменяем предыдущую сборку только после проверки нового образа.

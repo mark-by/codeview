@@ -14,10 +14,9 @@ use codeview_graph::{FolderId, GraphDelta, StaticGraph};
 use codeview_persistence::{AppDirectories, WorkspaceMode, WorkspaceStore};
 use codeview_workspace::WorkspaceCoordinator;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, HeadlessAppContext, IntoElement,
-    Modifiers, NoopTextSystem, ParentElement as _, Pixels, PlatformInput, Point, Render,
-    ScrollDelta, ScrollEvent, Size, Styled as _, Window, WindowBounds, WindowOptions, assets, div,
-    init, point, px, size,
+    AnyWindowHandle, AppContext as _, Context, Entity, HeadlessAppContext, IntoElement, Modifiers,
+    NoopTextSystem, ParentElement as _, Pixels, PlatformInput, Point, Render, ScrollDelta,
+    ScrollEvent, Size, Styled as _, Window, assets, div, init, point, px, size,
 };
 
 const EDGE_LIMIT: usize = 1024;
@@ -49,7 +48,7 @@ impl Motion {
             };
         }
         let zoom = i % 4 >= 2;
-        let sign = if i % 2 == 0 { 1. } else { -1. };
+        let sign = if i.is_multiple_of(2) { 1. } else { -1. };
         let delta = if zoom {
             point(px(0.), px(1.25 * sign))
         } else {
@@ -112,28 +111,18 @@ async fn main() -> anyhow::Result<()> {
 
     let mut app =
         HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(assets::Assets));
-    let (window, canvas) = app.update(|cx| {
+    app.update(|cx| {
         init(cx);
         codeview_app::install_theme(cx);
         cx.set_reduce_motion(true);
-        let mut canvas = None;
-        let window = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    Point::default(),
-                    viewport,
-                ))),
-                show: false,
-                ..Default::default()
-            },
-            |window, cx| {
-                let entity = cx.new(|cx| CanvasView::new(window, cx));
-                canvas = Some(entity.clone());
-                cx.new(|_| Surface(entity))
-            },
-        )?;
-        Ok::<_, anyhow::Error>((window, canvas.context("canvas was not opened")?))
+    });
+    let mut canvas = None;
+    let window = app.open_window(viewport, |window, cx| {
+        let entity = cx.new(|cx| CanvasView::new(window, cx));
+        canvas = Some(entity.clone());
+        cx.new(|_| Surface(entity))
     })?;
+    let canvas = canvas.context("canvas was not opened")?;
     let handle = window.into();
     app.update_window(handle, |_, window, cx| {
         canvas.update(cx, |view, cx| {

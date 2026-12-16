@@ -28,15 +28,18 @@ fn main() -> anyhow::Result<()> {
         install_theme(cx);
         codeview_canvas::bind_keys(cx);
         bind_keys(cx);
-        let directories = directories.clone();
-        let root = root.clone();
-        match open_window(TitleBar::window_options(), cx, |window, cx| {
+        let opening = open_window(TitleBar::window_options(), cx, move |window, cx| {
             run(window, cx, &gate);
             cx.new(|cx| CodeView::new((window, cx), directories, Some(root)))
-        }) {
-            Ok(_) => cx.activate(true),
-            Err(error) => tracing::error!("{error}"),
-        }
+        });
+        cx.spawn(async move |cx| match opening.await {
+            Ok(_) => cx.update(|cx| cx.activate(true)),
+            Err(error) => {
+                tracing::error!("{error}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     });
     Ok(())
 }

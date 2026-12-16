@@ -42,4 +42,7 @@ pub use shell::{CodeView, bind_keys};
 pub use theme::install as install_theme;
 
 #[cfg(test)]
+#[path = "../../canvas/src/test_support.rs"]
+mod test_support;
+#[cfg(test)]
 mod tests;

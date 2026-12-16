@@ -4,11 +4,12 @@ use codeview_lsp::{Language, ServerState};
 use codeview_model::RootId;
 use codeview_persistence::{AppDirectories, WorkspaceRoot, WorkspaceSettings};
 use gpui_kit::{
-    App, AppContext as _, HeadlessAppContext, NoopTextSystem, Window, WindowOptions,
-    assets::AllAssets, test::TestWindowExt as _,
+    App, AppContext as _, HeadlessAppContext, NoopTextSystem, Window, assets::AllAssets, px, size,
+    test::TestWindowExt as _,
 };
 
 use crate::CodeView;
+use crate::app::test_support::open_headless_window;
 
 #[test]
 fn csharp_chooser_offers_detected_local_and_managed_without_installing() -> anyhow::Result<()> {
@@ -89,26 +90,19 @@ fn with_server_settings(
     let root = WorkspaceRoot::new(RootId::new(), temp.path().join("project"))?;
     let mut cx =
         HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(AllAssets));
-    let (window, owner) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         crate::install_theme(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                show: false,
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    let mut view = CodeView::new((window, cx), dirs, None);
-                    view.settings = Some(WorkspaceSettings::new(root));
-                    view.servers.insert(Language::CSharp, state.clone());
-                    view.servers.insert(Language::Python, state);
-                    view
-                })
-            },
-        )
-    })?;
+    });
+    let (window, owner) = open_headless_window(&mut cx, size(px(1280.), px(900.)), |window, cx| {
+        cx.new(|cx| {
+            let mut view = CodeView::new((window, cx), dirs, None);
+            view.settings = Some(WorkspaceSettings::new(root));
+            view.servers.insert(Language::CSharp, state.clone());
+            view.servers.insert(Language::Python, state);
+            view
+        })
+    });
     cx.update_window(window, |_, window, cx| {
         owner.update(cx, |view, cx| view.open_settings(window, cx));
         window.render_frame(cx);

@@ -473,10 +473,10 @@ impl CanvasView {
         }
         let signal = pending.clone();
         let task = cx.spawn(async move |view, cx| {
-            if signal.await.is_ok() {
-                if let Err(error) = view.update(cx, Self::refresh) {
-                    tracing::trace!(%error, "canvas закрыт до публикации связей");
-                }
+            if signal.await.is_ok()
+                && let Err(error) = view.update(cx, Self::refresh)
+            {
+                tracing::trace!(%error, "canvas закрыт до публикации связей");
             }
         });
         self.bundle_wait = Some((pending, task));

@@ -9,8 +9,8 @@ use gpui_kit::assets::Assets;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    Bounds, Context, Entity, HeadlessAppContext, InputEvent as _, MouseButton, MouseDownEvent,
-    MouseMoveEvent, NoopTextSystem, Window, WindowBounds, WindowOptions, div, point, px, size,
+    Context, Entity, HeadlessAppContext, InputEvent as _, MouseButton, MouseDownEvent,
+    MouseMoveEvent, NoopTextSystem, Window, div, point, px, size,
 };
 
 use crate::{CanvasContent, CanvasRect, CanvasView, SourceExcerpt};
@@ -102,34 +102,23 @@ fn check_fit((window_width, canvas_width): (f32, f32), expected_width: f32, acti
     let content = file_content(&file);
     let node = NodeId::File(file.clone());
     let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(Assets));
-    let (handle, workspace) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        let bounds = Bounds::new(
-            gpui_kit::Point::default(),
-            size(px(window_width), px(768.0)),
-        );
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            show: false,
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            let canvas = cx.new(|cx| {
-                let canvas = CanvasView::new(window, cx);
-                match action {
-                    Action::StandaloneReveal => canvas,
-                    Action::Reveal
-                    | Action::FocusSelection
-                    | Action::RevealLocation
-                    | Action::DoubleClick => canvas.with_workspace_file_fit(window),
-                }
-            });
-            cx.new(|_| Workspace {
-                canvas,
-                width: canvas_width,
-            })
+    cx.update(gpui_kit::init);
+    let viewport = size(px(window_width), px(768.0));
+    let (handle, workspace) = super::open_canvas_window(&mut cx, viewport, |window, cx| {
+        let canvas = cx.new(|cx| {
+            let canvas = CanvasView::new(window, cx);
+            match action {
+                Action::StandaloneReveal => canvas,
+                Action::Reveal
+                | Action::FocusSelection
+                | Action::RevealLocation
+                | Action::DoubleClick => canvas.with_workspace_file_fit(window),
+            }
+        });
+        cx.new(|_| Workspace {
+            canvas,
+            width: canvas_width,
         })
-        .expect("окно с холстом")
     });
     cx.update_window(handle, |_, window, cx| {
         let canvas = workspace.read(cx).canvas.clone();

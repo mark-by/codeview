@@ -8,6 +8,8 @@ mod render;
 mod symbol_blocks;
 use codeview_model::{FileId, RelativePath, RootId, SymbolId};
 
+use super::test_support::open_headless_window as open_canvas_window;
+
 fn test_root() -> RootId {
     static ROOT: std::sync::LazyLock<RootId> = std::sync::LazyLock::new(RootId::new);
     *ROOT

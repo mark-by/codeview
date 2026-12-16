@@ -47,10 +47,10 @@ fn configured(
             probe(lookup, &path)
         }));
     }
-    if config.base_url.is_some() {
-        if let Some(file) = path::join(&base, specifier).and_then(|path| probe(lookup, &path)) {
-            return target(Some(file));
-        }
+    if config.base_url.is_some()
+        && let Some(file) = path::join(&base, specifier).and_then(|path| probe(lookup, &path))
+    {
+        return target(Some(file));
     }
     vec![DependencyTarget::External]
 }
@@ -95,10 +95,10 @@ fn probe(lookup: &mut Lookup<'_>, path: &str) -> Option<FileId> {
 
 fn extensionless(lookup: &mut Lookup<'_>, path: &str) -> Option<FileId> {
     const EXTENSIONS: &[&str] = &["ts", "tsx", "d.ts", "js", "jsx", "mts", "cts", "mjs", "cjs"];
-    if !path.is_empty() {
-        if let Some(file) = with_extensions(lookup, path, EXTENSIONS) {
-            return Some(file);
-        }
+    if !path.is_empty()
+        && let Some(file) = with_extensions(lookup, path, EXTENSIONS)
+    {
+        return Some(file);
     }
     with_extensions(lookup, &super::path::join(path, "index")?, EXTENSIONS)
 }

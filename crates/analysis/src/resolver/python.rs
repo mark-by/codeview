@@ -112,10 +112,11 @@ fn lookup_module(
         return Vec::new();
     };
     let init = lookup.file(&init_path);
-    if init.is_none() && !location.is_empty() {
-        if let Some(file) = lookup.file(&format!("{location}.py")) {
-            return vec![DependencyTarget::Resolved(file)];
-        }
+    if init.is_none()
+        && !location.is_empty()
+        && let Some(file) = lookup.file(&format!("{location}.py"))
+    {
+        return vec![DependencyTarget::Resolved(file)];
     }
     let mut targets: BTreeSet<FileId> = BTreeSet::new();
     if members.is_empty() {

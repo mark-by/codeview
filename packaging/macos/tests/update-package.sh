@@ -13,6 +13,7 @@ export PATH="$work/bin:$PATH" CARGO_TARGET_DIR="$work/build"
 export CODEVIEW_UPDATE_ENDPOINT='https://updates.invalid/codeview/stable/{{target}}/{{arch}}/{{current_version}}'
 export CODEVIEW_UPDATE_PUBLIC_KEY=$(printf 'fixture public key' | base64)
 export HOME="$work/home"
+export EVENTS="$work/events"
 keys="$HOME/.config/codeview"
 mkdir -p "$keys"
 printf 'fixture public key' > "$keys/codeview.pub"
@@ -24,6 +25,30 @@ cat > "$work/bin/fixture" <<'SH'
 #!/bin/bash
 set -eu
 case "${0##*/}" in
+    git)
+        case "$1" in
+            status) ;;
+            rev-parse) echo abc123 ;;
+            symbolic-ref) echo main ;;
+            remote) echo git@github.com:fixture/codeview.git ;;
+            ls-remote)
+                case "${@: -1}" in
+                    refs/heads/main) printf 'abc123\trefs/heads/main\n' ;;
+                    refs/tags/v1.2.3) echo "${FIXTURE_TAG:-}" ;;
+                    *) exit 1 ;;
+                esac ;;
+            *) exit 1 ;;
+        esac ;;
+    gh)
+        if [[ $1 == api ]]; then echo "${FIXTURE_DRAFT:-}"; exit; fi
+        [[ $1 == release && $3 == v1.2.3 && "$*" == *"--repo github.com/fixture/codeview"* ]]
+        case "$2" in
+            create) [[ -f $4 && $4 == */CodeView_1.2.3_arm64.dmg &&
+                       "$*" == *"--draft --target abc123"* ]] ;;
+            edit) [[ "$*" == *"--draft=false"* ]] ;;
+            *) exit 1 ;;
+        esac
+        echo "$2" >> "$EVENTS" ;;
     cargo)
         [[ -z ${CODEVIEW_SIGNING_KEY+x} && -z ${UPDATE_UPLOAD_TOKEN+x} ]] || exit 78
         if [[ $1 == pkgid ]]; then echo 'codeview-app@1.2.3'; else
@@ -35,6 +60,7 @@ case "${0##*/}" in
     lipo) echo "${FIXTURE_ARCH:-arm64}" ;;
     hdiutil) if [[ $1 == create ]]; then touch "${@: -1}"; fi ;;
     curl)
+        echo upload >> "$EVENTS"
         [[ $(cat) == 'Authorization: Bearer fixture-token' &&
            ${@: -1} == https://updates.mark-by.ru/api/admin/desktop/releases/codeview/stable/1.2.3/darwin-aarch64 ]]
         echo "${FIXTURE_STATUS:-201}" ;;
@@ -50,7 +76,7 @@ case "${0##*/}" in
 esac
 SH
 chmod +x "$work/bin/fixture"
-for cmd in cargo sips iconutil codesign lipo hdiutil curl minisign; do
+for cmd in cargo sips iconutil codesign lipo hdiutil curl minisign git gh; do
     ln -s fixture "$work/bin/$cmd"
 done
 
@@ -72,8 +98,14 @@ done
 unset CODEVIEW_SIGNING_KEY
 if release; then exit 1; fi
 unset CODEVIEW_UPDATE_ENDPOINT CODEVIEW_UPDATE_PUBLIC_KEY
+release --local
+[[ ! -e $EVENTS ]]
 release --publish
+[[ $(<"$EVENTS") == $'create\nupload\nedit' ]]
+if FIXTURE_TAG=existing release --publish; then exit 1; fi
+if FIXTURE_DRAFT=42 release --publish; then exit 1; fi
 if FIXTURE_STATUS=409 release --publish; then exit 1; fi
+[[ $(<"$EVENTS") == $'create\nupload\nedit\ncreate\nupload' ]]
 export CARGO_TARGET_DIR="$work/plain"
 release
 [[ -d $CARGO_TARGET_DIR/release/bundle/macos/CodeView.app &&

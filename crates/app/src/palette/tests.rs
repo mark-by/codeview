@@ -4,10 +4,11 @@ use codeview_persistence::AppDirectories;
 use gpui_kit::assets::AllAssets;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, HeadlessAppContext, NoopTextSystem,
-    Window, WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext as _, Entity, HeadlessAppContext, NoopTextSystem, Window, px,
+    size,
 };
 
+use crate::app::test_support::open_headless_window;
 use crate::app::{install_theme, shell::CodeView};
 
 struct PaletteUi {
@@ -26,24 +27,15 @@ impl PaletteUi {
         );
         let mut cx =
             HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(AllAssets));
-        let (window, view) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             install_theme(cx);
             crate::bind_keys(cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        gpui_kit::Point::default(),
-                        size(px(1280.), px(900.)),
-                    ))),
-                    show: false,
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| CodeView::new((window, cx), directories, None)),
-            )
-            .expect("headless CodeView")
         });
+        let (window, view) =
+            open_headless_window(&mut cx, size(px(1280.), px(900.)), |window, cx| {
+                cx.new(|cx| CodeView::new((window, cx), directories, None))
+            });
         Self {
             cx,
             window,

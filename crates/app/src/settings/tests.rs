@@ -1,25 +1,19 @@
 use codeview_canvas::CanvasView;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
+use gpui_kit::{Entity, TestAppContext};
 
 use super::update_display_filters;
 
 mod ui;
 
-fn canvas(cx: &TestAppContext) -> (AnyWindowHandle, Entity<CanvasView>) {
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        let (window, canvas) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| CanvasView::new(window, cx))
-        })
-        .expect("открыть headless-окно для настроек");
-        (window, canvas)
-    })
+fn canvas(cx: &mut TestAppContext) -> Entity<CanvasView> {
+    cx.update(gpui_kit::init);
+    cx.add_window_view(CanvasView::new).0
 }
 
 #[gpui_kit::test]
-fn connection_filters_preserve_shared_limit_visibility_and_layout(cx: &TestAppContext) {
+fn connection_filters_preserve_shared_limit_visibility_and_layout(cx: &mut TestAppContext) {
     // Arrange: у canvas уже изменены общие настройки графа.
-    let (_window, canvas) = canvas(cx);
+    let canvas = canvas(cx);
     cx.update(|cx| {
         canvas.update(cx, |canvas, cx| {
             canvas.set_ordinary_edge_limit(64, cx);
@@ -54,9 +48,9 @@ fn connection_filters_preserve_shared_limit_visibility_and_layout(cx: &TestAppCo
 }
 
 #[gpui_kit::test]
-fn reset_connections_preserves_limit_names_and_highlight(cx: &TestAppContext) {
+fn reset_connections_preserves_limit_names_and_highlight(cx: &mut TestAppContext) {
     // Arrange: все фильтры Connections и связанные настройки Graph отличаются от исходных.
-    let (_window, canvas) = canvas(cx);
+    let canvas = canvas(cx);
     cx.update(|cx| {
         update_display_filters(&canvas, cx, |filters| {
             filters.set_incoming(false);

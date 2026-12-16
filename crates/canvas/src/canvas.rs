@@ -51,6 +51,8 @@ pub use symbol_blocks::{BlockPressed, CodeBlock, CodeCard};
 pub use view::{CanvasStatus, CanvasView, OpenQuickSettings, bind_keys};
 
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

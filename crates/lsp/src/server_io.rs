@@ -122,10 +122,10 @@ async fn route(message: Value, pending: &PendingMap, writer: &Writer) {
             return;
         }
         let sender = pending.lock().await.remove(&id);
-        if let Some(sender) = sender {
-            if let Err(error) = sender.send(Ok(message)) {
-                tracing::debug!(?error, "получатель JSON-RPC уже завершён");
-            }
+        if let Some(sender) = sender
+            && let Err(error) = sender.send(Ok(message))
+        {
+            tracing::debug!(?error, "получатель JSON-RPC уже завершён");
         }
     }
 }
