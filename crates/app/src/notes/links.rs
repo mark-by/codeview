@@ -5,24 +5,24 @@ use codeview_canvas::SourceExcerpt;
 use codeview_model::{ByteOffset, FileId, Location, RelativePath, RootId, TextRange};
 use gpui_kit::App;
 
-use crate::{CodeView, symbol_targets::SymbolTarget};
+use crate::app::{CodeView, symbol_targets::SymbolTarget};
 
 mod encoding;
 mod markdown;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use markdown::markdown_link;
+pub(in crate::app) use markdown::markdown_link;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Link {
+pub(in crate::app) struct Link {
     pub label: String,
     pub span: Range<usize>,
     pub target: Option<Target>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Target {
+pub(in crate::app) enum Target {
     File(FileId),
     Line(Location),
     Symbol(Location),
@@ -52,7 +52,7 @@ struct Document<'a> {
 }
 
 impl CodeView {
-    pub(crate) fn resolve_note_links(&self, body: &str, cx: &App) -> Vec<Link> {
+    pub(in crate::app) fn resolve_note_links(&self, body: &str, cx: &App) -> Vec<Link> {
         let canvas = self.canvas.read(cx);
         resolve(body, |file| {
             Some(Document {

@@ -181,10 +181,7 @@ impl EditorModel {
                 target_title: target.title.clone(),
                 binding: binding.unwrap_or_default(),
             };
-            self.capture = Some(Capture::Conflict {
-                proposal,
-                conflict: conflict.clone(),
-            });
+            self.capture = Some(Capture::Conflict { proposal, conflict });
             return RecordOutcome::Conflict;
         }
         self.capture = None;
@@ -305,7 +302,9 @@ mod tests {
             panic!("занятое сочетание должно требовать подтверждения");
         };
         assert_eq!(
-            editor.conflict().map(|conflict| conflict.occupant_title()),
+            editor
+                .conflict()
+                .map(super::ShortcutConflict::occupant_title),
             Some("Go to file")
         );
         editor.cancel_capture();

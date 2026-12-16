@@ -7,10 +7,12 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{
+    Context, Div, Hsla, IntoElement, ParentElement, SharedString, Styled, div, uniform_list,
+};
 
 use super::{ChangeAction, ChangePanelRow};
-use crate::{CodeView, git_lines::FileChange};
+use crate::app::{CodeView, git_lines::FileChange};
 
 mod bar;
 

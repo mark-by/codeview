@@ -4,7 +4,7 @@ use codeview_model::RootId;
 use codeview_persistence::WorkspaceRoot;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Context, Task, Window};
 
-use crate::{
+use crate::app::{
     CodeView,
     git_lines::history::{self as git, Commit, Revision},
     shell::NavigationSection,
@@ -15,7 +15,7 @@ mod panel;
 mod picker;
 
 #[derive(Default)]
-pub(crate) struct History {
+pub(super) struct History {
     picker: Option<picker::Picker>,
     pub(crate) live_branch: Option<git::picker::Branch>,
     pub(crate) snapshot_commit: Option<Commit>,
@@ -40,7 +40,7 @@ struct LiveView {
     only_changed: bool,
 }
 
-pub(crate) enum HistoryAction {
+pub(super) enum HistoryAction {
     Project(RootId),
     Branch(String),
     More,
@@ -98,7 +98,7 @@ impl History {
         )
     }
 
-    pub(crate) fn previewing(&self) -> bool {
+    pub(crate) const fn previewing(&self) -> bool {
         self.comparison.is_some()
     }
 }
@@ -140,7 +140,7 @@ impl CodeView {
         }
     }
 
-    pub(crate) fn history_action(&mut self, action: HistoryAction, cx: &mut Context<'_, Self>) {
+    pub(super) fn history_action(&mut self, action: HistoryAction, cx: &mut Context<'_, Self>) {
         self.history.error = None;
         match action {
             HistoryAction::Project(root) => {
@@ -189,7 +189,7 @@ impl CodeView {
             .cloned()
     }
 
-    fn load_history(&mut self, more: bool, cx: &mut Context<'_, Self>) {
+    fn load_history(&mut self, more: bool, cx: &Context<'_, Self>) {
         let Some(root) = self.history_root() else {
             return;
         };

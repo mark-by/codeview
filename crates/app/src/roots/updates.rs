@@ -4,14 +4,14 @@ use codeview_model::RootRevision;
 use codeview_workspace::{RevisionSnapshot, combine_snapshots};
 use gpui_kit::{AppContext as _, Context};
 
-use crate::{
+use crate::app::{
     runtime::RootSession,
     shell::{CodeView, NavigationSection},
     snapshot::prepare_live,
 };
 
 impl CodeView {
-    pub(crate) fn attach_roots(
+    pub(in crate::app) fn attach_roots(
         &mut self,
         additional: Vec<RootSession>,
         cx: &mut Context<'_, Self>,
@@ -45,7 +45,7 @@ impl CodeView {
     }
 
     pub(crate) fn subscribe_roots(&mut self, cx: &mut Context<'_, Self>) {
-        self._snapshot_task = None;
+        self.snapshot_task = None;
         self.roots.subscriptions.clear();
         if self.roots.additional.is_empty() {
             self.roots.snapshots.clear();
@@ -68,7 +68,7 @@ impl CodeView {
                     let next = receiver.borrow_and_update().clone();
                     let updated = owner.update(cx, |view, cx| {
                         view.indexing_completed(&next, cx);
-                        let previous = view.roots.snapshots.insert(id, next.clone());
+                        let previous = view.roots.snapshots.insert(id, Arc::clone(&next));
                         if previous.as_ref().is_none_or(|old| changed(old, &next)) {
                             view.combine_roots(cx);
                         } else {
@@ -105,7 +105,7 @@ impl CodeView {
         };
         self.roots.revision = Some(revision);
         let branch = self.history.live_branch.clone();
-        self._snapshot_task = Some(cx.spawn(async move |owner, cx| {
+        self.snapshot_task = Some(cx.spawn(async move |owner, cx| {
             let prepared = cx
                 .background_spawn(async move {
                     let snapshot = Arc::new(combine_snapshots(&snapshots, revision)?);
@@ -122,7 +122,7 @@ impl CodeView {
                         view.accept_snapshot(&snapshot, cx);
                         view.apply_prepared(Ok(prepared), cx);
                     }
-                    Err(error) => view.root_error(error, cx),
+                    Err(error) => view.root_error(&error, cx),
                 }
             }) {
                 tracing::debug!(%error, "Окно закрыто до объединения папок");

@@ -1,3 +1,5 @@
+use crate::Dimensions;
+
 /// Размер в координатах холста на входе алгоритмов.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Extent {
@@ -15,25 +17,16 @@ impl Extent {
     }
 
     /// Сохраняет дробные координаты измеренной карточки без округления.
+    ///
+    /// # Panics
+    /// Вызывает панику, если ширина или высота отрицательна, бесконечна или равна NaN.
     pub fn measured(width: f64, height: f64) -> Self {
         assert!(width.is_finite() && width >= 0.0 && height.is_finite() && height >= 0.0);
         Self { width, height }
     }
 
-    pub(super) fn dimensions(self) -> Dimensions {
+    pub(super) const fn dimensions(self) -> Dimensions {
         Dimensions::new(self.width, self.height)
-    }
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub(super) struct Dimensions {
-    pub(super) width: f64,
-    pub(super) height: f64,
-}
-
-impl Dimensions {
-    pub(super) const fn new(width: f64, height: f64) -> Self {
-        Self { width, height }
     }
 }
 
@@ -91,7 +84,10 @@ impl Rect {
         Self::new(
             self.x - pad,
             self.y - pad,
-            Dimensions::new(self.width() + 2.0 * pad, self.height() + 2.0 * pad),
+            Dimensions::new(
+                pad.mul_add(2.0, self.width()),
+                pad.mul_add(2.0, self.height()),
+            ),
         )
     }
 }

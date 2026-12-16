@@ -8,7 +8,7 @@ use std::{
 use codeview_model::{RootId, RootRevision};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::{
+use super::{
     Language, LaunchProfile, LspError, ServerSession, ServerState, profile::standard_profiles,
     root::RootEntry, session::Session,
 };
@@ -114,6 +114,7 @@ impl LspClient {
             return Err(LspError::RootAlreadyRegistered);
         }
         roots.insert(root, entry);
+        drop(roots);
         Ok(())
     }
 
@@ -170,7 +171,7 @@ impl LspClient {
             return Err(error);
         }
         entry.set_state(ServerState::Starting);
-        match Session::launch(
+        let result = match Session::launch(
             Arc::clone(&entry.root),
             &slot.profile,
             self.cache_dir.as_deref(),
@@ -189,7 +190,9 @@ impl LspClient {
                 });
                 Err(error)
             }
-        }
+        };
+        drop(slot);
+        result
     }
 
     /// Меняет программу одного сервера. Для работающего сервера сначала
@@ -248,7 +251,7 @@ impl LspClient {
         let Some(session) = slot.session.take() else {
             return Ok(());
         };
-        match session.shutdown().await {
+        let result = match session.shutdown().await {
             Ok(()) => {
                 entry.set_state(slot.ready());
                 Ok(())
@@ -259,7 +262,9 @@ impl LspClient {
                 });
                 Err(error)
             }
-        }
+        };
+        drop(slot);
+        result
     }
 
     fn root(&self, root: RootId) -> Result<Arc<RootEntry>, LspError> {
@@ -283,6 +288,7 @@ impl LspClient {
             .ok_or(LspError::NotInstalled(language))?;
         let entry = Arc::new(ServerEntry::new(root_entry, profile));
         servers.insert(key, Arc::clone(&entry));
+        drop(servers);
         Ok(entry)
     }
 }
@@ -299,7 +305,7 @@ impl fmt::Debug for LspClient {
             .debug_struct("LspClient")
             .field("roots", &lock(&self.roots).len())
             .field("servers", &lock(&self.servers).len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

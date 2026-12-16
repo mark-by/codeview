@@ -26,7 +26,7 @@ pub(super) fn config(
         return Vec::new();
     }
     let file = path::join(path::parent(source), specifier).and_then(|candidate| {
-        let candidate = if specifier.ends_with(".json") {
+        let candidate = if specifier.strip_suffix(".json").is_some() {
             candidate
         } else {
             path::join(&candidate, "tsconfig.json")?

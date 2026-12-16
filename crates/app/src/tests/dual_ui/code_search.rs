@@ -113,16 +113,16 @@ fn code_search_navigation_expands_target_group_and_stays_bounded() -> anyhow::Re
 
     // Act: стрелки проверяют границы и дважды пересекают границу файлов.
     ui.click("search-code-previous");
-    ui.canvas("previous-first", CanvasMode::Graph, "first.rs", 0);
+    ui.canvas("first.rs", (CanvasMode::Graph, 0));
     ui.click("search-code-next");
-    ui.canvas("next-second", CanvasMode::Graph, "second.rs", 0);
+    ui.canvas("second.rs", (CanvasMode::Graph, 0));
     ui.click("search-code-previous");
-    ui.canvas("previous-first", CanvasMode::Graph, "first.rs", 0);
+    ui.canvas("first.rs", (CanvasMode::Graph, 0));
     ui.click("search-code-next");
     ui.click("search-code-next");
 
     // Assert: последний hit остаётся выбранным, его группа раскрыта, запрос сохранён.
-    ui.canvas("next-last", CanvasMode::Graph, "second.rs", 0);
+    ui.canvas("second.rs", (CanvasMode::Graph, 0));
     ui.frame(|_, window, _| {
         assert!(window.find("search-code:second.rs:0").visible());
         assert_eq!(window.find("find-in-code").value(), Some("alpha"));

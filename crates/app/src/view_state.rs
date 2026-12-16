@@ -93,7 +93,7 @@ impl CodeView {
 
     pub(super) fn view_state_changed(&mut self, cx: &mut Context<'_, Self>) {
         let canvas = self.canvas.read(cx);
-        if self.restore_view
+        if self.workspace_load.restore_view
             || self.history.previewing()
             || self.settings.is_none()
             || canvas.status() != CanvasStatus::Ready
@@ -128,6 +128,11 @@ impl CodeView {
         settings.set_mode(match mode {
             CanvasMode::Graph => WorkspaceMode::CodeGraph,
             CanvasMode::TreeMap => WorkspaceMode::TreeMap,
+            unknown => {
+                return Err(format!(
+                    "Нельзя сохранить неизвестный режим холста: {unknown:?}"
+                ));
+            }
         });
         let camera = state.camera();
         let camera = codeview_persistence::Camera::new(
@@ -144,6 +149,7 @@ impl CodeView {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum SnapshotExpansion<'a> {
     Retain,
     Fresh,
@@ -210,7 +216,7 @@ fn restore_expansion<'a>(
     }
 }
 
-pub(crate) fn expand_file(expansion: &mut ExpansionState, file: &FileId) {
+pub(super) fn expand_file(expansion: &mut ExpansionState, file: &FileId) {
     let paths = parent_paths(file).filter(|folder| {
         !matches!(
             folder.path().as_str().rsplit('/').next(),

@@ -9,8 +9,8 @@ use codeview_source::{IndexingRules, SourceError, SourceTracker};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use crate::pipeline::Engine;
-use crate::{
+use super::pipeline::Engine;
+use super::{
     CacheReport, CurrentOperation, OperationControl, OperationProgress, OperationStage,
     PipelineKind, PipelineRequest, ProgressCount, RevisionSnapshot, SnapshotPublisher,
     SnapshotState, WorkspaceError, WorkspaceStatus,

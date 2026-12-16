@@ -6,7 +6,8 @@ use crate::{CodeCard, SourceExcerpt};
 fn range(text: &str, part: &str) -> TextRange {
     let start = text.find(part).expect("фрагмент в исходнике");
     let offset = |n| ByteOffset::new(u32::try_from(n).expect("длина примера"));
-    TextRange::new(offset(start), offset(start + part.len())).expect("диапазон")
+    let end = start.checked_add(part.len()).expect("конец фрагмента");
+    TextRange::new(offset(start), offset(end)).expect("диапазон")
 }
 
 #[test]
@@ -27,7 +28,8 @@ fn calls_on_one_line_have_distinct_anchors_after_a_tab_and_utf8() {
         assert_eq!(first.width(), 5. * column);
         assert_eq!(second.width(), 6. * column);
         assert_eq!(second.origin().x() - first.origin().x(), 9. * column);
-        assert_eq!(first.origin().x(), -83. + 28. * zoom + 7. * column);
+        let text_x = 28_f32.mul_add(zoom, -83.);
+        assert_eq!(first.origin().x(), 7_f32.mul_add(column, text_x));
     }
 }
 
@@ -50,8 +52,9 @@ fn nested_hit_returns_to_parent_after_method_at_both_scales() {
         let metrics = (8. * zoom, zoom < 1.);
         let hit = |row| {
             let mut point = card.line(row).center();
-            point.x = bounds.origin().x() + 120. * zoom;
-            card.hit(point, metrics).map(|b| b.name_range())
+            point.x = 120_f32.mul_add(zoom, bounds.origin().x());
+            card.hit(point, metrics)
+                .map(crate::canvas::symbol_blocks::CodeBlock::name_range)
         };
 
         assert_eq!(hit(0), None);

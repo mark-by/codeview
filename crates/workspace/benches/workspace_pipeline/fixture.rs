@@ -1,6 +1,6 @@
 use std::{fmt::Write as _, fs, path::Path};
 
-use crate::BenchResult;
+use crate::{BenchResult, invalid};
 
 const GO_MODULE: &str = "example.com/bench";
 const GO_MANIFEST: &str = "src/go/go.mod";
@@ -28,12 +28,18 @@ impl Scale {
     }
 
     pub(super) fn groups(self) -> impl Iterator<Item = (Language, usize)> {
-        let base = self.files / Language::ALL.len();
-        let remainder = self.files % Language::ALL.len();
+        const GROUPS: usize = Language::ALL.len();
+        let base = self.files / GROUPS;
+        let remainder = self.files % GROUPS;
         Language::ALL
             .into_iter()
             .enumerate()
-            .map(move |(index, language)| (language, base + usize::from(index < remainder)))
+            .map(move |(index, language)| {
+                (
+                    language,
+                    base.saturating_add(usize::from(index < remainder)),
+                )
+            })
     }
 }
 
@@ -238,10 +244,10 @@ fn visit(root: &Path, directory: &Path, audit: &mut Audit) -> BenchResult<()> {
             visit(root, &path, audit)?;
         } else if Language::from_path(&path).is_some() {
             let content = fs::read_to_string(path)?;
-            audit.source_files += 1;
-            audit.source_lines += content.lines().count();
+            audit.source_files = checked_count(audit.source_files, 1)?;
+            audit.source_lines = checked_count(audit.source_lines, content.lines().count())?;
         } else if path.strip_prefix(root)? == Path::new(GO_MANIFEST) {
-            audit.manifests += 1;
+            audit.manifests = checked_count(audit.manifests, 1)?;
         } else {
             return Err(invalid(format!(
                 "неожиданный файл fixture: {}",
@@ -252,6 +258,8 @@ fn visit(root: &Path, directory: &Path, audit: &mut Audit) -> BenchResult<()> {
     Ok(())
 }
 
-fn invalid(message: impl Into<String>) -> Box<dyn std::error::Error> {
-    std::io::Error::other(message.into()).into()
+pub(super) fn checked_count(current: usize, added: usize) -> BenchResult<usize> {
+    current
+        .checked_add(added)
+        .ok_or_else(|| invalid("Переполнение счётчика fixture"))
 }

@@ -3,9 +3,13 @@ use gpui_kit::component::{
     Sizable as _,
     button::{Button, ButtonVariants as _},
 };
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    TestSupportExt, WeakEntity, Window, div,
+};
 
-use crate::notes::{CodeView, NoteAction, panel::dispatch_note};
+use crate::app::notes::{CodeView, NoteAction, panel::dispatch_note};
 
 #[derive(IntoElement)]
 pub(super) struct NoteLink {
@@ -68,7 +72,7 @@ impl RenderOnce for NoteLink {
             .xsmall()
             .accessibility_label(format!("Go to {}", self.label))
             .label(self.label)
-            .text_color(crate::notes::connector::note_ink(cx));
+            .text_color(crate::app::notes::connector::note_ink(cx));
         let owner = self.owner;
         let hover_owner = owner.clone();
         div()
@@ -76,7 +80,7 @@ impl RenderOnce for NoteLink {
             .aria_selected(self.pinned)
             .rounded_sm()
             .bg(
-                crate::notes::connector::note_ink(cx).opacity(if self.bounds.is_some() {
+                crate::app::notes::connector::note_ink(cx).opacity(if self.bounds.is_some() {
                     0.3
                 } else {
                     0.

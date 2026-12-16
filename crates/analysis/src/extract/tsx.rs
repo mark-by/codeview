@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use codeview_model::DependencyKind;
 use tree_sitter::Node;
 
-use crate::{
+use crate::pipeline::{
     ExtractionError,
     extract::RawDependency,
     syntax::{node_range, node_text, quoted_text},

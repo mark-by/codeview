@@ -32,8 +32,7 @@ impl CodeView {
 
     pub(super) fn select_symbol(
         &mut self,
-        target: SymbolTarget,
-        additive: bool,
+        (target, additive): (SymbolTarget, bool),
         cx: &mut Context<'_, Self>,
     ) {
         let selected = SelectedSymbol::new(target.id().clone(), target.offset());
@@ -42,7 +41,7 @@ impl CodeView {
         } else {
             SelectionMode::Replace
         };
-        let change = self.symbols.select(selected, target.class(), mode);
+        let change = self.symbols.select((selected, target.class()), mode);
         if change == SelectionChange::AlreadySelected {
             cx.notify();
             return;
@@ -122,7 +121,7 @@ impl CodeView {
     fn await_preparation(
         &mut self,
         (generation, worker): (u64, tokio::task::JoinHandle<SelectionPreparation>),
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) {
         self.symbols.set_preparing(generation, true);
         cx.spawn(async move |view, cx| {
@@ -200,15 +199,14 @@ impl CodeView {
         let revisions = QueryRevisions::new(revision, prepared.revision());
         let started = self.symbols.begin_queries(&selected, revisions);
         for query in started {
-            self.start_query(prepared.session().clone(), query, cx);
+            self.start_query((prepared.session().clone(), query), cx);
         }
         cx.notify();
     }
 
     fn start_query(
         &mut self,
-        session: ServerSession,
-        started: StartedQuery,
+        (session, started): (ServerSession, StartedQuery),
         cx: &mut Context<'_, Self>,
     ) {
         let StartedQuery {
@@ -228,13 +226,12 @@ impl CodeView {
                 return;
             }
         };
-        self.await_query((root, id, worker), cx);
+        Self::await_query((root, id, worker), cx);
     }
 
     fn await_query(
-        &mut self,
         (root, id, worker): (RootId, QueryId, tokio::task::JoinHandle<QueryOutcome>),
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) {
         cx.spawn(async move |view, cx| match worker.await {
             Ok(outcome) => {

@@ -1,19 +1,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+mod change;
+mod code;
+mod path;
 mod roots;
 mod scan;
 
+pub use code::{CodeMatch, LineNumber};
+pub use path::{FolderId, PathId};
 pub use scan::{CodeGroup, CodeResults, SearchProgress};
 
 use codeview_model::{DocumentRevision, FileId, Location, RelativePath};
 use codeview_source::{SourceChange, SourceFile, SourceSnapshot};
 
-use crate::{
-    CodeMatch, FolderId, PathId, SearchError, SearchOutcome,
+use self::{
     change::{PreparedChange, prepare_changes},
     code::IndexedContent,
     path::{PathRank, normalize_query, rank_path},
 };
+use crate::{SearchError, SearchOutcome};
 
 /// Индекс актуальных source snapshots с точечным применением `SourceChange`.
 #[derive(Debug, Default)]

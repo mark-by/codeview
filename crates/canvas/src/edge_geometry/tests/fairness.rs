@@ -16,7 +16,7 @@ fn stars(incoming: bool) -> (IndexedEdges, [FileId; 2]) {
         .flat_map(|(hub, (top, count))| {
             (0_u8..40).map(move |leaf| {
                 let center = CanvasPoint::new(100.0, top + 400.0);
-                let branch = CanvasPoint::new(900.0, top + f32::from(leaf) * 20.0);
+                let branch = CanvasPoint::new(900.0, f32::from(leaf).mul_add(20.0, top));
                 let leaf = file(&format!("{}_{leaf}.rs", hub.path().as_str()));
                 let endpoints = if incoming {
                     [(branch, leaf), (center, hub.clone())]

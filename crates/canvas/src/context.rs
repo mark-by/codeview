@@ -6,6 +6,7 @@ use crate::{CanvasPoint, CanvasView};
 
 /// Объект под указателем при правом клике.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CanvasContextTarget {
     /// Свободная область холста.
     Background,
@@ -23,7 +24,7 @@ pub enum CanvasContextTarget {
 }
 
 /// Запрос контекстного меню после отпускания правой кнопки без переноса.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanvasContextRequested {
     position: Point<Pixels>,
     target: CanvasContextTarget,
@@ -49,10 +50,11 @@ impl CanvasView {
         (point, position): (CanvasPoint, Point<Pixels>),
         (window, cx): (&Window, &App),
     ) -> CanvasContextRequested {
-        let target = match self.snapshot().and_then(|frame| frame.hit_test(point)) {
+        let hit = self.snapshot().and_then(|frame| frame.hit_test(point));
+        let target = match hit.map(NodeId::try_file) {
             None => CanvasContextTarget::Background,
-            Some(NodeId::Folder(folder)) => CanvasContextTarget::Folder(folder.clone()),
-            Some(NodeId::File(file)) => {
+            Some(Err(folder)) => CanvasContextTarget::Folder(folder.clone()),
+            Some(Ok(file)) => {
                 let offset = self
                     .code_targets
                     .as_ref()
@@ -61,13 +63,13 @@ impl CanvasView {
                         self.block_at(point, self.block_metrics(window, cx))
                             .map(|(_, block)| block.name_range().start())
                     });
-                match offset {
-                    Some(offset) => CanvasContextTarget::Symbol {
+                offset.map_or_else(
+                    || CanvasContextTarget::File(file.clone()),
+                    |offset| CanvasContextTarget::Symbol {
                         file: file.clone(),
                         offset,
                     },
-                    None => CanvasContextTarget::File(file.clone()),
-                }
+                )
             }
         };
         CanvasContextRequested { position, target }

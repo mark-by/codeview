@@ -2,7 +2,7 @@ use codeview_model::{SourceLocation, SymbolId};
 use codeview_search::SearchIndex;
 use gpui_kit::SharedString;
 
-use crate::shell::CodeView;
+use crate::app::shell::CodeView;
 
 impl CodeView {
     pub(super) fn symbol_label(&self, symbol: &SymbolId) -> String {
@@ -23,8 +23,8 @@ pub(super) fn location_button(
     prefix: std::fmt::Arguments<'_>,
     location: &SourceLocation,
 ) -> (SharedString, String) {
-    match location {
-        SourceLocation::Workspace(location) => {
+    match location.workspace() {
+        Ok(location) => {
             let file = location.file();
             let path = file.path().as_str();
             let offset = location.range().start().get();
@@ -40,7 +40,7 @@ pub(super) fn location_button(
             };
             (id.into(), label)
         }
-        SourceLocation::External(location) => {
+        Err(location) => {
             let url = location.url();
             let id = format!("{prefix}:{url}:{}", location.range().start().get());
             (id.into(), url.to_string())

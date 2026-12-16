@@ -8,7 +8,10 @@ use codeview_canvas::{CanvasRect, CanvasView, CodeRow};
 use codeview_lsp::QueryKind;
 use codeview_model::{ByteOffset, FileId, SourceLocation, TextRange};
 use codeview_symbols::{AnswerLocation, SelectedSymbol};
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, Bounds, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled, Window, canvas,
+    fill, point, px, size,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Endpoint<'a> {
@@ -51,7 +54,10 @@ impl Anchor {
             self.projected.map(|area| {
                 let origin = area.origin();
                 Bounds::new(
-                    offset + point(px(origin.x()), px(origin.y())),
+                    point(
+                        px(f32::from(offset.x) + origin.x()),
+                        px(f32::from(offset.y) + origin.y()),
+                    ),
                     size(px(area.width()), px(area.height())),
                 )
             })
@@ -69,7 +75,7 @@ struct Frame {
 // Слой регистрирует диапазоны в render, карточки уточняют их в prepaint.
 // Координаты глифов принадлежат только этому кадру и не меняют состояние выбора.
 #[derive(Default)]
-pub(crate) struct Anchors(RefCell<Option<Rc<RefCell<Frame>>>>);
+pub(in crate::app) struct Anchors(RefCell<Option<Rc<RefCell<Frame>>>>);
 
 impl Anchors {
     #[cfg(test)]
@@ -102,7 +108,12 @@ impl Anchors {
         let Some(line) = row.line_offset() else {
             return;
         };
-        let start = line + row.fragment_offset();
+        let Some(start) = line.checked_add(row.fragment_offset()) else {
+            return;
+        };
+        let Some(end) = start.checked_add(text.len()) else {
+            return;
+        };
         let mut frame = frame.borrow_mut();
         let Frame { files, anchors, .. } = &mut *frame;
         let Some(offsets) = files.get(file) else {
@@ -116,11 +127,14 @@ impl Anchors {
                 anchor.measured = None;
             }
         }
-        for (&byte, &id) in offsets.range(start..start + text.len()) {
+        for (&byte, &id) in offsets.range(start..end) {
             let Some(anchor) = anchors.get_mut(id) else {
                 continue;
             };
-            let local = byte - start..(anchor.range.end().get() as usize - start).min(text.len());
+            let local = byte.saturating_sub(start)
+                ..(anchor.range.end().get() as usize)
+                    .saturating_sub(start)
+                    .min(text.len());
             anchor.measured = text
                 .get(local.clone())
                 .and_then(|_| row.glyph_bounds(local));
@@ -298,7 +312,7 @@ impl Side {
         let y1 = origin.center().y;
         let y2 = target.center().y;
         if y1 == y2 {
-            let y = y1 - origin.size.height;
+            let y = px(f32::from(y1) - f32::from(origin.size.height));
             return [
                 point(origin.center().x, origin.top()),
                 point(origin.center().x, y),
@@ -306,27 +320,28 @@ impl Side {
                 point(target.center().x, target.top()),
             ];
         }
-        let bend = (y1 - y2).abs().min(px(420.)) * 0.4 + px(36.);
+        let vertical_span = (f32::from(y1) - f32::from(y2)).abs();
+        let bend = (vertical_span * 0.4).min(420. * 0.4) + 36.;
         let (start, end, control) = match self {
-            Side::Right => (
+            Self::Right => (
                 origin.right(),
                 target.right(),
-                origin.right().max(target.right()) + bend,
+                px(f32::from(origin.right().max(target.right())) + bend),
             ),
-            Side::Facing if origin.right() <= target.left() => (
+            Self::Facing if origin.right() <= target.left() => (
                 origin.right(),
                 target.left(),
-                (origin.right() + target.left()) * 0.5,
+                px(f32::midpoint(origin.right().into(), target.left().into())),
             ),
-            Side::Facing if target.right() <= origin.left() => (
+            Self::Facing if target.right() <= origin.left() => (
                 origin.left(),
                 target.right(),
-                (origin.left() + target.right()) * 0.5,
+                px(f32::midpoint(origin.left().into(), target.right().into())),
             ),
-            Side::Left | Side::Facing => (
+            Self::Left | Self::Facing => (
                 origin.left(),
                 target.left(),
-                origin.left().min(target.left()) - bend,
+                px(f32::from(origin.left().min(target.left())) - bend),
             ),
         };
         [
@@ -360,11 +375,23 @@ mod tests {
     fn links_meet_the_facing_edges_of_names_in_different_files() {
         let left = Bounds::new(point(px(10.), px(20.)), size(px(64.), px(16.)));
         let right = Bounds::new(point(px(360.), px(220.)), size(px(40.), px(16.)));
-        let [from, _, _, to] = Side::Facing.curve(left, right);
+        let [from, a, b, to] = Side::Facing.curve(left, right);
         assert_eq!(from, point(px(74.), px(28.)));
+        assert_eq!(a, point(px(217.), from.y));
+        assert_eq!(b, point(px(217.), to.y));
         assert_eq!(to, point(px(360.), px(228.)));
         let [back, _, _, end] = Side::Facing.curve(right, left);
         assert_eq!((back, end), (to, from));
+    }
+
+    #[test]
+    fn outer_links_limit_the_bend_for_distant_rows() {
+        let first = Bounds::new(point(px(100.), px(20.)), size(px(40.), px(16.)));
+        let second = Bounds::new(point(px(120.), px(820.)), first.size);
+        let [_, left, _, _] = Side::Left.curve(first, second);
+        let [_, right, _, _] = Side::Right.curve(first, second);
+        assert_eq!(left, point(px(-104.), px(28.)));
+        assert_eq!(right, point(px(364.), px(28.)));
     }
 
     #[test]

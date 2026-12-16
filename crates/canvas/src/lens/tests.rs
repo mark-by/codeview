@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn lens_counts_distinct_neighbours_and_limits_the_maximum_to_the_folder() {
-    let root = RootId::from_uuid(Default::default());
+    let root = RootId::new();
     let source = FileId::new(root, "src/main.rs".parse().unwrap());
     let target = FileId::new(root, "src2/lib.rs".parse().unwrap());
     let scope = FolderId::new(root, "src".parse().unwrap());
@@ -31,10 +31,16 @@ fn lens_counts_distinct_neighbours_and_limits_the_maximum_to_the_folder() {
     let sizes = lens(LensMetric::FileSize, Some(&scope));
     assert_eq!(sizes.maximum(), Some((&source, 5)));
     assert_eq!(sizes.colour(&target), None);
-    let original = crate::palette::file_colour("main.rs");
-    assert_ne!(crate::node::file_colour(&source, Some(&sizes)), original);
-    assert_eq!(crate::node::file_colour(&target, Some(&sizes)), original);
-    assert_eq!(crate::node::file_colour(&source, None), original);
+    let original = crate::canvas::palette::file_colour("main.rs");
+    assert_ne!(
+        crate::canvas::node::file_colour(&source, Some(&sizes)),
+        original
+    );
+    assert_eq!(
+        crate::canvas::node::file_colour(&target, Some(&sizes)),
+        original
+    );
+    assert_eq!(crate::canvas::node::file_colour(&source, None), original);
     let incoming = lens(LensMetric::Incoming, None);
     assert_eq!(incoming.maximum(), Some((&target, 1)));
     assert_eq!(

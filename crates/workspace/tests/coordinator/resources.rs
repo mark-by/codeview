@@ -1,10 +1,8 @@
-use codeview_model::DependencyKind;
+use codeview_model::DependencyKind::{Import, Include, Reference};
 
-use super::{DependencyTarget, Fixture, TestError, TestExpect, settled};
+use super::{Fixture, TestError, TestExpect, settled};
 
-#[tokio::test]
-async fn links_static_resources_without_matching_data_or_dynamic_paths() -> Result<(), TestError> {
-    let fixture = Fixture::new()?;
+fn write_resources(fixture: &Fixture) -> Result<(), TestError> {
     let shell = br#""$LATE" "./decoy.py"
 LATE=python3
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -86,9 +84,15 @@ new URL('../../../decoy.js', import.meta.url);
     ] {
         fixture.write(path, b"")?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn links_static_resources_without_matching_data_or_dynamic_paths() -> Result<(), TestError> {
+    let fixture = Fixture::new()?;
+    write_resources(&fixture)?;
     let workspace = fixture.open().await?;
     let snapshot = settled(&workspace).await?;
-    use DependencyKind::{Import, Include, Reference};
     for (source, expected) in [
         (
             "bin/build.sh",
@@ -125,9 +129,9 @@ new URL('../../../decoy.js', import.meta.url);
             .get(&file)
             .into_iter()
             .flat_map(|file| file.edges().values())
-            .filter_map(|record| match record.target() {
-                DependencyTarget::Resolved(target) => Some((target.path().as_str(), record.kind())),
-                DependencyTarget::Unresolved | DependencyTarget::External => None,
+            .filter_map(|record| {
+                let target = record.workspace_target()?.ok()?;
+                Some((target.path().as_str(), record.kind()))
             })
             .collect();
         actual.sort_by_key(|row| row.0);

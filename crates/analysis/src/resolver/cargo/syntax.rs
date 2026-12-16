@@ -168,7 +168,7 @@ fn boundary(raw: &str, delimiter: char) -> Option<usize> {
     None
 }
 
-fn nesting_after(ch: char, depth: usize) -> usize {
+const fn nesting_after(ch: char, depth: usize) -> usize {
     match ch {
         '[' | '{' => depth.saturating_add(1),
         ']' | '}' => depth.saturating_sub(1),

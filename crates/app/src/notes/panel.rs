@@ -3,7 +3,10 @@ use std::rc::Rc;
 use codeview_persistence::{Note, NoteId, NoteSource, WorkspaceSettings};
 use gpui_kit::component::{ActiveTheme as _, v_flex, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{
+    App, Context, InteractiveElement, IntoElement, ParentElement, ScrollStrategy, Styled,
+    TestSupportExt, WeakEntity, div, px, size,
+};
 
 use super::{NoteAction, NoteFilter};
 use crate::CodeView;

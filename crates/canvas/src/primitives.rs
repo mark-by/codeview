@@ -2,10 +2,11 @@ use std::sync::Arc;
 
 use codeview_graph::NodeId;
 
-use crate::{CanvasPoint, CanvasRect, SourceExcerpt, edge_geometry::EdgePathGeometry};
+use crate::canvas::{CanvasPoint, CanvasRect, SourceExcerpt, edge_geometry::EdgePathGeometry};
 
 /// Уровень детализации видимого узла для текущего масштаба.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NodeDetail {
     /// Только цветная и выделяемая область.
     Block,
@@ -90,7 +91,7 @@ pub struct RenderEdge {
     pub(crate) source: NodeId,
     pub(crate) target: NodeId,
     pub(crate) world_endpoints: [CanvasPoint; 2],
-    pub(crate) geometry: EdgePathGeometry,
+    pub(super) geometry: EdgePathGeometry,
     pub(crate) count: usize,
     pub(crate) source_row: Option<usize>,
     pub(crate) target_row: Option<usize>,

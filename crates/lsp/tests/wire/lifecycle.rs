@@ -1,6 +1,6 @@
 use std::{path::PathBuf, sync::Arc};
 
-use crate::support::{Fixture, assert_success_locations, spawn_query};
+use super::support::{Fixture, spawn_query, success_locations};
 use codeview_lsp::{
     Language, LaunchProfile, LspClient, LspError, PositionEncoding, QueryStatus, ServerState,
     TextSync,
@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 async fn lifecycle_and_versioned_documents_use_real_stdio() {
-    let fixture = Fixture::new("full").await;
+    let fixture = Fixture::new("full").await.expect("сервер");
     let session = fixture
         .client
         .connect(fixture.root_id, Language::Rust)
@@ -55,20 +55,18 @@ async fn lifecycle_and_versioned_documents_use_real_stdio() {
         outcome.context().document_revision(),
         Some(changed.revision())
     );
-    let locations = assert_success_locations(&outcome);
-    assert_eq!(locations.len(), 2);
-    match &locations[0] {
-        SourceLocation::Workspace(location) => {
-            assert_eq!(location.file(), &fixture.file);
-            assert_eq!(location.range().start().get(), 3);
-            assert_eq!(location.range().end().get(), 6);
-        }
-        other => panic!("expected workspace location, got {other:?}"),
-    }
-    match &locations[1] {
-        SourceLocation::External(location) => assert_eq!(location.url(), &fixture.external_url),
-        other => panic!("expected external location, got {other:?}"),
-    }
+    let locations = success_locations(&outcome).expect("ответ");
+    let [
+        SourceLocation::Workspace(location),
+        SourceLocation::External(external),
+    ] = locations
+    else {
+        panic!("Ожидались локальная и внешняя позиции, получены {locations:?}");
+    };
+    assert_eq!(location.file(), &fixture.file);
+    assert_eq!(location.range().start().get(), 3);
+    assert_eq!(location.range().end().get(), 6);
+    assert_eq!(external.url(), &fixture.external_url);
 
     session.close(&fixture.file).await.expect("didClose");
     fixture
@@ -88,7 +86,7 @@ async fn lifecycle_and_versioned_documents_use_real_stdio() {
 
 #[tokio::test]
 async fn unsupported_capability_is_not_empty_success() {
-    let fixture = Fixture::new("limited").await;
+    let fixture = Fixture::new("limited").await.expect("сервер");
     let session = fixture
         .client
         .connect(fixture.root_id, Language::Rust)
@@ -122,7 +120,7 @@ async fn unsupported_capability_is_not_empty_success() {
 
 #[tokio::test]
 async fn late_response_after_document_change_is_stale() {
-    let mut fixture = Fixture::new("stale").await;
+    let mut fixture = Fixture::new("stale").await.expect("сервер");
     let session = fixture
         .client
         .connect(fixture.root_id, Language::Rust)
@@ -139,7 +137,7 @@ async fn late_response_after_document_change_is_stale() {
     let query = fixture.query(codeview_lsp::QueryKind::Definition, 1);
     let query_id = query.query_id();
     let pending = spawn_query(session.clone(), query, Arc::new(CancellationToken::new())).await;
-    fixture.wait_for_request().await;
+    fixture.wait_for_request().await.expect("запрос");
     session
         .change(codeview_lsp::ChangeDocument::new(
             fixture.file.clone(),
@@ -162,7 +160,7 @@ async fn late_response_after_document_change_is_stale() {
 
 #[tokio::test]
 async fn cancellation_is_sent_over_json_rpc() {
-    let mut fixture = Fixture::new("cancel").await;
+    let mut fixture = Fixture::new("cancel").await.expect("сервер");
     let session = fixture
         .client
         .connect(fixture.root_id, Language::Rust)
@@ -183,7 +181,7 @@ async fn cancellation_is_sent_over_json_rpc() {
         Arc::clone(&cancellation),
     )
     .await;
-    fixture.wait_for_request().await;
+    fixture.wait_for_request().await.expect("запрос");
     cancellation.cancel();
     let outcome = pending.await.expect("query task");
     assert!(matches!(outcome.status(), QueryStatus::Cancelled));

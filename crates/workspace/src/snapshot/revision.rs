@@ -5,9 +5,9 @@ use codeview_model::{OperationId, RelativePath, RootRevision};
 use codeview_persistence::WorkspaceRoot;
 use codeview_source::SourceSnapshot;
 
+use super::super::{WorkspaceError, analysis, graph::file_graph};
 use super::aggregate::PreparedGraph;
 use super::{CacheReport, RevisionSnapshot, SnapshotParts, SnapshotState, WorkspaceStatus};
-use crate::{WorkspaceError, analysis, graph::file_graph};
 
 /// Строит в фоне снимок одного корня только из переданных файлов ревизии.
 /// Не запускает наблюдение за каталогом и не использует кэш рабочей копии.

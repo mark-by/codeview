@@ -158,12 +158,12 @@ fn coordinate_digest(nodes: &[RenderNode]) -> String {
     // Кадр упорядочен по глубине и идентификатору. UUID корня меняется при запуске.
     let mut digest = Sha256::new();
     for node in nodes {
-        let (kind, path) = match node.id() {
-            NodeId::File(file) => (b'f', file.path()),
-            NodeId::Folder(folder) => (b'd', folder.path()),
+        let kind = match node.id().try_file() {
+            Ok(_) => b'f',
+            Err(_) => b'd',
         };
         digest.update([kind]);
-        digest.update(path.as_str().as_bytes());
+        digest.update(node.id().path().as_str().as_bytes());
         digest.update([0]);
         let rect = node.bounds();
         let origin = rect.origin();

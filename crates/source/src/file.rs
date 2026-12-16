@@ -42,6 +42,15 @@ pub struct SourceFile {
 }
 
 impl SourceFile {
+    pub(crate) fn is_code_member(path: &RelativePath, content: &[u8]) -> bool {
+        match std::str::from_utf8(content) {
+            Ok(_) => !content.contains(&0),
+            // Сохраняем существующие узлы ресурсов и диагностику повреждённых
+            // исходников; открытие dot-путей добавляет только текст.
+            Err(_) => !path.as_str().split('/').any(|name| name.starts_with('.')),
+        }
+    }
+
     pub(crate) fn new(metadata: FileMetadata, content: Bytes) -> Self {
         let revision = DocumentRevision::from_content(&content);
         Self {
@@ -133,7 +142,7 @@ impl SourceSnapshot {
         for (path, content) in blobs {
             let id = FileId::new(root, path.clone());
             let size = u64::try_from(content.len()).unwrap_or(u64::MAX);
-            if is_code_member(&path, &content) {
+            if SourceFile::is_code_member(&path, &content) {
                 let metadata = FileMetadata::new(id.clone(), size, None);
                 files.insert(path, SourceFile::new(metadata, Bytes::from(content)));
             }
@@ -196,15 +205,6 @@ impl SourceSnapshot {
     /// Сообщает, содержит ли snapshot хотя бы один файл.
     pub fn is_empty(&self) -> bool {
         self.roots.values().all(|files| files.is_empty())
-    }
-}
-
-pub(crate) fn is_code_member(path: &RelativePath, content: &[u8]) -> bool {
-    match std::str::from_utf8(content) {
-        Ok(_) => !content.contains(&0),
-        // Сохраняем существующие узлы ресурсов и диагностику повреждённых
-        // исходников; открытие dot-путей добавляет только текст.
-        Err(_) => !path.as_str().split('/').any(|name| name.starts_with('.')),
     }
 }
 

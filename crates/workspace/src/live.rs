@@ -7,8 +7,8 @@ use codeview_model::{FileId, RootRevision};
 use codeview_persistence::WorkspaceRoot;
 use codeview_source::{SourceChange, SourceSnapshot, SourceTracker};
 
-use crate::graph::WorkspaceDelta;
-use crate::{
+use super::graph::WorkspaceDelta;
+use super::{
     AnalysisSnapshot, GraphSnapshot, RevisionSnapshot, SnapshotParts, SnapshotState, WorkspaceError,
 };
 
@@ -116,7 +116,7 @@ impl LiveWorkspace {
         }
     }
 
-    pub(crate) fn commit(&mut self, delta: WorkspaceDelta) -> Result<(), WorkspaceError> {
+    pub(super) fn commit(&mut self, delta: WorkspaceDelta) -> Result<(), WorkspaceError> {
         let base = self.graph.revision();
         self.graph.apply(base, delta.graph)?;
         for (file, next) in delta.files {
@@ -154,7 +154,7 @@ impl LiveWorkspace {
         Ok(())
     }
 
-    pub(crate) fn snapshot(&self, state: SnapshotState<'_>) -> RevisionSnapshot {
+    pub(super) fn snapshot(&self, state: SnapshotState<'_>) -> RevisionSnapshot {
         RevisionSnapshot::new(
             SnapshotParts {
                 root: self.root.clone(),
@@ -176,8 +176,10 @@ mod tests {
     use codeview_model::{OperationId, RootId};
     use tempfile::TempDir;
 
+    use super::super::{
+        CacheReport, OperationProgress, OperationStage, ProgressCount, WorkspaceStatus,
+    };
     use super::*;
-    use crate::{CacheReport, OperationProgress, OperationStage, ProgressCount, WorkspaceStatus};
 
     fn scanned_workspace(temp: &TempDir, content: &str) -> LiveWorkspace {
         std::fs::write(temp.path().join("main.js"), content).expect("fixture должен писаться");
@@ -207,7 +209,8 @@ mod tests {
         let mut live = scanned_workspace(&temp, "function first() {}");
         let source = live.source.files().next().expect("файл main.js");
         let file = source.metadata().id().clone();
-        let delta = crate::analysis::analyze(&mut live.analyzer, source).expect("разбор main.js");
+        let delta =
+            super::super::analysis::analyze(&mut live.analyzer, source).expect("разбор main.js");
         assert_eq!(delta.symbol_blocks().len(), 1);
         live.apply_analysis(&live.pending_changes(), vec![delta]);
         live.complete_operation();
@@ -251,7 +254,7 @@ mod tests {
         live.apply_source(&unchanged)
             .expect("пустые changes должны применяться");
 
-        assert!(unchanged.is_empty());
+        assert_eq!(unchanged, []);
         assert_eq!(live.root_revision(), revision);
     }
 }

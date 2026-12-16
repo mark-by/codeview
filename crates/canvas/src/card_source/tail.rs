@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
 use gpui_kit::{
+    AnyElement, App, AppContext, ElementId, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Role, StatefulInteractiveElement, Styled,
     component::{
         ActiveTheme, Sizable as _,
         input::{Textarea, TextareaState},
         tooltip::Tooltip,
     },
-    *,
+    div, px,
 };
 
 use crate::SourceExcerpt;
@@ -28,7 +30,7 @@ impl Tail {
     }
 
     pub(super) fn page(&self, count: usize) -> usize {
-        self.page.min(count - 1)
+        self.page.min(count.saturating_sub(1))
     }
 
     pub(super) fn reader(&self, height: Pixels) -> Option<AnyElement> {
@@ -37,8 +39,8 @@ impl Tail {
                 .readonly(true)
                 .xsmall()
                 .bordered(false)
-                .text_size(height * 0.62)
-                .line_height(height * 0.75)
+                .text_size(px(f32::from(height) * 0.62))
+                .line_height(px(f32::from(height) * 0.75))
                 .h(height)
                 .aria_label("Full source line")
                 .into_any_element()
@@ -69,20 +71,22 @@ impl LineParts {
         )
     }
 
-    pub(super) fn control(self, state: Entity<Tail>, zoom: f32, cx: &App) -> AnyElement {
+    pub(super) fn control(self, (state, zoom): (Entity<Tail>, f32), cx: &App) -> AnyElement {
         let Self {
             source,
             line,
             count,
         } = self;
         let page = state.read(cx).page(count);
+        let last = count.saturating_sub(1);
+        let next = page.saturating_add(1);
         let focus = state.clone();
         let toggle = state.clone();
         let open = state.read(cx).reader.is_some();
         let label = if open {
             "×".into()
         } else {
-            format!("{}/{} ›", page + 1, count)
+            format!("{next}/{count} ›")
         };
         let help = "Next part · Shift-click: previous · Home/End: first/last · Enter: select and copy full line";
         div()
@@ -100,8 +104,8 @@ impl LineParts {
             .role(Role::Button)
             .aria_label(format!(
                 "Line {}, part {} of {}. {help}",
-                line + 1,
-                page + 1,
+                line.saturating_add(1),
+                next,
                 count
             ))
             .tooltip(move |window, cx| Tooltip::new(help).build(window, cx))
@@ -110,9 +114,11 @@ impl LineParts {
                     tail.focus.focus(window, cx);
                     if tail.reader.take().is_none() {
                         tail.page = if event.modifiers.shift {
-                            (page + count - 1) % count
+                            page.checked_sub(1).unwrap_or(last)
+                        } else if page == last {
+                            0
                         } else {
-                            (page + 1) % count
+                            next
                         };
                     }
                     cx.notify();
@@ -124,14 +130,15 @@ impl LineParts {
                 toggle.update(cx, |tail, cx| {
                     tail.page = match key {
                         "home" => 0,
-                        "end" => count - 1,
+                        "end" => last,
                         "left" => page.saturating_sub(1),
-                        "right" | "space" => (page + 1).min(count - 1),
+                        "right" | "space" => next.min(last),
                         "enter" => {
                             let Some(full) = source.lines().get(line) else {
                                 return;
                             };
-                            let text: String = full.spans().iter().map(|s| s.text()).collect();
+                            let text: String =
+                                full.spans().iter().map(crate::SourceSpan::text).collect();
                             // Однострочный Input удаляет табуляцию при нормализации.
                             let input = cx.new(|cx| {
                                 TextareaState::new(window, cx)

@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 use super::super::shell::CodeView;
-use crate::{
+use crate::app::{
     managed_server::Package,
     server_control::{ServerAction, ServerInfo},
 };
@@ -43,7 +43,7 @@ enum Page {
 struct Detail {
     detected: Option<PathBuf>,
     selected_sdk: Option<PathBuf>,
-    sdk: Option<Result<crate::managed_server::Dotnet, String>>,
+    sdk: Option<Result<crate::app::managed_server::Dotnet, String>>,
     discovery: Option<gpui_kit::Task<()>>,
     server: Server,
     page: Page,
@@ -128,11 +128,11 @@ impl ServerEditor {
             return;
         };
         let info = owner.server_info(detail.server.0, detail.server.1);
-        if info.busy || info.generation == attempt.generation {
+        if info.operation.busy || info.operation.generation == attempt.generation {
             return;
         }
         detail.pending = None;
-        if info.cancelled {
+        if info.operation.cancelled {
             detail.page = Page::Choose;
         } else if info.error.is_none() {
             detail.page = Page::Status;
@@ -263,7 +263,7 @@ impl ServerEditor {
         };
         if let Some(choice) = choice {
             detail.pending = Some(Attempt {
-                generation: info.generation,
+                generation: info.operation.generation,
                 choice,
             });
         }
@@ -293,12 +293,12 @@ impl ServerEditor {
 impl Choice {
     fn initial(language: Language, detected: bool) -> Self {
         if detected {
-            Choice::Detected
+            Self::Detected
         } else {
             Package::choices(language)
                 .first()
                 .copied()
-                .map_or(Choice::Local, Choice::Package)
+                .map_or(Self::Local, Choice::Package)
         }
     }
 }

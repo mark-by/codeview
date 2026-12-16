@@ -6,6 +6,7 @@ use crate::{Camera, CanvasRect, CanvasTool, CanvasView};
 /// Команды холста, доступные через клавиатуру и панель инструментов.
 #[derive(Action, Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[action(namespace = codeview_canvas, no_json)]
+#[non_exhaustive]
 pub enum CanvasCommand {
     /// Включить выделение.
     Select,
@@ -34,6 +35,32 @@ impl CanvasCommand {
         Self::ZoomOut,
         Self::MaximumZoom,
     ];
+
+    /// Стабильный идентификатор команды в реестре приложения.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::MaximumZoom => "canvas.zoom_maximum",
+            Self::ZoomIn => "canvas.zoom_in",
+            Self::ZoomOut => "canvas.zoom_out",
+            Self::Fit => "canvas.fit",
+            Self::Select => "canvas.tool_select",
+            Self::Move => "canvas.tool_move",
+            Self::Clear => "canvas.clear_selection",
+        }
+    }
+
+    /// Название команды в палитре.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::MaximumZoom => "Zoom to maximum",
+            Self::ZoomIn => "Zoom in",
+            Self::ZoomOut => "Zoom out",
+            Self::Select => "Select tool",
+            Self::Move => "Move tool",
+            Self::Clear => "Clear canvas selection",
+            Self::Fit => "Fit project",
+        }
+    }
 
     /// Стандартная привязка для самостоятельного холста и приложения.
     pub const fn default_key(self) -> &'static str {

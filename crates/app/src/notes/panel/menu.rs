@@ -1,6 +1,6 @@
 use codeview_persistence::{Note, NoteId};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::*;
+use gpui_kit::{App, ClickEvent, Context, SharedString, WeakEntity, Window};
 
 use super::{CodeView, NoteAction, dialog::NoteDraft, dispatch_note};
 
@@ -29,6 +29,7 @@ pub(super) fn note_context_menu(
     }
 }
 
+#[derive(Clone, Copy)]
 struct MenuNote<'a> {
     id: NoteId,
     title: &'a str,
@@ -52,8 +53,8 @@ fn note_menu(menu: PopupMenu, owner: &WeakEntity<CodeView>, note: MenuNote<'_>) 
     let edit_owner = owner.clone();
     menu.item(PopupMenuItem::new("Edit…").on_click(move |_, window, cx| {
         if let Some(owner) = edit_owner.upgrade() {
-            owner.update(cx, |view, cx| {
-                view.edit_note_dialog(
+            owner.update(cx, |_, cx| {
+                CodeView::edit_note_dialog(
                     NoteDraft::edit(id, title.clone(), body.clone()),
                     (window, cx),
                 );

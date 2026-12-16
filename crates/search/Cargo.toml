@@ -5,19 +5,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 codeview-model.workspace = true
 codeview-source.workspace = true
-futures.workspace = true
 globset = "0.4.19"
-gpui-kit.workspace = true
-ignore.workspace = true
-nucleo.workspace = true
-rayon.workspace = true
 regex.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

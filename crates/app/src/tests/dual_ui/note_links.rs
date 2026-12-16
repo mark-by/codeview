@@ -5,7 +5,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{point, px};
 
 use super::Ui;
-use crate::notes::{NoteAction, markdown_link};
+use crate::app::notes::{NoteAction, markdown_link};
 
 fn with_links(check: impl FnOnce(&mut Ui, NoteId) -> anyhow::Result<()>) -> anyhow::Result<()> {
     let storage = tempfile::tempdir()?;

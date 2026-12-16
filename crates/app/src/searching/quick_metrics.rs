@@ -24,7 +24,7 @@ async fn quick_symbol_navigation_uses_the_declaring_root() -> anyhow::Result<()>
     }
     let second = snapshots.last().context("нет второго корня")?;
     let snapshot = codeview_workspace::combine_snapshots(&snapshots, second.root_revision())?;
-    let index = crate::searching::prepare_index(&snapshot);
+    let index = crate::app::searching::prepare_index(&snapshot);
     let active = Arc::new(());
     let request = Arc::downgrade(&active);
     let catalog = Catalog::prepare(&index, &snapshot, &request).context("подготовка прервана")?;
@@ -56,7 +56,7 @@ async fn quick_large_inventory() -> anyhow::Result<()> {
     );
     let workspace = WorkspaceCoordinator::open(std::path::Path::new(&root), &dirs).await?;
     let snapshot = workspace.wait_for_idle().await?;
-    let index = crate::searching::prepare_index(&snapshot);
+    let index = crate::app::searching::prepare_index(&snapshot);
     let active = Arc::new(());
     let request = Arc::downgrade(&active);
     let start = Instant::now();

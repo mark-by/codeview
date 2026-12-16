@@ -1,6 +1,6 @@
 use codeview_graph::NodeId;
 use codeview_model::{FileId, Location};
-use gpui_kit::{App, component::ActiveTheme as _, font};
+use gpui_kit::{App, component::ActiveTheme as _, font, px};
 
 use crate::{CanvasRect, CanvasView, CodeCard};
 
@@ -32,11 +32,8 @@ impl CanvasView {
     pub fn note_symbol_anchor(&self, location: &Location, cx: &App) -> Option<CanvasRect> {
         let card = self.code_card(location.file())?;
         let font = font(cx.theme().mono_font_family.clone());
-        let size = cx.theme().mono_font_size * self.state.camera().zoom();
-        let system = cx.text_system();
-        let column = system
-            .advance(system.resolve_font(&font), size, ' ')
-            .map_or(size * 0.6, |advance| advance.width);
+        let size = px(f32::from(cx.theme().mono_font_size) * self.state.camera().zoom());
+        let column = crate::canvas::card_source::glyph_width(cx.text_system(), (&font, size), ' ');
         project(card, NoteTarget::Symbol(location), f32::from(column))
     }
 }
@@ -58,8 +55,10 @@ mod tests {
     fn location(source: &str, file: &codeview_model::FileId, fragment: &str) -> Location {
         let start = source.find(fragment).expect("фрагмент исходника");
         let offset = |value| ByteOffset::new(u32::try_from(value).expect("смещение примера"));
-        let range = TextRange::new(offset(start), offset(start + fragment.len()))
-            .expect("диапазон объявления");
+        let end = start
+            .checked_add(fragment.len())
+            .expect("конец найденного фрагмента");
+        let range = TextRange::new(offset(start), offset(end)).expect("диапазон объявления");
         Location::new(file.clone(), range)
     }
 

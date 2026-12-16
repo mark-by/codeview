@@ -2,7 +2,7 @@ use codeview_lsp::QueryKind;
 use codeview_model::{ByteOffset, DocumentRevision, FileId, RootId, RootRevision, SymbolId};
 use codeview_symbols::{QueryRevisions, SelectedSymbol, SelectionMode};
 
-use crate::symbols::{SymbolClass, SymbolController};
+use crate::app::symbols::{SymbolClass, SymbolController};
 
 #[test]
 fn answer_locations_distinguish_the_same_path_in_two_roots() {
@@ -15,7 +15,7 @@ fn answer_locations_distinguish_the_same_path_in_two_roots() {
     let first = RootId::new();
     let second = RootId::new();
     let roots = [(first, Path::new("/alpha")), (second, Path::new("/beta"))];
-    let index = SearchIndex::from_roots(&Default::default(), roots);
+    let index = SearchIndex::from_roots(&codeview_source::SourceSnapshot::default(), roots);
     let range = TextRange::new(ByteOffset::new(3), ByteOffset::new(6)).unwrap();
     let button = |root| {
         let file = FileId::new(root, "lib.rs".parse().unwrap());
@@ -70,22 +70,24 @@ fn old_position_cannot_start_a_query_for_the_same_name() {
         DocumentRevision::from_content(b"run(); run();"),
     );
     let mut controller = SymbolController::default();
-    controller.select(first.clone(), SymbolClass::Function, SelectionMode::Replace);
     controller.select(
-        second.clone(),
-        SymbolClass::Function,
+        (first.clone(), SymbolClass::Function),
+        SelectionMode::Replace,
+    );
+    controller.select(
+        (second.clone(), SymbolClass::Function),
         SelectionMode::Replace,
     );
 
     // Act: подготовка первого вызова завершилась после смены позиции.
-    let old = controller.begin_query(&first, QueryKind::Definition, revisions);
+    let old = controller.begin_query((&first, QueryKind::Definition), revisions);
 
     // Assert: индикатор и запрос относятся только к актуальной позиции.
     assert!(old.is_none());
     assert!(!controller.is_loading());
     assert!(
         controller
-            .begin_query(&second, QueryKind::Definition, revisions)
+            .begin_query((&second, QueryKind::Definition), revisions)
             .is_some()
     );
 }

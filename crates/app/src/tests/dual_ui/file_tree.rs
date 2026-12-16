@@ -4,7 +4,7 @@ use codeview_canvas::CanvasStatus;
 use codeview_model::{RelativePath, RootId};
 use codeview_persistence::{AppDirectories, FileTreeState, WorkspaceRoot};
 
-use crate::file_tree::{FileTree, Tree};
+use crate::app::file_tree::{FileTree, Tree};
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{MouseButton, SharedString};
 
@@ -310,14 +310,7 @@ fn hiding_a_folder_removes_its_cards_and_edges_and_survives_restart() -> anyhow:
     ui.frame(|view, window, cx| {
         assert_eq!(window.find("tree-check:src").checked(), Some(false));
         assert!(window.try_find("tree-check:src/lib.js").is_none());
-        assert!(
-            view.canvas
-                .read(cx)
-                .snapshot()
-                .expect("кадр")
-                .edges()
-                .is_empty()
-        );
+        assert_eq!(view.canvas.read(cx).snapshot().expect("кадр").edges(), []);
     });
     ui.click("tree-fold:src");
     ui.click("tree-check:src/lib.js");
@@ -501,7 +494,7 @@ fn workspace_ui_toggles_only_the_selected_root() -> anyhow::Result<()> {
     let second_file = codeview_model::FileId::new(second_id, RelativePath::new("src/lib.rs")?);
     ui.cx.update(|cx| {
         ui.view.update(cx, |view, cx| {
-            view.navigate_node(codeview_graph::NodeId::File(second_file), cx);
+            view.navigate_node(&codeview_graph::NodeId::File(second_file), cx);
         });
     });
     ui.wait_for(|view, _| view.files.row_count() == 5);

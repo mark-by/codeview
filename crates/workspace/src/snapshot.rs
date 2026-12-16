@@ -160,7 +160,7 @@ enum Origin {
     },
 }
 
-pub(crate) struct SnapshotParts {
+pub(super) struct SnapshotParts {
     pub(crate) root: WorkspaceRoot,
     pub(crate) root_revision: RootRevision,
     pub(crate) source: Arc<SourceSnapshot>,
@@ -171,14 +171,14 @@ pub(crate) struct SnapshotParts {
     pub(crate) tree_map: Arc<LayoutSnapshot>,
 }
 
-pub(crate) struct SnapshotState<'a> {
+pub(super) struct SnapshotState<'a> {
     pub(crate) status: WorkspaceStatus,
     pub(crate) failures: &'a [WorkspaceFailure],
     pub(crate) cache_report: CacheReport,
 }
 
 impl RevisionSnapshot {
-    pub(crate) fn new(parts: SnapshotParts, state: SnapshotState<'_>) -> Self {
+    pub(super) fn new(parts: SnapshotParts, state: SnapshotState<'_>) -> Self {
         Self {
             root: parts.root,
             root_revision: parts.root_revision,

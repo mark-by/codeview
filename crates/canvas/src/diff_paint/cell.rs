@@ -1,9 +1,13 @@
+use num_traits::AsPrimitive;
 use std::ops::Range;
 
-use gpui_kit::{component::ActiveTheme, *};
+use gpui_kit::{
+    App, Bounds, Font, Hsla, Pixels, ShapedLine, SharedString, TextRun, Window, WindowTextSystem,
+    component::ActiveTheme, point, px, size,
+};
 
 use super::{DiffPaint, Frame, NUMBER_COLUMNS, gutter_columns};
-use crate::{
+use crate::canvas::{
     DiffCell, DiffKind, DiffMode,
     card_source::{BODY_INSETS, column_advance},
 };
@@ -19,10 +23,10 @@ pub(super) enum Pane {
 }
 
 pub(super) fn split(row: Bounds<Pixels>) -> (Bounds<Pixels>, Bounds<Pixels>) {
-    let half = size(row.size.width / 2.0, row.size.height);
+    let half = size(px(f32::from(row.size.width) * 0.5), row.size.height);
     (
         Bounds::new(row.origin, half),
-        Bounds::new(row.origin + point(half.width, px(0.)), half),
+        Bounds::new(row.top_center(), half),
     )
 }
 
@@ -33,7 +37,7 @@ pub(super) struct CellPainter<'a> {
     cx: &'a App,
     font: &'a Font,
     font_size: Pixels,
-    column: Pixels,
+    column: f32,
     line_base: Option<usize>,
 }
 
@@ -50,7 +54,7 @@ impl<'a> CellPainter<'a> {
             cx,
             font,
             font_size,
-            column,
+            column: column.into(),
             line_base,
         }
     }
@@ -97,10 +101,11 @@ impl<'a> CellPainter<'a> {
             self.frame.mark(pane, ink.opacity(CHANGE_OPACITY));
         }
         self.gutter(pane, (cell, side, sign, ink));
-        let code_start = self.inset() + self.column * gutter_columns(self.input.mode);
+        let inset = self.inset();
+        let code_start = self.column.mul_add(gutter_columns(self.input.mode), inset);
         let code = Bounds::from_corners(
-            pane.origin + point(code_start, px(0.)),
-            pane.bottom_right() - point(self.inset(), px(0.)),
+            point(px(f32::from(pane.left()) + code_start), pane.top()),
+            point(px(f32::from(pane.right()) - inset), pane.bottom()),
         );
         if self.frame.clip(code).is_none() {
             return;
@@ -112,8 +117,9 @@ impl<'a> CellPainter<'a> {
                 .filter(|hit| cell.new == Some(hit.row)),
             Pane::Old => None,
         };
-        let fragment =
-            selected.and_then(|hit| hit.fragment(self.line_base? + cell.offset, cell.text.len()));
+        let fragment = selected.and_then(|hit| {
+            hit.fragment(self.line_base?.checked_add(cell.offset)?, cell.text.len())
+        });
         if selected.is_some() && self.line_base.is_none() || self.input.strips && fragment.is_some()
         {
             self.frame.mark(code, theme.warning.opacity(MATCH_OPACITY));
@@ -140,12 +146,12 @@ impl<'a> CellPainter<'a> {
         for number in numbers.into_iter().flatten() {
             if let Some(number) = number.filter(|_| !self.input.strips && !cell.continued) {
                 let shaped = self.shape(
-                    (number + 1).to_string().into(),
+                    number.saturating_add(1).to_string().into(),
                     self.cx.theme().muted_foreground,
                 );
                 if let Some(clip) = self.frame.clip(pane) {
-                    let origin =
-                        pane.origin + point(x + pitch - self.column - shaped.width, px(0.));
+                    let left = x + pitch - self.column - f32::from(shaped.width);
+                    let origin = point(px(f32::from(pane.left()) + left), pane.top());
                     self.frame.text((clip, origin), shaped);
                 }
             }
@@ -157,24 +163,25 @@ impl<'a> CellPainter<'a> {
     }
 
     fn strip(&mut self, code: Bounds<Pixels>, (text, ink): (&str, Hsla)) {
-        let mut column = 0;
+        let code = code.map(f32::from);
+        let mut column = 0_usize;
         for token in text.split_inclusive(char::is_whitespace) {
             let visible = token.trim_end_matches(char::is_whitespace).chars().count();
-            let width = self.column * visible as f32;
-            let left = self.column * column as f32;
+            let width = self.column * AsPrimitive::<f32>::as_(visible);
+            let left = self.column * AsPrimitive::<f32>::as_(column);
             if left >= code.size.width {
                 break;
             }
             if visible > 0 {
                 let height = code.size.height / 3.0;
                 let bounds = Bounds::new(
-                    code.origin + point(left, height),
-                    size(width.min(code.size.width - left), height),
+                    point(px(code.left() + left), px(code.top() + height)),
+                    size(px(width.min(code.size.width - left)), px(height)),
                 );
                 self.frame.mark(bounds, ink);
             }
             for ch in token.chars() {
-                column += column_advance(ch, column);
+                column = column.saturating_add(column_advance(ch, column));
             }
         }
     }
@@ -185,7 +192,7 @@ impl<'a> CellPainter<'a> {
         (cell, fragment, ink): (&DiffCell, Option<Range<usize>>, Hsla),
     ) {
         let mut text = String::with_capacity(cell.text.len());
-        let mut column = 0;
+        let mut column = 0_usize;
         let mut range = 0..0;
         for (byte, ch) in cell.text.char_indices() {
             let advance = column_advance(ch, column);
@@ -202,17 +209,17 @@ impl<'a> CellPainter<'a> {
                     range.end = text.len();
                 }
             }
-            column += advance;
+            column = column.saturating_add(advance);
         }
         let shaped = self.shape(text.into(), ink);
         if fragment.is_some() {
-            let a = shaped.x_for_index(range.start);
-            let b = shaped.x_for_index(range.end);
+            let a = f32::from(shaped.x_for_index(range.start));
+            let b = f32::from(shaped.x_for_index(range.end));
             let x = a.min(b);
-            let width = (b - a).abs().max(px(1.0));
+            let width = (b - a).abs().max(1.0);
             let mark = Bounds::new(
-                code.origin + point(x, px(0.)),
-                size(width, code.size.height),
+                point(px(f32::from(code.left()) + x), code.top()),
+                size(px(width), code.size.height),
             )
             .intersect(&code);
             self.frame
@@ -223,16 +230,16 @@ impl<'a> CellPainter<'a> {
         }
     }
 
-    fn label(&mut self, (bounds, x): (Bounds<Pixels>, Pixels), (text, ink): (SharedString, Hsla)) {
+    fn label(&mut self, (bounds, x): (Bounds<Pixels>, f32), (text, ink): (SharedString, Hsla)) {
         if let Some(clip) = self.frame.clip(bounds) {
-            let origin = bounds.origin + point(x, px(0.));
+            let origin = point(px(f32::from(bounds.left()) + x), bounds.top());
             let shaped = self.shape(text, ink);
             self.frame.text((clip, origin), shaped);
         }
     }
 
-    fn inset(&self) -> Pixels {
-        px(BODY_INSETS as f32 * self.input.zoom / 2.0)
+    fn inset(&self) -> f32 {
+        AsPrimitive::<f32>::as_(BODY_INSETS) * self.input.zoom / 2.0
     }
 
     fn shape(&self, text: SharedString, ink: Hsla) -> ShapedLine {

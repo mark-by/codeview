@@ -1,7 +1,10 @@
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Sizable as _, StyledExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{
+    App, Context, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    StatefulInteractiveElement, Styled, TestSupportExt, Window, div,
+};
 
 mod panels;
 
@@ -12,51 +15,49 @@ use super::shell::{
 };
 use panels::Side;
 
-impl Render for CodeView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        self.trace_workspace("render", cx);
-        let widths = self.panel_layout(window);
+impl CodeView {
+    fn command_surface(&self, cx: &Context<'_, Self>) -> gpui_kit::Div {
         div()
             .track_focus(&self.focus_handle)
             .key_context(SHELL_KEY_CONTEXT)
             .on_action(
                 cx.listener(|view, _: &super::shell::ShowWorkspace, window, cx| {
-                    view.action(AppCommand::ShowWorkspace, window, cx);
+                    view.action(AppCommand::ShowWorkspace, (window, cx));
                 }),
             )
             .on_action(
                 cx.listener(|view, _: &super::shell::ShowNotes, window, cx| {
-                    view.action(AppCommand::ShowNotes, window, cx);
+                    view.action(AppCommand::ShowNotes, (window, cx));
                 }),
             )
             .on_action(
                 cx.listener(|view, _: &super::shell::ShowHistory, window, cx| {
-                    view.action(AppCommand::ShowHistory, window, cx);
+                    view.action(AppCommand::ShowHistory, (window, cx));
                 }),
             )
             .on_action(
                 cx.listener(|view, _: &super::shell::ShowChanges, window, cx| {
-                    view.action(AppCommand::ShowChanges, window, cx);
+                    view.action(AppCommand::ShowChanges, (window, cx));
                 }),
             )
             .on_action(
                 cx.listener(|view, _: &super::shell::ShowLenses, window, cx| {
-                    view.action(AppCommand::ShowLenses, window, cx);
+                    view.action(AppCommand::ShowLenses, (window, cx));
                 }),
             )
             .on_action(
                 cx.listener(|view, _: &super::shell::ShowSavedViews, window, cx| {
-                    view.action(AppCommand::ShowSavedViews, window, cx);
+                    view.action(AppCommand::ShowSavedViews, (window, cx));
                 }),
             )
             .on_key_down(cx.listener(|view, event, window, cx| {
                 view.handle_shortcut(event, (window, cx));
             }))
             .on_action(cx.listener(|view, _: &OpenCommandPalette, window, cx| {
-                view.action(AppCommand::CommandPalette, window, cx);
+                view.action(AppCommand::CommandPalette, (window, cx));
             }))
             .on_action(cx.listener(|view, _: &OpenSettings, window, cx| {
-                view.action(AppCommand::Settings, window, cx);
+                view.action(AppCommand::Settings, (window, cx));
             }))
             .on_action(
                 cx.listener(|view, _: &codeview_canvas::OpenQuickSettings, window, cx| {
@@ -64,23 +65,31 @@ impl Render for CodeView {
                 }),
             )
             .on_action(cx.listener(|view, _: &FocusSearch, window, cx| {
-                view.action(AppCommand::FocusSearch, window, cx);
+                view.action(AppCommand::FocusSearch, (window, cx));
             }))
             .on_action(cx.listener(|view, _: &TogglePanels, window, cx| {
-                view.action(AppCommand::TogglePanels, window, cx);
+                view.action(AppCommand::TogglePanels, (window, cx));
             }))
             .on_action(cx.listener(|view, _: &ShowLocalFiles, window, cx| {
-                view.action(AppCommand::ShowLocalFiles, window, cx);
+                view.action(AppCommand::ShowLocalFiles, (window, cx));
             }))
             .on_action(cx.listener(|view, _: &ShowSymbols, window, cx| {
-                view.action(AppCommand::ShowSymbols, window, cx);
+                view.action(AppCommand::ShowSymbols, (window, cx));
             }))
             .on_action(cx.listener(|view, _: &ShowFindInCode, window, cx| {
-                view.action(AppCommand::ShowFindInCode, window, cx);
+                view.action(AppCommand::ShowFindInCode, (window, cx));
             }))
             .on_action(cx.listener(|view, _: &ShowFindInFile, window, cx| {
-                view.action(AppCommand::ShowFindInFile, window, cx);
+                view.action(AppCommand::ShowFindInFile, (window, cx));
             }))
+    }
+}
+
+impl Render for CodeView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.trace_workspace("render", cx);
+        let widths = self.panel_layout(window);
+        self.command_surface(cx)
             .v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -92,7 +101,7 @@ impl Render for CodeView {
             .children(
                 self.canvas_menu
                     .as_ref()
-                    .map(crate::context_menu::CanvasMenu::element),
+                    .map(crate::app::context_menu::CanvasMenu::element),
             )
             .map(|root| {
                 if self.settings.is_none()

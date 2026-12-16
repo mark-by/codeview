@@ -69,30 +69,31 @@ impl FolderId {
 
     /// Возвращает непосредственного родителя, если он не является самим корнем.
     pub fn parent(&self) -> Option<Self> {
-        ancestors(self.root, &self.path).next_back()
+        Self::ancestors(self.root, &self.path).next_back()
     }
-}
 
-pub(super) fn ancestors(
-    root: RootId,
-    path: &RelativePath,
-) -> impl DoubleEndedIterator<Item = FolderId> + '_ {
-    path.as_str()
-        .match_indices('/')
-        .filter_map(move |(end, _)| {
-            let prefix = path.as_str().get(..end)?;
-            // Префикс нормализованного пути до разделителя сам является путём.
-            #[expect(
-                clippy::expect_used,
-                reason = "Префикс нормализованного пути до разделителя корректен"
-            )]
-            let relative = prefix.parse().expect("нормализованный префикс");
-            Some(FolderId::new(root, relative))
-        })
+    pub(crate) fn ancestors(
+        root: RootId,
+        path: &RelativePath,
+    ) -> impl DoubleEndedIterator<Item = Self> + '_ {
+        path.as_str()
+            .match_indices('/')
+            .filter_map(move |(end, _)| {
+                let prefix = path.as_str().get(..end)?;
+                // Префикс нормализованного пути до разделителя сам является путём.
+                #[expect(
+                    clippy::expect_used,
+                    reason = "Префикс нормализованного пути до разделителя корректен"
+                )]
+                let relative = prefix.parse().expect("нормализованный префикс");
+                Some(Self::new(root, relative))
+            })
+    }
 }
 
 /// Видимая сущность с независимыми пространствами идентификаторов.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum NodeId {
     /// Файл.
     File(FileId),
@@ -101,10 +102,58 @@ pub enum NodeId {
 }
 
 impl NodeId {
+    /// Возвращает корень узла.
+    pub const fn root(&self) -> RootId {
+        match self {
+            Self::File(file) => file.root(),
+            Self::Folder(folder) => folder.root(),
+        }
+    }
+
+    /// Возвращает путь узла относительно его корня.
+    pub const fn path(&self) -> &RelativePath {
+        match self {
+            Self::File(file) => file.path(),
+            Self::Folder(folder) => folder.path(),
+        }
+    }
+
+    /// Возвращает идентификатор файла по ссылке.
+    ///
+    /// # Errors
+    /// Для папки возвращает ссылку на её идентификатор.
+    pub const fn try_file(&self) -> Result<&FileId, &FolderId> {
+        match self {
+            Self::File(file) => Ok(file),
+            Self::Folder(folder) => Err(folder),
+        }
+    }
+
+    /// Возвращает файл для операций над карточками файлов.
+    pub fn file(&self) -> Option<&FileId> {
+        self.try_file().ok()
+    }
+
+    /// Возвращает папку для операций над группами узлов.
+    pub fn folder(&self) -> Option<&FolderId> {
+        self.try_file().err()
+    }
+
+    /// Извлекает идентификатор файла без копирования.
+    ///
+    /// # Errors
+    /// Для папки возвращает её идентификатор.
+    pub fn into_file(self) -> Result<FileId, FolderId> {
+        match self {
+            Self::File(file) => Ok(file),
+            Self::Folder(folder) => Err(folder),
+        }
+    }
+
     /// Возвращает непосредственную папку узла, если узел не лежит в корне.
     pub fn parent(&self) -> Option<FolderId> {
         match self {
-            Self::File(file) => ancestors(file.root(), file.path()).next_back(),
+            Self::File(file) => FolderId::ancestors(file.root(), file.path()).next_back(),
             Self::Folder(folder) => folder.parent(),
         }
     }

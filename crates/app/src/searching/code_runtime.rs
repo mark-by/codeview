@@ -5,11 +5,11 @@ use std::sync::{
 
 use codeview_model::FileId;
 use codeview_search::{CodeQuery, CodeResults, SearchProgress};
-use gpui_kit::*;
+use gpui_kit::{AppContext, Context};
 use tokio::sync::mpsc;
 
 use super::{Progress, SearchStatus, SourceIdentity};
-use crate::shell::CodeView;
+use crate::app::shell::CodeView;
 
 enum SearchEvent {
     Progress(SearchProgress),
@@ -18,8 +18,8 @@ enum SearchEvent {
 
 impl CodeView {
     pub(crate) fn refresh_code(&mut self, cx: &mut Context<'_, Self>) {
-        let pattern = self.code_query.read(cx).value().to_owned();
-        let mask = self.code_mask.read(cx).value().to_owned();
+        let pattern = self.code_query.read(cx).value();
+        let mask = self.code_mask.read(cx).value();
         let case_sensitive = self.code_search.case_sensitive;
         let regex = self.code_search.regex;
         let request = self.code_search.reset();

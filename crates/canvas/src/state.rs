@@ -4,6 +4,7 @@ use crate::{Camera, CanvasFilters, ExpansionState, Selection};
 
 /// Активный инструмент непосредственного взаимодействия с canvas.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CanvasTool {
     /// Click и drag работают с выделением, а не перемещают камеру.
     #[default]
@@ -25,6 +26,7 @@ pub struct CanvasState {
 
 impl CanvasState {
     /// Сохраняет вид перед открытием ревизии без временного наведения мыши.
+    #[must_use]
     pub fn checkpoint(&self) -> Self {
         Self {
             camera: self.camera,
@@ -95,7 +97,7 @@ impl CanvasState {
     }
 
     /// Устанавливает активный инструмент взаимодействия.
-    pub fn set_tool(&mut self, tool: CanvasTool) {
+    pub const fn set_tool(&mut self, tool: CanvasTool) {
         self.tool = tool;
     }
 

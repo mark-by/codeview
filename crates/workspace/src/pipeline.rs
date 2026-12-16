@@ -5,16 +5,16 @@ use codeview_model::{DependencyRecord, FileId};
 use codeview_persistence::DerivedCache;
 use codeview_source::SourceChange;
 
-use crate::cache::{CacheContext, CacheOutcome};
-use crate::graph::{changed_files, dependency_delta, metadata_delta};
-use crate::{
+use super::cache::{CacheContext, CacheOutcome};
+use super::graph::{changed_files, dependency_delta, metadata_delta};
+use super::{
     CacheReport, LiveWorkspace, OperationControl, OperationProgress, OperationStage, PipelineKind,
     PipelineRequest, ProgressCount, SnapshotState, WorkspaceError, WorkspaceFailure,
     WorkspaceFailureKind, WorkspaceStatus, analysis,
 };
 
 #[derive(Debug)]
-pub(crate) struct Engine {
+pub(super) struct Engine {
     pub(crate) live: LiveWorkspace,
     cache: DerivedCache,
     interrupted: bool,

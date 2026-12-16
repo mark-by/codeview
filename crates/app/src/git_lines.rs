@@ -17,7 +17,7 @@ use similar::{Algorithm, DiffOp, capture_diff_slices};
 type Changes = BTreeMap<FileId, FileChange>;
 
 #[derive(Default, Debug)]
-pub(crate) struct WorkingChanges {
+pub(super) struct WorkingChanges {
     pub(crate) repositories: BTreeMap<RootId, Repository>,
     pub(crate) files: Changes,
     pub(crate) dirty_folders: BTreeSet<FolderId>,
@@ -25,13 +25,13 @@ pub(crate) struct WorkingChanges {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Repository {
+pub(super) struct Repository {
     pub(crate) branch: String,
     pub(crate) head: Option<String>,
 }
 
 #[derive(Debug)]
-pub(crate) struct FileChange {
+pub(super) struct FileChange {
     pub(crate) base: Option<Arc<str>>,
     pub(crate) current: Option<Arc<str>>,
     pub(crate) hunks: Vec<Hunk>,
@@ -41,22 +41,22 @@ pub(crate) struct FileChange {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Hunk {
+pub(super) struct Hunk {
     pub(crate) old: Range<usize>,
     pub(crate) new: Range<usize>,
 }
 
 mod folders;
-pub(crate) mod history;
+pub(super) mod history;
 mod status;
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn collect(snapshot: &RevisionSnapshot) -> WorkingChanges {
+pub(super) fn collect(snapshot: &RevisionSnapshot) -> WorkingChanges {
     collect_against(snapshot, None)
 }
 
-pub(crate) fn collect_against(
+pub(super) fn collect_against(
     snapshot: &RevisionSnapshot,
     branch: Option<&history::picker::Branch>,
 ) -> WorkingChanges {
@@ -215,10 +215,7 @@ impl FileChange {
         let hunks = self
             .hunks
             .iter()
-            .map(|hunk| codeview_canvas::DiffHunk {
-                old: hunk.old.clone(),
-                new: hunk.new.clone(),
-            })
+            .map(|hunk| codeview_canvas::DiffHunk::from_ranges(hunk.old.clone(), hunk.new.clone()))
             .collect();
         source
             .with_line_change_runs(self.rows())

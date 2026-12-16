@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 
 use codeview_graph::{ByteSize, NodeId, Projection};
 
-use crate::groups::{Groups, group_nodes};
-use crate::{DirtyLayout, Extent, LayoutError, LayoutSnapshot, Rect};
+use crate::{DirtyLayout, Extent, Groups, LayoutError, LayoutSnapshot, Rect, group_nodes};
 
 mod squarify;
 

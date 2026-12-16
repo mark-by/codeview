@@ -1,9 +1,12 @@
 use codeview_graph::NodeId;
 use gpui_kit::component::{ActiveTheme, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{
+    App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Stateful,
+    Styled, div, px, rems,
+};
 
-use crate::card_source::CodeTargets;
+use crate::canvas::card_source::CodeTargets;
 use crate::{CanvasRect, NodeDetail, RenderNode};
 
 pub(super) const HEADER_REMS: f32 = 1.5;
@@ -12,7 +15,7 @@ const LABEL_INSET_REMS: f32 = 0.5;
 const ICON_REMS: f32 = 0.75;
 const ICON_GAP_REMS: f32 = 0.25;
 const SOLID_FILE_SIDE: Pixels = px(12.0);
-pub(crate) const SOURCE_GLYPH_THRESHOLD: Pixels = px(7.0);
+pub(super) const SOURCE_GLYPH_THRESHOLD: Pixels = px(7.0);
 
 #[derive(Debug, PartialEq, Eq)]
 enum FileLod {
@@ -21,7 +24,7 @@ enum FileLod {
     Text,
 }
 
-pub(crate) fn solid(bounds: CanvasRect) -> bool {
+pub(super) fn solid(bounds: CanvasRect) -> bool {
     px(bounds.width().min(bounds.height())) < SOLID_FILE_SIDE
 }
 
@@ -38,16 +41,16 @@ fn file_lod(bounds: CanvasRect, font_size: Pixels) -> FileLod {
 }
 
 fn is_overview(graph_zoom: Option<f32>, font_size: Pixels) -> bool {
-    graph_zoom.is_some_and(|zoom| font_size * zoom < SOURCE_GLYPH_THRESHOLD)
+    graph_zoom.is_some_and(|zoom| px(f32::from(font_size) * zoom) < SOURCE_GLYPH_THRESHOLD)
 }
 
 #[derive(Default)]
 pub(super) struct NodeLayers<'a> {
     pub targets: Option<&'a CodeTargets>,
-    pub highlight: Option<crate::navigation::Highlight>,
+    pub highlight: Option<crate::canvas::navigation::Highlight>,
     pub diff_visible: bool,
     pub highlight_changes: bool,
-    pub comparison: Option<crate::diff_paint::DiffPaint>,
+    pub comparison: Option<crate::canvas::diff_paint::DiffPaint>,
     pub lens: Option<&'a crate::CanvasLens>,
 }
 
@@ -65,16 +68,13 @@ pub(super) fn render_node(
         lens,
     } = layers;
     let bounds = node.bounds();
-    let file_colour = match node.id() {
-        NodeId::File(file) => {
-            let silhouette = match node.graph_zoom {
-                Some(_) => solid(bounds),
-                None => node.detail() == NodeDetail::Block,
-            };
-            Some(file_colour(file, lens.filter(|_| silhouette)))
-        }
-        NodeId::Folder(_) => None,
-    };
+    let file_colour = node.id().file().map(|file| {
+        let silhouette = match node.graph_zoom {
+            Some(_) => solid(bounds),
+            None => node.detail() == NodeDetail::Block,
+        };
+        file_colour(file, lens.filter(|_| silhouette))
+    });
     let (border, background) = node_colors(node, (file_colour, diff_visible), cx);
     let zoom = node.graph_zoom.unwrap_or(1.0);
     let card = div()
@@ -93,7 +93,7 @@ pub(super) fn render_node(
             bounds.height().max(1.0)
         }))
         .overflow_hidden()
-        .rounded(cx.theme().radius * zoom)
+        .rounded(px(f32::from(cx.theme().radius) * zoom))
         .border(px(zoom.min(1.0)))
         .border_color(border)
         .bg(background)
@@ -102,8 +102,8 @@ pub(super) fn render_node(
         render_graph_contents(
             GraphContent {
                 node,
-                targets,
                 highlight,
+                targets,
                 zoom,
                 file_colour,
                 diff_visible,
@@ -126,7 +126,7 @@ pub(super) fn render_node(
             .when_some(
                 node.source.as_ref().map(std::sync::Arc::clone),
                 |card, source| {
-                    card.child(crate::card_source::render(
+                    card.child(crate::canvas::card_source::render(
                         source,
                         (None, diff_visible, highlight_changes),
                         cx,
@@ -138,7 +138,7 @@ pub(super) fn render_node(
 
 pub(super) fn file_colour(file: &codeview_model::FileId, lens: Option<&crate::CanvasLens>) -> Hsla {
     lens.and_then(|lens| lens.colour(file))
-        .unwrap_or_else(|| crate::palette::file_colour(file.path().as_str()))
+        .unwrap_or_else(|| crate::canvas::palette::file_colour(file.path().as_str()))
 }
 
 fn node_colors(
@@ -149,13 +149,13 @@ fn node_colors(
     let border = if node.is_selected() {
         cx.theme().selection
     } else {
-        match node.id() {
-            NodeId::File(_) => file_colour.unwrap_or(cx.theme().border),
-            NodeId::Folder(_) if diff_visible && node.is_dirty_folder() => cx.theme().success,
-            NodeId::Folder(_) if is_overview(node.graph_zoom, cx.theme().mono_font_size) => {
+        match node.id().try_file() {
+            Ok(_) => file_colour.unwrap_or(cx.theme().border),
+            Err(_) if diff_visible && node.is_dirty_folder() => cx.theme().success,
+            Err(_) if is_overview(node.graph_zoom, cx.theme().mono_font_size) => {
                 cx.theme().muted_foreground
             }
-            NodeId::Folder(_) => cx.theme().border,
+            Err(_) => cx.theme().border,
         }
     };
     let background = match (file_colour, node.graph_zoom, node.detail()) {
@@ -168,13 +168,13 @@ fn node_colors(
 
 struct GraphContent<'a> {
     node: &'a RenderNode,
-    highlight: Option<crate::navigation::Highlight>,
+    highlight: Option<crate::canvas::navigation::Highlight>,
     targets: Option<&'a CodeTargets>,
     zoom: f32,
     file_colour: Option<Hsla>,
     diff_visible: bool,
     highlight_changes: bool,
-    comparison: Option<crate::diff_paint::DiffPaint>,
+    comparison: Option<crate::canvas::diff_paint::DiffPaint>,
 }
 
 fn render_graph_contents(
@@ -195,7 +195,8 @@ fn render_graph_contents(
     let NodeId::File(file) = node.id() else {
         return card;
     };
-    let strips = match file_lod(node.bounds(), cx.theme().mono_font_size * zoom) {
+    let font_size = px(f32::from(cx.theme().mono_font_size) * zoom);
+    let strips = match file_lod(node.bounds(), font_size) {
         FileLod::Solid => return card.bg(file_colour.unwrap_or(cx.theme().popover)),
         FileLod::Strips => true,
         FileLod::Text => false,
@@ -208,8 +209,8 @@ fn render_graph_contents(
                 .flatten();
             let targets = targets
                 .filter(|_| !strips)
-                .map(|targets| (file.clone(), targets.clone()));
-            let graph = crate::card_source::GraphSource {
+                .map(|targets| (file.clone(), std::rc::Rc::clone(targets)));
+            let graph = crate::canvas::card_source::GraphSource {
                 world_width: node.bounds().width() / zoom,
                 highlight,
                 zoom,
@@ -219,9 +220,9 @@ fn render_graph_contents(
             };
             let card = if let Some(mut input) = comparison {
                 input.strips = strips;
-                card.child(crate::diff_paint::render(input, cx))
+                card.child(crate::canvas::diff_paint::render(input, cx))
             } else {
-                card.child(crate::card_source::render(
+                card.child(crate::canvas::card_source::render(
                     source,
                     (Some(graph), diff_visible, highlight_changes),
                     cx,
@@ -241,7 +242,7 @@ fn render_graph_contents(
 }
 
 pub(super) fn label_size(rem: Pixels) -> Pixels {
-    rem * LABEL_REMS
+    px(f32::from(rem) * LABEL_REMS)
 }
 
 pub(super) fn label_width(node: &RenderNode, title: Pixels, rem: Pixels) -> Pixels {
@@ -250,7 +251,8 @@ pub(super) fn label_width(node: &RenderNode, title: Pixels, rem: Pixels) -> Pixe
     } else {
         0.0
     };
-    title + rem * (2.0 * LABEL_INSET_REMS + icon)
+    let padding = LABEL_INSET_REMS.mul_add(2.0, icon);
+    px(f32::from(rem).mul_add(padding, title.into()))
 }
 
 pub(super) fn render_label(
@@ -326,10 +328,12 @@ fn change_summary(source: &crate::SourceExcerpt, cx: &App) -> Option<Div> {
 }
 
 fn node_element_id(id: &NodeId) -> ElementId {
-    let (kind, root, path) = match id {
-        NodeId::File(file) => ("file", file.root(), file.path().as_str()),
-        NodeId::Folder(folder) => ("folder", folder.root(), folder.path().as_str()),
+    let kind = match id.try_file() {
+        Ok(_) => "file",
+        Err(_) => "folder",
     };
+    let root = id.root();
+    let path = id.path().as_str();
     ElementId::Name(format!("canvas-{kind}-{}-{path}", root.as_uuid()).into())
 }
 

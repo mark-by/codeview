@@ -1,7 +1,7 @@
 //! Замер подготовки снимка canvas после pan/zoom, без окна GPUI.
 
 #[path = "viewport_prepare/fixture.rs"]
-mod fixture;
+pub mod fixture;
 
 use std::{error::Error, time::Instant};
 
@@ -145,7 +145,11 @@ fn summarize(name: &str, samples: &[Sample]) -> BenchResult<()> {
         };
         let mut times: Vec<_> = subset().map(|sample| sample.ns).collect();
         times.sort_unstable();
-        let rank = (times.len() * 95).div_ceil(100);
+        let rank = times
+            .len()
+            .checked_mul(95)
+            .ok_or("слишком много замеров")?
+            .div_ceil(100);
         let p95 = times
             .get(rank.saturating_sub(1))
             .ok_or("no timings for percentile")?;

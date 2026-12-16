@@ -35,17 +35,17 @@ mod tests {
     #[test]
     fn assigns_original_srgb_ink_by_class_and_clamps_to_last_entry() {
         for (index, expected) in [
-            (0, 0xc9d1d9),
-            (1, 0xff7b72),
-            (2, 0xa5d6ff),
-            (3, 0x8b949e),
-            (4, 0x79c0ff),
-            (5, 0xffa657),
-            (6, 0xd2a8ff),
-            (7, 0x8d96a0),
-            (8, 0x7ee787),
-            (9, 0xf0f6fc),
-            (15, 0xf0f6fc),
+            (0, 0x00c9_d1d9),
+            (1, 0x00ff_7b72),
+            (2, 0x00a5_d6ff),
+            (3, 0x008b_949e),
+            (4, 0x0079_c0ff),
+            (5, 0x00ff_a657),
+            (6, 0x00d2_a8ff),
+            (7, 0x008d_96a0),
+            (8, 0x007e_e787),
+            (9, 0x00f0_f6fc),
+            (15, 0x00f0_f6fc),
         ] {
             let ink = Rgba::from(SyntaxClass(index).ink());
             let expected = rgb(expected);

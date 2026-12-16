@@ -1,6 +1,7 @@
 use codeview_commands::HumanOrigin;
 use codeview_model::RootId;
 use gpui_kit::{
+    Context, IntoElement, ParentElement, SharedString, Styled,
     assets::IconName,
     component::{
         Sizable as _, StyledExt as _,
@@ -9,13 +10,13 @@ use gpui_kit::{
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
-    *,
+    div,
 };
 
-use crate::{CodeView, commands::AppCommand, roots::RootAction};
+use crate::app::{CodeView, commands::AppCommand, roots::RootAction};
 
 impl CodeView {
-    pub(crate) fn workspace_panel(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    pub(crate) fn workspace_panel(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         v_flex()
             .flex_1()
             .min_h_0()
@@ -132,6 +133,6 @@ fn workspace_command_button(
         .small()
         .label(label)
         .on_click(cx.listener(move |view, _, window, cx| {
-            view.dispatch(command, HumanOrigin::Panel, window, cx);
+            view.dispatch(command, (HumanOrigin::Panel, window, cx));
         }))
 }

@@ -2,18 +2,18 @@ use std::{ops::Range, sync::Arc};
 
 use codeview_model::FileId;
 
-use crate::diff::{Comparison, DiffHunk, DiffOptions, DiffRows};
+use crate::canvas::diff::{Comparison, DiffHunk, DiffOptions, DiffRows};
 
 mod palette;
 mod syntax;
 mod visual_rows;
 
-pub(crate) use crate::palette::code_paper;
-pub(crate) use visual_rows::TEXT_CELLS;
+pub(super) use crate::canvas::palette::code_paper;
+pub(super) use visual_rows::TEXT_CELLS;
 
 /// Класс лексера с индексом цвета в палитре.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SyntaxClass(pub(crate) u8);
+pub(super) struct SyntaxClass(pub(crate) u8);
 
 impl SyntaxClass {
     pub(crate) const PLAIN: Self = Self(0);
@@ -52,6 +52,7 @@ impl SyntaxClass {
 
 /// Семантическая роль фрагмента исходной строки.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SyntaxRole {
     /// Обычный исходный текст.
     Plain,
@@ -81,7 +82,7 @@ impl SourceSpan {
         }
     }
 
-    pub(crate) fn from_class(text: impl Into<Arc<str>>, class: SyntaxClass) -> Self {
+    pub(super) fn from_class(text: impl Into<Arc<str>>, class: SyntaxClass) -> Self {
         Self {
             text: text.into(),
             class,
@@ -103,7 +104,7 @@ impl SourceSpan {
         self.class.index()
     }
 
-    pub(crate) const fn class(&self) -> SyntaxClass {
+    pub(super) const fn class(&self) -> SyntaxClass {
         self.class
     }
 }
@@ -141,6 +142,7 @@ impl SourceLine {
 
 /// Изменение существующей строки исходника относительно Git HEAD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LineChange {
     /// Новая строка без соответствия в HEAD.
     Added,
@@ -175,7 +177,11 @@ impl SourceExcerpt {
     fn highlighted(source: &str, path: Option<&str>) -> Self {
         let mut excerpt = Self::from_lines(syntax::highlight(source, path));
         excerpt.line_offsets = std::iter::once(0)
-            .chain(source.match_indices('\n').map(|(index, _)| index + 1))
+            .chain(
+                source
+                    .match_indices('\n')
+                    .map(|(index, _)| index.saturating_add(1)),
+            )
             .take(excerpt.lines.len())
             .chain(std::iter::once(source.len()))
             .collect();
@@ -254,13 +260,13 @@ impl SourceExcerpt {
                     .is_none_or(|(offset, _)| *offset <= relative)
             })
             .checked_sub(1)?;
-        let (_, offset, line) = self.visual_row(pages.start + page)?;
-        let mut local = relative - offset;
+        let (_, offset, line) = self.visual_row(pages.start.checked_add(page)?)?;
+        let mut local = relative.checked_sub(offset)?;
         for span in line.spans() {
             if local <= span.text().len() {
                 return span.text().is_char_boundary(local).then_some(page);
             }
-            local -= span.text().len();
+            local = local.saturating_sub(span.text().len());
         }
         // CR и LF не входят в отрисованный текст.
         Some(page)
@@ -379,11 +385,16 @@ mod tests {
                 (logical, offset, text)
             })
             .collect();
-        assert_eq!(rows.len(), 5);
-        assert_eq!(rows[1], (1, 0, format!("{}\t", " ".repeat(97))));
-        assert_eq!(rows[2], (1, 98, format!("猫 value {}", "z".repeat(92))));
-        assert_eq!(rows[3], (1, 200, "z".repeat(6)));
-        assert_eq!(rows[4], (2, 0, "end".to_owned()));
+        assert_eq!(
+            rows,
+            [
+                (0, 0, "head".to_owned()),
+                (1, 0, format!("{}\t", " ".repeat(97))),
+                (1, 98, format!("猫 value {}", "z".repeat(92))),
+                (1, 200, "z".repeat(6)),
+                (2, 0, "end".to_owned()),
+            ]
+        );
         assert_eq!(source.line_offset(2), Some(6 + line.len() + 2));
         assert_eq!(
             source.line_change_runs(0..3).collect::<Vec<_>>(),

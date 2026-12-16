@@ -4,7 +4,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::RequestError;
 
-pub(crate) struct RpcRequest<'a, P> {
+pub(super) struct RpcRequest<'a, P> {
     method: &'a str,
     params: P,
     cancellation: &'a CancellationToken,
@@ -28,7 +28,7 @@ impl<'a, P> RpcRequest<'a, P> {
     }
 }
 
-pub(crate) fn outgoing(id: Option<u64>, method: &str, params: Value) -> Value {
+pub(super) fn outgoing(id: Option<u64>, method: &str, params: Value) -> Value {
     match (id, params) {
         (Some(id), Value::Null) => json!({"jsonrpc": "2.0", "id": id, "method": method}),
         (Some(id), params) => {
@@ -39,7 +39,7 @@ pub(crate) fn outgoing(id: Option<u64>, method: &str, params: Value) -> Value {
     }
 }
 
-pub(crate) fn decode_response<R: DeserializeOwned>(value: &Value) -> Result<R, RequestError> {
+pub(super) fn decode_response<R: DeserializeOwned>(value: &Value) -> Result<R, RequestError> {
     if let Some(error) = value.get("error") {
         let code = error
             .get("code")

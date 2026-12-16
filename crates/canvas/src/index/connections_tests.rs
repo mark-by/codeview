@@ -8,7 +8,8 @@ use codeview_model::{
 use crate::{CanvasScene, CanvasState, RenderSnapshot, SourceExcerpt, Viewport};
 
 fn file(path: &str) -> FileId {
-    FileId::new(RootId::from_uuid(Default::default()), path.parse().unwrap())
+    static ROOT: std::sync::LazyLock<RootId> = std::sync::LazyLock::new(RootId::new);
+    FileId::new(*ROOT, path.parse().unwrap())
 }
 
 fn viewport() -> Viewport {
@@ -31,9 +32,9 @@ fn scene() -> CanvasScene {
         let dependencies = (0_u32..)
             .zip(targets)
             .map(|(key, target)| {
-                let start = key * 2;
-                let range =
-                    TextRange::new(ByteOffset::new(start), ByteOffset::new(start + 1)).unwrap();
+                let start = key.checked_mul(2).unwrap();
+                let end = start.checked_add(1).unwrap();
+                let range = TextRange::new(ByteOffset::new(start), ByteOffset::new(end)).unwrap();
                 let record = DependencyRecord::new(source.clone(), "dep".into(), range)
                     .with_target(DependencyTarget::Resolved(file(target)));
                 (key, record)
@@ -133,7 +134,7 @@ fn direction_and_selection_changes_replace_focused_routes_even_in_a_cycle() {
 #[test]
 fn hidden_static_routes_leave_no_row_highlights_in_overview_or_focus() {
     let mut scene = scene();
-    assert!(!scene.snapshot().edges().is_empty());
+    assert_ne!(scene.snapshot().edges().len(), 0);
     for paths_only in [true, false] {
         let mut state = CanvasState::default();
         let display = state.filters_mut().display_mut();
@@ -148,7 +149,7 @@ fn hidden_static_routes_leave_no_row_highlights_in_overview_or_focus() {
             scene.refresh(&state, viewport()).unwrap();
 
             let snapshot = scene.snapshot();
-            assert!(snapshot.edges().is_empty());
+            assert_eq!(snapshot.edges().len(), 0);
             assert!(
                 snapshot
                     .nodes()

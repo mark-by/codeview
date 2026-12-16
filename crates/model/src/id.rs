@@ -118,4 +118,5 @@ impl SymbolId {
 /// Пустой путь не позволяет отличить символ от содержащего его файла.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("symbol path must contain at least one segment")]
+#[non_exhaustive]
 pub struct EmptySymbolPath;

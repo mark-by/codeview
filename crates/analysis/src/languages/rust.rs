@@ -1,7 +1,7 @@
 use codeview_model::{DependencyKind, TextRange};
 use tree_sitter::Node;
 
-use crate::{
+use crate::pipeline::{
     ExtractionError, SymbolBlock, SymbolKind,
     extract::RawDependency,
     syntax::{node_range, node_text},
@@ -32,21 +32,21 @@ fn impl_type_name(node: Node<'_>) -> Option<Node<'_>> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Item {
+pub(in super::super) enum Item {
     Module,
     Associated,
     Value,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Surface {
+pub(in super::super) struct Surface {
     pub(crate) items: BTreeMap<String, (Item, bool)>,
     pub(crate) ranges: BTreeMap<String, TextRange>,
     pub(crate) imports: Vec<(String, String)>,
     pub(crate) exports: Vec<(String, String)>,
 }
 
-pub(crate) fn collect_items(node: Node<'_>, source: &str, surface: &mut Surface) {
+pub(in super::super) fn collect_items(node: Node<'_>, source: &str, surface: &mut Surface) {
     if !file_item(node) {
         return;
     }

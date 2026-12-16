@@ -5,7 +5,7 @@ use std::{
 
 use codeview_graph::{ByteSize, FileGraph, FolderId, GraphDelta, NodeId, StaticGraph};
 use codeview_model::{
-    ByteOffset, DependencyRecord, DependencyTarget, FileId, GraphRevision, RootId, TextRange,
+    ByteOffset, DependencyRecord, DependencyTarget, FileId, GraphRevision, TextRange,
 };
 
 use crate::{
@@ -13,9 +13,7 @@ use crate::{
     RenderSnapshot, Viewport,
 };
 
-fn root() -> RootId {
-    RootId::from_uuid(Default::default())
-}
+use super::test_root as root;
 
 fn viewport() -> Viewport {
     Viewport::new(2048.0, 1536.0)
@@ -70,8 +68,8 @@ fn expanded_crate_frames_enclose_ranked_files_and_paint_before_them() {
     assert!(app.bounds().right() < canvas.bounds().origin().x());
     assert!(canvas.bounds().right() < graph.bounds().origin().x());
     let importer = card(snapshot, "crates/canvas/src/lib.rs");
-    let imported = card(snapshot, "crates/canvas/src/scene.rs");
-    assert!(importer.bounds().right() < imported.bounds().origin().x());
+    let dependency = card(snapshot, "crates/canvas/src/scene.rs");
+    assert!(importer.bounds().right() < dependency.bounds().origin().x());
     assert_eq!(
         snapshot.hit_test(importer.bounds().center()),
         Some(importer.id())
@@ -147,7 +145,7 @@ fn dirty_subtree_stays_marked_in_compound_collapsed_and_tree_map_frames() {
     let outer = folder("crates/canvas");
     let inner = folder("crates/canvas/src");
     let (mut scene, mut state) =
-        fixture_with_dirty_folders([folder("crates"), outer.clone(), inner.clone()].into());
+        fixture_with_dirty_folders([folder("crates"), outer, inner.clone()].into());
     let snapshot = scene.snapshot();
     assert_eq!(frame(snapshot, "crates/canvas").label(), "canvas/src");
     assert!(frame(snapshot, "crates/canvas").is_dirty_folder());

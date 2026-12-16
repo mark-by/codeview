@@ -12,7 +12,7 @@ fn manual_update_check_remains_available_when_automatic_checks_are_off() -> anyh
         &storage.path().join("cache"),
     );
     let mut ui = Ui::start(dirs, None);
-    ui.wait_for(|view, _| view.preferences_ready && !view.opening);
+    ui.wait_for(|view, _| view.preferences_ready && !view.workspace_load.opening);
     ui.click("open-settings");
     ui.click("settings-nav-updates");
 
@@ -37,8 +37,8 @@ fn view_update_opens_the_toolbar_and_later_preserves_the_offer() -> anyhow::Resu
         &storage.path().join("cache"),
     );
     let mut ui = Ui::start(dirs, None);
-    ui.wait_for(|view, _| view.preferences_ready && !view.opening);
-    let offer = crate::updates::Updates::available_fixture()?;
+    ui.wait_for(|view, _| view.preferences_ready && !view.workspace_load.opening);
+    let offer = crate::app::updates::Updates::available_fixture()?;
     ui.cx.update(|cx| {
         ui.view.update(cx, |view, cx| {
             view.updates = offer;
@@ -75,7 +75,7 @@ fn enter_records_a_shortcut_without_dismissing_settings() -> anyhow::Result<()> 
         &storage.path().join("cache"),
     );
     let mut ui = Ui::start(dirs, None);
-    ui.wait_for(|view, _| view.preferences_ready && !view.opening);
+    ui.wait_for(|view, _| view.preferences_ready && !view.workspace_load.opening);
     ui.click("open-settings");
     ui.click("settings-nav-shortcuts");
     ui.cx.update_window(ui.window, |_, window, cx| {
@@ -106,7 +106,7 @@ fn live_shortcut_replaces_the_default_and_updates_the_palette() -> anyhow::Resul
         &storage.path().join("cache"),
     );
     let mut ui = Ui::start(dirs, None);
-    ui.wait_for(|view, _| view.preferences_ready && !view.opening);
+    ui.wait_for(|view, _| view.preferences_ready && !view.workspace_load.opening);
     ui.click("workspace-search");
     ui.press(&["escape"]);
     ui.cx.update_window(ui.window, |_, window, cx| {
@@ -141,7 +141,7 @@ fn preferences_are_available_without_a_project_and_survive_restart() -> anyhow::
         &storage.path().join("cache"),
     );
     let mut ui = Ui::start(dirs.clone(), None);
-    ui.wait_for(|view, _| view.preferences_ready && !view.opening);
+    ui.wait_for(|view, _| view.preferences_ready && !view.workspace_load.opening);
     ui.click("open-settings");
     ui.frame(|_, window, _| {
         assert!(window.find("settings-nav-appearance").visible());
@@ -162,7 +162,7 @@ fn preferences_are_available_without_a_project_and_survive_restart() -> anyhow::
     let store = WorkspaceStore::open(&dirs)?;
     assert!(store.load()?.is_none());
     let mut restored = Ui::start(dirs, None);
-    restored.wait_for(|view, _| view.preferences_ready && !view.opening);
+    restored.wait_for(|view, _| view.preferences_ready && !view.workspace_load.opening);
     restored.frame(|view, _, _| {
         assert_eq!(view.preferences.appearance.text_size, 16);
         assert_eq!(

@@ -1,7 +1,11 @@
 use std::rc::Rc;
 
 use codeview_canvas::{CanvasRect, CanvasView};
-use gpui_kit::{component::ActiveTheme as _, *};
+use gpui_kit::{
+    AnyElement, App, Bounds, Context, Hsla, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, Styled, WeakEntity, Window, canvas, component::ActiveTheme as _,
+    fill, point, px, rgb, size,
+};
 
 use super::{CodeView, LinkKey, NoteAction, Notes, Target};
 
@@ -148,7 +152,10 @@ fn note_anchor(canvas: &CanvasView, target: &Target, cx: &App) -> Option<CanvasR
 
 fn window_bounds(area: CanvasRect, offset: Point<Pixels>) -> Bounds<Pixels> {
     Bounds::new(
-        offset + point(px(area.origin().x()), px(area.origin().y())),
+        point(
+            px(f32::from(offset.x) + area.origin().x()),
+            px(f32::from(offset.y) + area.origin().y()),
+        ),
         size(px(area.width()), px(area.height())),
     )
 }
@@ -157,17 +164,13 @@ fn visible_target(target: Bounds<Pixels>, viewport: Bounds<Pixels>) -> Bounds<Pi
     if viewport.intersects(&target) {
         return viewport.intersect(&target);
     }
-    let center = target.center();
-    let inset = px(6.)
-        .min(viewport.size.width / 2.)
-        .min(viewport.size.height / 2.);
-    let x = center
-        .x
-        .clamp(viewport.left() + inset, viewport.right() - inset);
-    let y = center
-        .y
-        .clamp(viewport.top() + inset, viewport.bottom() - inset);
-    Bounds::new(point(x - px(5.), y - px(5.)), size(px(10.), px(10.)))
+    let viewport = viewport.map(f32::from);
+    let short_side = viewport.size.width.min(viewport.size.height);
+    let inset = (short_side * 0.5).min(6.);
+    let near = viewport.origin.map(|axis| px(axis + inset));
+    let far = viewport.bottom_right().map(|axis| px(axis - inset));
+    let center = target.center().clamp(&near, &far);
+    Bounds::centered_at(center, size(px(10.), px(10.)))
 }
 
 fn connector_ends(link: Bounds<Pixels>, target: Bounds<Pixels>) -> [Point<Pixels>; 2] {
@@ -197,21 +200,36 @@ fn paint_highlight(target: Bounds<Pixels>, ink: Hsla, window: &mut Window) {
     );
 }
 
-fn dot_center(from: Point<Pixels>, delta: Point<Pixels>, ratio: f32) -> Point<Pixels> {
-    point(from.x + delta.x * ratio, from.y + delta.y * ratio)
+fn interpolate(from: Point<Pixels>, delta: Point<Pixels>, ratio: Point<f32>) -> Point<Pixels> {
+    let offset = point(f32::from(delta.x) * ratio.x, f32::from(delta.y) * ratio.y);
+    point(
+        px(f32::from(from.x) + offset.x),
+        px(f32::from(from.y) + offset.y),
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, connector_ends, dot_center, point, px, size};
+    use super::{Bounds, connector_ends, interpolate, point, px, size, visible_target};
+
+    #[test]
+    fn offscreen_marker_stays_inside_the_offset_viewport() {
+        let viewport = Bounds::new(point(px(30.), px(20.)), size(px(120.), px(80.)));
+        let target = Bounds::new(point(px(210.), px(0.)), size(px(10.), px(10.)));
+
+        assert_eq!(
+            visible_target(target, viewport),
+            Bounds::new(point(px(139.), px(21.)), target.size),
+        );
+    }
 
     #[test]
     fn dotted_connector_interpolates_both_directions() {
         let from = point(px(100.), px(40.));
         let to = point(px(112.), px(52.));
-        let delta = to - from;
+        let delta = to.relative_to(&from);
 
-        let center = dot_center(from, delta, 0.5);
+        let center = interpolate(from, delta, point(0.5, 0.5));
 
         assert_eq!(center, point(px(106.), px(46.)));
     }

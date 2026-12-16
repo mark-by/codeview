@@ -10,7 +10,7 @@ use gpui_kit::{Context, Window};
 use tempfile::TempDir;
 
 use super::Ui;
-use crate::{
+use crate::app::{
     CodeView,
     commands::{ContextAction, ContextTarget},
     lsp_workspace::LspWorkspace,
@@ -46,7 +46,9 @@ impl Project {
         ui.wait_for(|view, cx| {
             let ready = view.canvas.read(cx).status() == CanvasStatus::Ready;
             let status = view.snapshot.as_ref().map(|s| s.status());
-            ready && view.documents.len() == 2 && status.is_some_and(|s| s.is_terminal())
+            ready
+                && view.documents.len() == 2
+                && status.is_some_and(codeview_workspace::WorkspaceStatus::is_terminal)
         });
         let id = ui.frame(|view, _, _| view.snapshot.as_ref().unwrap().root().id());
         Ok(Self {
@@ -69,7 +71,7 @@ impl Project {
         self.ui.cx.run_until_parked();
     }
 
-    fn action(&mut self, target: ContextTarget, title: &str) -> ContextAction {
+    fn action(&mut self, target: &ContextTarget, title: &str) -> ContextAction {
         self.ui.frame(|view, _, cx| {
             view.context_actions(target, cx)
                 .into_iter()
@@ -78,7 +80,7 @@ impl Project {
         })
     }
 
-    fn run(&mut self, target: ContextTarget, title: &str) {
+    fn run(&mut self, target: &ContextTarget, title: &str) {
         let action = self.action(target, title);
         assert_eq!(action.disabled_reason(), None, "{title}");
         self.update(|view, window, cx| action.dispatch(view, (window, cx)));
@@ -86,7 +88,7 @@ impl Project {
 
     fn palette(&mut self, id: &str) {
         let id = CommandId::new(id).unwrap();
-        self.update(|view, window, cx| view.dispatch_id(&id, HumanOrigin::Palette, window, cx));
+        self.update(|view, window, cx| view.dispatch_id(&id, (HumanOrigin::Palette, window, cx)));
     }
 
     fn hidden(&mut self, path: &str) -> bool {
@@ -98,8 +100,8 @@ impl Project {
 fn file_note_dialog_keeps_the_clicked_target_and_does_not_change_the_source() -> anyhow::Result<()>
 {
     let mut project = Project::open()?;
-    project.run(ContextTarget::File(project.main.clone()), "Focus file");
-    project.run(ContextTarget::File(project.lib.clone()), "Add note…");
+    project.run(&ContextTarget::File(project.main.clone()), "Focus file");
+    project.run(&ContextTarget::File(project.lib.clone()), "Add note…");
     project.ui.click("note-save");
     let id = project.ui.frame(|view, _, _| {
         let note = view.settings.as_ref().unwrap().notes().first().unwrap();
@@ -136,7 +138,7 @@ fn file_note_dialog_keeps_the_clicked_target_and_does_not_change_the_source() ->
 fn exclude_folder_waits_for_apply_and_keeps_source_files() -> anyhow::Result<()> {
     let mut project = Project::open()?;
     project.run(
-        ContextTarget::Folder(project.src.clone()),
+        &ContextTarget::Folder(project.src.clone()),
         "Exclude from index…",
     );
     project
@@ -145,7 +147,7 @@ fn exclude_folder_waits_for_apply_and_keeps_source_files() -> anyhow::Result<()>
     project.ui.press(&["escape"]);
     assert!(!project.hidden("src"));
     project.run(
-        ContextTarget::Folder(project.src.clone()),
+        &ContextTarget::Folder(project.src.clone()),
         "Exclude from index…",
     );
     project.ui.click("indexing-apply");
@@ -160,19 +162,19 @@ fn exclude_folder_waits_for_apply_and_keeps_source_files() -> anyhow::Result<()>
 fn command_focus_uses_clicked_file_instead_of_selection() -> anyhow::Result<()> {
     // Arrange: меню открыто на lib.rs, но выделен main.rs.
     let mut project = Project::open()?;
-    project.run(ContextTarget::File(project.main.clone()), "Focus file");
+    project.run(&ContextTarget::File(project.main.clone()), "Focus file");
     let selected = project.ui.frame(|view, _, cx| view.selected_file(cx));
     assert_eq!(selected.as_ref(), Some(&project.main));
 
     // Act: выбираем переход из меню файла библиотеки.
-    project.run(ContextTarget::File(project.lib.clone()), "Focus file");
+    project.run(&ContextTarget::File(project.lib.clone()), "Focus file");
 
     // Assert: камера и выделение больше не привязаны к main.rs.
     project.ui.frame(|view, _, cx| {
         assert_eq!(view.selected_file(cx).as_ref(), Some(&project.lib));
         assert!(!view.canvas.read(cx).is_fitted());
     });
-    project.run(ContextTarget::Background, "Fit project");
+    project.run(&ContextTarget::Background, "Fit project");
     project.ui.frame(|view, _, cx| {
         let canvas = view.canvas.read(cx);
         assert!(canvas.is_fitted());
@@ -185,24 +187,24 @@ fn command_focus_uses_clicked_file_instead_of_selection() -> anyhow::Result<()> 
 fn command_hide_and_show_restore_only_the_hidden_card() -> anyhow::Result<()> {
     // Arrange: путь в меню отличается от выделенного файла.
     let mut project = Project::open()?;
-    project.run(ContextTarget::File(project.main.clone()), "Focus file");
+    project.run(&ContextTarget::File(project.main.clone()), "Focus file");
     let target = ContextTarget::File(project.lib.clone());
-    let focus = project.action(target.clone(), "Focus file");
+    let focus = project.action(&target, "Focus file");
     assert_eq!(focus.disabled_reason(), None);
 
     // Act: скрываем файл и вызываем переход из ранее открытого меню.
-    project.run(target.clone(), "Hide file");
+    project.run(&target, "Hide file");
     project.update(|view, window, cx| focus.dispatch(view, (window, cx)));
 
     // Assert: скрытый путь недоступен до восстановления графа.
-    let blocked = project.action(target, "Focus file");
+    let blocked = project.action(&target, "Focus file");
     assert!(blocked.disabled_reason().is_some());
     project.ui.frame(|view, _, cx| {
         assert_eq!(view.error.as_deref(), blocked.disabled_reason());
         assert!(view.canvas.read(cx).code_card(&project.lib).is_none());
         assert!(view.canvas.read(cx).code_card(&project.main).is_some());
     });
-    project.run(ContextTarget::Background, "Show all files");
+    project.run(&ContextTarget::Background, "Show all files");
     project.ui.frame(|view, _, cx| {
         assert!(view.canvas.read(cx).code_card(&project.lib).is_some());
         assert!(!view.files.has_hidden_paths());
@@ -215,7 +217,7 @@ fn command_folder_menu_and_palette_share_expansion_and_selection() -> anyhow::Re
     // Arrange: переходим к папке через меню.
     let mut project = Project::open()?;
     let target = ContextTarget::Folder(project.src.clone());
-    project.run(target.clone(), "Focus folder");
+    project.run(&target, "Focus folder");
     project.ui.frame(|view, _, cx| {
         let selection = view.canvas.read(cx).state().selection();
         assert_eq!(selection.selected_folders().next(), Some(&project.src));
@@ -227,14 +229,14 @@ fn command_folder_menu_and_palette_share_expansion_and_selection() -> anyhow::Re
         let expansion = view.canvas.read(cx).state().expansion();
         assert!(!expansion.is_expanded(&project.src));
     });
-    project.run(target.clone(), "Expand folder");
+    project.run(&target, "Expand folder");
 
     // Assert: карточка вернулась, а скрытие папки делает раскрытие недоступным.
     project.ui.frame(|view, _, cx| {
         assert!(view.canvas.read(cx).code_card(&project.lib).is_some());
     });
-    project.run(target.clone(), "Hide folder");
-    let blocked = project.action(target, "Focus folder");
+    project.run(&target, "Hide folder");
+    let blocked = project.action(&target, "Focus folder");
     assert!(blocked.disabled_reason().is_some());
     assert!(project.hidden(LIB));
     Ok(())
@@ -244,7 +246,7 @@ fn command_folder_menu_and_palette_share_expansion_and_selection() -> anyhow::Re
 fn command_from_previous_root_cannot_hide_the_same_relative_path() -> anyhow::Result<()> {
     // Arrange: в двух корнях есть main.rs.
     let mut project = Project::open()?;
-    let hide = project.action(ContextTarget::File(project.main.clone()), "Hide file");
+    let hide = project.action(&ContextTarget::File(project.main.clone()), "Hide file");
     assert_eq!(hide.disabled_reason(), None);
     let next = tempfile::tempdir()?;
     fs::write(next.path().join(MAIN), "fn main() {}\n")?;
@@ -269,13 +271,13 @@ fn command_from_previous_root_cannot_hide_the_same_relative_path() -> anyhow::Re
 #[test]
 fn save_view_is_available_on_the_canvas_and_in_the_palette() -> anyhow::Result<()> {
     let mut project = Project::open()?;
-    let action = project.action(ContextTarget::Background, "Save view…");
+    let action = project.action(&ContextTarget::Background, "Save view…");
     let id = CommandId::new("canvas.save_view")?;
 
     assert_eq!(action.disabled_reason(), None);
     project.ui.frame(|view, _, cx| {
         let human = view.command_context(HumanOrigin::Palette);
-        assert!(view.command_enabled(&id, &human, cx));
+        assert!(view.command_enabled(&id, (&human, cx)));
     });
     Ok(())
 }
@@ -304,16 +306,16 @@ fn command_hide_is_human_only_even_with_a_valid_file() -> anyhow::Result<()> {
     // Arrange: файл выделен, область и ревизия соответствуют вызову человека.
     let mut project = Project::open()?;
     let id = CommandId::new("file.hide")?;
-    project.run(ContextTarget::File(project.main.clone()), "Focus file");
+    project.run(&ContextTarget::File(project.main.clone()), "Focus file");
     project.ui.frame(|view, _, cx| {
         let human = view.command_context(HumanOrigin::Palette);
-        assert!(view.command_enabled(&id, &human, cx));
+        assert!(view.command_enabled(&id, (&human, cx)));
         let mcp = DispatchContext::new(CommandOrigin::Mcp)
             .with_workspace(*human.workspace().unwrap())
             .with_scope(CommandScope::File);
 
         // Act: проверяем доступность и вызываем команду от MCP.
-        let allowed = view.command_enabled(&id, &mcp, cx);
+        let allowed = view.command_enabled(&id, (&mcp, cx));
         let registry = view.commands.as_ref().unwrap();
         assert!(registry.is_enabled(&id, &mcp).unwrap());
         let result = registry.dispatch(&id, &mcp);
@@ -353,7 +355,7 @@ fn command_callers_selects_the_declaration_and_restores_the_answer() -> anyhow::
         file: project.lib.clone(),
         offset,
     };
-    let ancestors = project.action(target.clone(), "Show ancestors");
+    let ancestors = project.action(&target, "Show ancestors");
     assert!(ancestors.disabled_reason().is_some());
     project.update(|view, window, cx| ancestors.dispatch(view, (window, cx)));
     let selected = project
@@ -362,7 +364,7 @@ fn command_callers_selects_the_declaration_and_restores_the_answer() -> anyhow::
     assert_eq!(selected, 0);
 
     // Act: запрашиваем входящие вызовы через меню объявления.
-    project.run(target, "Show callers");
+    project.run(&target, "Show callers");
     project.ui.wait_for(|view, _| !view.symbols.is_loading());
 
     // Assert: виден ответ для выбранной позиции, палитра восстанавливает его после отключения.
@@ -387,7 +389,7 @@ fn command_callers_selects_the_declaration_and_restores_the_answer() -> anyhow::
     });
     runtime.block_on(async {
         let document = lsp
-            .prepare_document(project.lib.clone(), Arc::from(SOURCE), revision)
+            .prepare_document((project.lib.clone(), Arc::from(SOURCE)), revision)
             .await?;
         document.session().close(&project.lib).await?;
         lsp.shutdown(Language::Rust).await?;

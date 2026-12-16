@@ -1,4 +1,7 @@
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Hsla, Pixels, Point, ShapedLine,
+    TextAlign, Window, fill, px,
+};
 
 pub(super) struct Frame {
     clip: Bounds<Pixels>,

@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use codeview_model::{DependencyKind, DependencyTarget, FileId, GraphRevision, TextRange};
 
-use crate::identity::ancestors;
-use crate::{ByteSize, DisplayFilter, EdgeId, FileGraph, NodeId, ProjectionOptions, StaticGraph};
+use crate::{
+    ByteSize, DisplayFilter, EdgeId, FileGraph, FolderId, NodeId, ProjectionOptions, StaticGraph,
+};
 
 /// Снимок видимых узлов и направленных связей в ревизии исходного графа.
 #[derive(Debug, PartialEq, Eq)]
@@ -129,7 +130,7 @@ impl StaticGraph {
             );
         for (file, bytes) in files.filter(|(file, _)| options.includes_file(file)) {
             let mut endpoint = None;
-            for folder in ancestors(file.root(), file.path()) {
+            for folder in FolderId::ancestors(file.root(), file.path()) {
                 let collapsed = options.is_collapsed(&folder);
                 let folder = NodeId::Folder(folder);
                 let size = projection.nodes.entry(folder.clone()).or_default();

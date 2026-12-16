@@ -7,7 +7,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::{ServerAction, Stage};
-use crate::{lsp_workspace::LspWorkspace, managed_server};
+use crate::app::{lsp_workspace::LspWorkspace, managed_server};
 
 pub(super) struct Operation {
     pub(super) dotnet: Option<PathBuf>,
@@ -104,10 +104,7 @@ impl Operation {
         anyhow::ensure!(!self.cancel.is_cancelled(), "Installation cancelled");
         self.lsp.replace_profile(profile).await?;
         if let Some(path) = self.dotnet.clone().filter(|_| dotnet.is_some()) {
-            let sdk = ServerPreference {
-                executable: Some(path),
-                ..Default::default()
-            };
+            let sdk = ServerPreference::with_executable(path);
             WorkspaceStore::open(&self.directories)?
                 .save_server(&self.project, (managed_server::Dotnet::PREFERENCE, &sdk))?;
         }

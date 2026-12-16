@@ -16,7 +16,7 @@ impl MiddleFade {
     pub(super) fn alpha(self, t: f32) -> f32 {
         let u = ((self.clear_from - t.min(1.0 - t)) / (self.clear_from - self.full_until))
             .clamp(0.0, 1.0);
-        u * u * (3.0 - 2.0 * u)
+        u * u * u.mul_add(-2.0, 3.0)
     }
 
     pub(super) fn intersects(self, lo: f32, hi: f32) -> bool {
@@ -26,11 +26,12 @@ impl MiddleFade {
     pub(super) fn for_layout_endpoints([start, end]: [CanvasPoint; 2]) -> Option<Self> {
         let dx = end.x() - start.x();
         let dy = end.y() - start.y();
-        if dx * dx + dy * dy < LONG_EDGE_CHORD_SQUARED {
+        if dx.mul_add(dx, dy * dy) < LONG_EDGE_CHORD_SQUARED {
             return None;
         }
-        let gap =
-            (DEFAULT_GAP + DEFAULT_VARIANCE * endpoint_variation(start, end)).clamp(0.0, 0.95);
+        let gap = DEFAULT_VARIANCE
+            .mul_add(endpoint_variation(start, end), DEFAULT_GAP)
+            .clamp(0.0, 0.95);
         let half_gap = gap * 0.5;
         let half_softness = half_gap.min(0.5 - half_gap) * 0.5;
         Some(Self {
@@ -44,9 +45,9 @@ impl MiddleFade {
         std::iter::once((0.0..self.full_until, 1.0)).chain((0..FADE_BANDS).map(move |band| {
             let start = f32::from(band);
             let kept = 1.0 - (start + 0.5) / f32::from(FADE_BANDS);
-            let from = self.full_until + start * step;
-            let to = self.full_until + (start + 1.0) * step;
-            (from..to, kept * kept * (3.0 - 2.0 * kept))
+            let from = start.mul_add(step, self.full_until);
+            let to = (start + 1.0).mul_add(step, self.full_until);
+            (from..to, kept * kept * kept.mul_add(-2.0, 3.0))
         }))
     }
 }
@@ -64,7 +65,7 @@ fn endpoint_variation(start: CanvasPoint, end: CanvasPoint) -> f32 {
         .wrapping_mul(3_266_489_917)
         .wrapping_add(end.y().to_bits());
     let [a, b, _, _] = (h ^ (h >> 16)).to_le_bytes();
-    f32::from(u16::from_le_bytes([a, b])) / 65_535.0 * 2.0 - 1.0
+    (f32::from(u16::from_le_bytes([a, b])) / 65_535.0).mul_add(2.0, -1.0)
 }
 
 #[cfg(test)]

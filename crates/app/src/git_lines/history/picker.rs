@@ -9,7 +9,7 @@ use super::{
     Commit, PAGE_SIZE, Revision, git, git_stdout, log, log_command, object_id, parse_commit, tip,
 };
 
-pub(crate) fn commits(
+pub(in crate::app) fn commits(
     root: &WorkspaceRoot,
     query: &str,
     skip: usize,
@@ -63,7 +63,7 @@ pub(crate) fn commits(
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Branch {
+pub(in crate::app) struct Branch {
     pub(crate) root: RootId,
     reference: String,
 }
@@ -90,7 +90,7 @@ impl Branch {
     }
 }
 
-pub(crate) fn branches(root: &WorkspaceRoot) -> anyhow::Result<Vec<Branch>> {
+pub(in crate::app) fn branches(root: &WorkspaceRoot) -> anyhow::Result<Vec<Branch>> {
     let bytes = git_stdout(
         git(root.path())
             .args([

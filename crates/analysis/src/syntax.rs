@@ -3,7 +3,7 @@ use tree_sitter::Node;
 
 use crate::ExtractionError;
 
-pub(crate) fn url_path(value: &str) -> Option<&str> {
+pub(super) fn url_path(value: &str) -> Option<&str> {
     let path = value.split(['?', '#']).next()?;
     (!path.is_empty()
         && !path.starts_with("//")
@@ -12,7 +12,7 @@ pub(crate) fn url_path(value: &str) -> Option<&str> {
     .then_some(path)
 }
 
-pub(crate) fn text_range(start: usize, end: usize) -> Result<TextRange, ExtractionError> {
+pub(super) fn text_range(start: usize, end: usize) -> Result<TextRange, ExtractionError> {
     let start =
         u32::try_from(start).map_err(|_| ExtractionError::OffsetOverflow { offset: start })?;
     let end = u32::try_from(end).map_err(|_| ExtractionError::OffsetOverflow { offset: end })?;
@@ -22,15 +22,15 @@ pub(crate) fn text_range(start: usize, end: usize) -> Result<TextRange, Extracti
     )?)
 }
 
-pub(crate) fn node_range(node: Node<'_>) -> Result<TextRange, ExtractionError> {
+pub(super) fn node_range(node: Node<'_>) -> Result<TextRange, ExtractionError> {
     text_range(node.start_byte(), node.end_byte())
 }
 
-pub(crate) fn node_text<'a>(node: Node<'_>, source: &'a str) -> Result<&'a str, ExtractionError> {
+pub(super) fn node_text<'a>(node: Node<'_>, source: &'a str) -> Result<&'a str, ExtractionError> {
     Ok(node.utf8_text(source.as_bytes())?)
 }
 
-pub(crate) fn quoted_text(
+pub(super) fn quoted_text(
     node: Node<'_>,
     source: &str,
 ) -> Result<(String, TextRange), ExtractionError> {

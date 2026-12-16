@@ -3,8 +3,6 @@
 
 mod cache_key;
 mod camera;
-mod database;
-mod derived_cache;
 mod directories;
 mod error;
 mod generation;
@@ -13,12 +11,20 @@ mod recent;
 mod server_preferences;
 mod settings;
 mod view_state;
-mod workspace_store;
+
+#[path = "."]
+mod storage {
+    mod database;
+    mod derived_cache;
+    mod workspace_store;
+
+    pub use database::StorageKind;
+    pub use derived_cache::{CacheWriter, DerivedCache};
+    pub use workspace_store::WorkspaceStore;
+}
 
 pub use cache_key::{AnalysisFingerprints, CacheKey};
 pub use camera::Camera;
-pub use database::StorageKind;
-pub use derived_cache::{CacheWriter, DerivedCache};
 pub use directories::AppDirectories;
 pub use error::{CameraError, PersistenceError, RootPathError};
 pub use generation::{CacheVerification, CachedGeneration, Generation};
@@ -29,10 +35,10 @@ pub use settings::{
     Note, NoteId, NoteSource, RootOptions, SavedView, SavedViewId, ViewSelection, WorkspaceMode,
     WorkspaceRoot, WorkspaceSettings,
 };
+pub use storage::{CacheWriter, DerivedCache, StorageKind, WorkspaceStore};
 pub use view_state::{
     ExpansionState, FileTreeState, FilterSet, Panel, PanelStates, WorkspaceFilters,
 };
-pub use workspace_store::WorkspaceStore;
 
 #[cfg(test)]
 mod tests;

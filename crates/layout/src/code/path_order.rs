@@ -7,13 +7,13 @@ pub(super) type PathRanks<'a> = BTreeMap<&'a NodeId, usize>;
 pub(super) fn natural<'a>(nodes: impl Iterator<Item = &'a NodeId>) -> PathRanks<'a> {
     let mut order: Vec<_> = nodes.collect();
     // Стабильная сортировка сохраняет порядок входа при совпадении ключей.
-    order.sort_by_cached_key(|node| natural_key(path(node)));
+    order.sort_by_cached_key(|node| natural_key(node.path().as_str()));
     inverse(order)
 }
 
 pub(super) fn bytes<'a>(nodes: impl Iterator<Item = &'a NodeId>) -> PathRanks<'a> {
     let mut order: Vec<_> = nodes.collect();
-    order.sort_by_key(|&node| path(node).as_bytes());
+    order.sort_by_key(|&node| node.path().as_str().as_bytes());
     inverse(order)
 }
 
@@ -23,13 +23,6 @@ fn inverse(nodes: Vec<&NodeId>) -> PathRanks<'_> {
         .enumerate()
         .map(|(rank, node)| (node, rank))
         .collect()
-}
-
-fn path(node: &NodeId) -> &str {
-    match node {
-        NodeId::File(file) => file.path().as_str(),
-        NodeId::Folder(folder) => folder.path().as_str(),
-    }
 }
 
 fn natural_key(path: &str) -> Vec<u8> {

@@ -50,6 +50,7 @@ impl WorkspaceContext {
 
 /// Область действия команды. Объект проверяет владелец перед вызовом.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CommandScope {
     /// Файл проекта.
     File,

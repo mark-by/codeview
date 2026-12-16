@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::file_tree::{FileTree, Tree};
+use crate::app::file_tree::{FileTree, Tree};
 use codeview_model::RelativePath;
 use codeview_persistence::FileTreeState;
 use gpui_kit::base::CheckboxState;
@@ -25,7 +25,7 @@ fn folders_come_first_and_disclosure_does_not_change_visibility() {
     let tree = project();
     let mut state = FileTreeState::default();
     assert_eq!(tree.labels(&state, ""), ["src", "src2", "z.md"]);
-    assert!(tree.excluded(&state).is_empty());
+    assert_eq!(tree.excluded(&state), [] as [&str; 0]);
     state = tree.fold(&state, Some("src"));
     assert_eq!(
         tree.labels(&state, ""),
@@ -41,7 +41,7 @@ fn folders_come_first_and_disclosure_does_not_change_visibility() {
     );
     state = tree.fold(&state, Some("src"));
     assert_eq!(tree.labels(&state, ""), ["src", "src2", "main.ts", "z.md"]);
-    assert!(tree.excluded(&state).is_empty());
+    assert_eq!(tree.excluded(&state), [] as [&str; 0]);
     assert_eq!(
         tree.labels(&state, "*.rs|*.md"),
         ["src", "inner", "run.rs", "lib.rs", "z.md"]
@@ -58,8 +58,12 @@ fn showing_a_mixed_folder_preserves_hidden_siblings() {
     let tree = Arc::new(project());
     let mut files = FileTree::default();
     let hidden = ["src/lib.rs", "z.md"].map(|path| RelativePath::new(path).expect("путь"));
-    let state = FileTreeState::new(hidden.into(), Default::default(), (false, false));
-    files.load(tree.clone(), state);
+    let state = FileTreeState::new(
+        hidden.into(),
+        std::collections::BTreeSet::default(),
+        (false, false),
+    );
+    files.load(Arc::clone(&tree), state);
     assert_eq!(files.check_state(None), CheckboxState::Indeterminate);
     assert_eq!(files.check_state(Some("src")), CheckboxState::Indeterminate);
     assert_eq!(tree.excluded(&files.toggle(Some("src"))), ["z.md"]);
@@ -72,34 +76,38 @@ fn hidden_children_make_the_whole_branch_unchecked() {
     let hidden = ["src/inner/run.rs", "src/lib.rs", "src/a.txt"]
         .map(|path| RelativePath::new(path).expect("путь"));
     files.load(
-        tree.clone(),
-        FileTreeState::new(hidden.into(), Default::default(), (false, false)),
+        Arc::clone(&tree),
+        FileTreeState::new(
+            hidden.into(),
+            std::collections::BTreeSet::default(),
+            (false, false),
+        ),
     );
     assert!(files.is_path_hidden("src"));
     assert!(files.is_path_hidden("src/inner"));
-    assert!(tree.excluded(&files.toggle(Some("src"))).is_empty());
+    assert_eq!(tree.excluded(&files.toggle(Some("src"))), [] as [&str; 0]);
 }
 
 #[test]
 fn hiding_a_branch_excludes_its_descendants_but_not_its_namesake() {
     let tree = Arc::new(project());
     let mut files = FileTree::default();
-    files.load(tree.clone(), FileTreeState::default());
+    files.load(Arc::clone(&tree), FileTreeState::default());
     let state = files.toggle(Some("src"));
     assert_eq!(
         tree.excluded(&state),
         ["src/a.txt", "src/inner/run.rs", "src/lib.rs"]
     );
-    files.load(tree.clone(), state);
+    files.load(Arc::clone(&tree), state);
     let state = files.toggle(Some("src/inner/run.rs"));
     assert_eq!(tree.excluded(&state), ["src/a.txt", "src/lib.rs"]);
-    files.load(tree.clone(), state);
+    files.load(Arc::clone(&tree), state);
     let state = files.toggle(None);
-    assert!(tree.excluded(&state).is_empty());
-    files.load(tree.clone(), state);
+    assert_eq!(tree.excluded(&state), [] as [&str; 0]);
+    files.load(Arc::clone(&tree), state);
     let state = files.toggle(None);
     assert_eq!(tree.excluded(&state).len(), 5);
-    files.load(tree.clone(), state);
+    files.load(Arc::clone(&tree), state);
     let state = files.toggle(None);
-    assert!(tree.excluded(&state).is_empty());
+    assert_eq!(tree.excluded(&state), [] as [&str; 0]);
 }

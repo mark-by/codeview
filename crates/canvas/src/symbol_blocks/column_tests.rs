@@ -1,5 +1,5 @@
 use super::*;
-use crate::card_source::EDIT_WIDTH;
+use crate::canvas::card_source::EDIT_WIDTH;
 
 #[test]
 fn column_break_keeps_the_symbol_clickable_on_both_sides() -> Result<(), Box<dyn std::error::Error>>
@@ -9,7 +9,8 @@ fn column_break_keeps_the_symbol_clickable_on_both_sides() -> Result<(), Box<dyn
     let body = TextRange::new(name.start(), ByteOffset::new(201))?;
     let text = "x\n".repeat(200);
     let source = SourceExcerpt::new(text.trim_end()).with_blocks([(body, name, true)]);
-    let bounds = CanvasRect::new(CanvasPoint::new(30., 50.), EDIT_WIDTH as f32, 1100.);
+    let width = f32::from(u16::try_from(EDIT_WIDTH)?);
+    let bounds = CanvasRect::new(CanvasPoint::new(30., 50.), width, 1100.);
     let card = CodeCard::new(&source, bounds, 0.5);
     let metrics = (4., false);
 

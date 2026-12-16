@@ -7,7 +7,7 @@ use gpui_kit::component::{
     switch::Switch,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{Context, IntoElement, ParentElement, Styled, div};
 
 use super::ChangeAction;
 use crate::CodeView;
@@ -24,7 +24,7 @@ impl CodeView {
             .on_change(move |checked, _, cx| {
                 if let Some(owner) = owner.upgrade() {
                     owner.update(cx, |view, cx| {
-                        view.change_action(ChangeAction::Diff(*checked), cx)
+                        view.change_action(ChangeAction::Diff(*checked), cx);
                     });
                 }
             });
@@ -72,7 +72,7 @@ impl CodeView {
                             .small()
                             .label("Back to live")
                             .on_click(cx.listener(|view, _, _, cx| {
-                                view.history_action(crate::history::HistoryAction::Exit, cx);
+                                view.history_action(crate::app::history::HistoryAction::Exit, cx);
                             })),
                     )
                 },
@@ -83,7 +83,7 @@ impl CodeView {
                         .flex_shrink_0()
                         .gap_1()
                         .child(self.change_block_controls(cx))
-                        .child(self.diff_options_popover(cx)),
+                        .child(Self::diff_options_popover(cx)),
                 )
             })
             .child(div().flex_1())
@@ -106,7 +106,7 @@ impl CodeView {
 
     fn change_block_controls(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let count = self.changes.blocks.len();
-        let position = (self.changes.active + 1).min(count);
+        let position = self.changes.active.saturating_add(1).min(count);
 
         h_flex()
             .flex_shrink_0()

@@ -80,9 +80,9 @@ impl AnswerLocation {
 
     /// Различает workspace и external locations без разбора URI представлением.
     pub const fn category(&self) -> LocationCategory {
-        match self.location {
-            SourceLocation::Workspace(_) => LocationCategory::Workspace,
-            SourceLocation::External(_) => LocationCategory::External,
+        match self.location.workspace() {
+            Ok(_) => LocationCategory::Workspace,
+            Err(_) => LocationCategory::External,
         }
     }
 

@@ -7,18 +7,22 @@ use codeview_graph::NodeId;
 use codeview_model::FileId;
 use gpui_kit::component::{ActiveTheme, StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyBinding, MouseButton, ParentElement, Render, SharedString, Styled, Task, Window, actions,
+    div, px,
+};
 
-use crate::camera::FitArea;
-use crate::card_source::{CodeTargetLayer, CodeTargets};
-use crate::edge::EdgeView;
-use crate::interaction::DragState;
-use crate::node::{NodeLayers, render_node};
-use crate::surface::CanvasSurface;
+use crate::canvas::camera::FitArea;
+use crate::canvas::card_source::{CodeTargetLayer, CodeTargets};
+use crate::canvas::edge::EdgeView;
+use crate::canvas::interaction::DragState;
+use crate::canvas::node::{NodeLayers, render_node};
+use crate::canvas::surface::CanvasSurface;
 mod comparison;
 mod note_anchor;
 mod note_files;
-use crate::{
+use crate::canvas::{
     CanvasCommand, CanvasContent, CanvasMode, CanvasPoint, CanvasScene, CanvasState, CanvasTool,
     CodeRow, Selection, Viewport, graph_labels,
 };
@@ -38,12 +42,15 @@ actions!(
     codeview_canvas,
     [
         /// Просит родительский view открыть quick settings.
+        #[derive(Eq)]
+        #[non_exhaustive]
         OpenQuickSettings
     ]
 );
 
 /// Состояние загрузки содержимого, не смешанное с retained-состоянием canvas.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CanvasStatus {
     /// Workspace ещё не открыт.
     #[default]
@@ -64,15 +71,15 @@ pub struct CanvasView {
     pub(crate) scene: Option<CanvasScene>,
     pub(crate) viewport: Viewport,
     pub(crate) workspace_file_width: Option<f32>,
-    pub(crate) navigation: Option<crate::navigation::Navigation>,
-    pub(crate) drag: Option<DragState>,
+    pub(super) navigation: Option<crate::canvas::navigation::Navigation>,
+    pub(super) drag: Option<DragState>,
     pub(crate) pointer: Option<CanvasPoint>,
     pub(super) focus_handle: FocusHandle,
     pub(super) shortcut_labels: BTreeMap<CanvasCommand, SharedString>,
-    pub(crate) code_targets: Option<CodeTargets>,
+    pub(super) code_targets: Option<CodeTargets>,
     lens: Option<crate::CanvasLens>,
     edge_view: Entity<EdgeView>,
-    bundle_wait: Option<(crate::index::PendingBand, Task<()>)>,
+    bundle_wait: Option<(crate::canvas::index::PendingBand, Task<()>)>,
     visibility_task: Option<Task<()>>,
     pending_visibility: Option<crate::CanvasVisibility>,
     note: Option<note_files::NoteProjection>,
@@ -117,7 +124,7 @@ impl CanvasView {
             note: None,
             auto_fit: true,
             diff_visible: false,
-            diff_options: Default::default(),
+            diff_options: crate::DiffOptions::default(),
         }
     }
 
@@ -140,6 +147,7 @@ impl CanvasView {
     }
 
     /// Сохраняет масштаб файла, который давали две прежние боковые панели.
+    #[must_use]
     pub fn with_workspace_file_fit(mut self, window: &Window) -> Self {
         self.workspace_file_width = Some(workspace_file_width(window));
         self
@@ -147,6 +155,7 @@ impl CanvasView {
 
     /// Предоставляет интерактивные элементы для диапазонов видимых строк графа.
     /// Canvas позиционирует их по тем же глифам, которыми рисует исходник.
+    #[must_use]
     pub fn with_code_targets(
         mut self,
         targets: impl Fn(&FileId, CodeRow<'_>, &App) -> Vec<(Range<usize>, AnyElement)> + 'static,
@@ -326,9 +335,11 @@ impl CanvasView {
 
     pub(super) fn fit_node(&mut self, node: &NodeId, cx: &mut Context<'_, Self>) {
         if let Some(bounds) = self.scene.as_ref().and_then(|scene| scene.node(node)) {
-            let width_limit = match (self.mode(), node) {
-                (CanvasMode::Graph, NodeId::File(_)) => self.workspace_file_width,
-                (CanvasMode::TreeMap, _) | (CanvasMode::Graph, NodeId::Folder(_)) => None,
+            let width_limit = match self.mode() {
+                CanvasMode::Graph => self
+                    .workspace_file_width
+                    .filter(|_| node.try_file().is_ok()),
+                CanvasMode::TreeMap => None,
             };
             let content = crate::CanvasRect::from_world(bounds);
             let area = FitArea::new(self.viewport, width_limit);
@@ -446,7 +457,7 @@ impl CanvasView {
 
     fn await_bundles(
         &mut self,
-        pending: Option<crate::index::PendingBand>,
+        pending: Option<crate::canvas::index::PendingBand>,
         cx: &Context<'_, Self>,
     ) {
         let Some(pending) = pending else {
@@ -499,15 +510,11 @@ impl CanvasView {
         self.refresh(cx);
     }
 
-    fn render_scene(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Option<impl IntoElement> {
+    fn render_scene(&self, window: &Window, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
         if self.status != CanvasStatus::Ready {
             return None;
         }
-        let snapshot = self.scene.as_ref()?.snapshot().clone();
+        let snapshot = Arc::clone(self.scene.as_ref()?.snapshot());
         if let Some(targets) = &self.code_targets {
             targets.begin_frame();
         }

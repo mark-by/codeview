@@ -1,7 +1,7 @@
 use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
 
 use super::*;
-use crate::managed_server::Dotnet;
+use crate::app::managed_server::Dotnet;
 
 fn script(path: &Path, body: &str) -> std::io::Result<()> {
     fs::write(path, format!("#!/bin/sh\nset -eu\n{body}"))?;
@@ -31,7 +31,7 @@ async fn manual_csharp_verification_restores_selected_sdk_after_reopening() -> a
     let dirs = AppDirectories::from_roots(&home.join("support"), &home.join("cache"));
     let host = home.join("dotnet");
     let server = home.join("csharp-ls");
-    script(&host, r#"echo '10.0.101 [/sdk]'"#)?;
+    script(&host, r"echo '10.0.101 [/sdk]'")?;
     let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lsp/tests/fake_server.py");
     let body = format!(
         r#"[ "$(command -v dotnet)" = "{}" ]

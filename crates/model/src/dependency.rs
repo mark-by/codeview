@@ -3,10 +3,10 @@ use serde::{Deserialize, Serialize};
 use crate::{FileId, TextRange};
 
 macro_rules! replacing_builder {
-    ($method:ident, $field:ident, $type:ty, $summary:literal) => {
+    ($method:ident, $field:ident, $type:ty, $summary:literal $(, $qualifier:ident)?) => {
         #[doc = $summary]
         #[must_use]
-        pub fn $method(mut self, $field: $type) -> Self {
+        pub $($qualifier)? fn $method(mut self, $field: $type) -> Self {
             self.$field = $field;
             self
         }
@@ -29,6 +29,7 @@ pub enum DependencyKind {
 
 /// Результат разрешения dependency specifier на момент анализа.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum DependencyTarget {
     /// Specifier разрешён в файл открытого workspace.
     Resolved(FileId),
@@ -36,6 +37,16 @@ pub enum DependencyTarget {
     External,
     /// Файл не найден; запись остаётся кандидатом на повторное разрешение.
     Unresolved,
+}
+
+impl DependencyTarget {
+    /// Извлекает файл, если анализатор разрешил зависимость внутри проекта.
+    pub fn into_file(self) -> Option<FileId> {
+        match self {
+            Self::Resolved(file) => Some(file),
+            Self::External | Self::Unresolved => None,
+        }
+    }
 }
 
 /// Одно наблюдение зависимости в конкретной ревизии исходного файла.
@@ -52,7 +63,7 @@ pub struct DependencyRecord {
 
 impl DependencyRecord {
     /// Создаёт unresolved import; builders уточняют kind и target.
-    pub fn new(source: FileId, specifier: String, range: TextRange) -> Self {
+    pub const fn new(source: FileId, specifier: String, range: TextRange) -> Self {
         Self {
             source,
             specifier,
@@ -67,7 +78,8 @@ impl DependencyRecord {
         with_kind,
         kind,
         DependencyKind,
-        "Заменяет синтаксическую роль зависимости."
+        "Заменяет синтаксическую роль зависимости.",
+        const
     );
     replacing_builder!(
         with_target,
@@ -79,7 +91,8 @@ impl DependencyRecord {
         with_target_range,
         target_range,
         Option<TextRange>,
-        "Заменяет диапазон целевого объявления, если resolver его установил."
+        "Заменяет диапазон целевого объявления, если resolver его установил.",
+        const
     );
 
     /// Возвращает файл, содержащий dependency specifier.
@@ -100,6 +113,15 @@ impl DependencyRecord {
     /// Возвращает текущий результат разрешения.
     pub const fn target(&self) -> &DependencyTarget {
         &self.target
+    }
+
+    /// Возвращает файл или имя для повторного разрешения. Внешние зависимости не индексируются.
+    pub fn workspace_target(&self) -> Option<Result<&FileId, &str>> {
+        match &self.target {
+            DependencyTarget::Resolved(file) => Some(Ok(file)),
+            DependencyTarget::Unresolved => Some(Err(self.specifier())),
+            DependencyTarget::External => None,
+        }
     }
 
     /// Возвращает диапазон specifier в исходном файле.

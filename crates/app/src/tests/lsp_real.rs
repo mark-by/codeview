@@ -1,3 +1,4 @@
+use super::lsp_workflow::run_query;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -5,12 +6,10 @@ use std::{
 };
 
 use codeview_lsp::{Language, QueryKind, QueryStatus, ServerState};
-use codeview_model::{
-    ByteOffset, DocumentRevision, FileId, RootId, RootRevision, SourceLocation, SymbolId,
-};
-use codeview_symbols::{AnswerReceipt, QueryRevisions, SelectedSymbol, SelectionMode};
+use codeview_model::{ByteOffset, FileId, RootId, RootRevision, SourceLocation, SymbolId};
+use codeview_symbols::{QueryRevisions, SelectedSymbol, SelectionMode};
 
-use crate::{
+use crate::app::{
     lsp_workspace::LspWorkspace,
     symbols::{SymbolClass, SymbolController},
 };
@@ -26,23 +25,7 @@ async fn rust_analyzer_preserves_missing_and_stale_lockfiles() {
         let mut fixture = RealFixture::new(Language::Rust);
         let lockfile = fixture.root.join("Cargo.lock");
         if stale {
-            std::fs::create_dir_all(fixture.root.join("dep/src")).expect("dependency directory");
-            std::fs::write(
-                fixture.root.join("dep/Cargo.toml"),
-                "[package]\nname = \"localdep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-            )
-            .expect("dependency manifest");
-            std::fs::write(fixture.root.join("dep/src/lib.rs"), "pub fn leaf() {}\n")
-                .expect("dependency source");
-            std::fs::write(
-                fixture.root.join("Cargo.toml"),
-                "[package]\nname = \"codeviewfixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
-                 [dependencies]\nlocaldep = { path = \"dep\" }\n",
-            )
-            .expect("manifest with a new dependency");
-            fixture.source = "fn main() { localdep::leaf(); }\n";
-            std::fs::write(fixture.root.join("src/lib.rs"), fixture.source)
-                .expect("source using the new dependency");
+            add_local_dependency(&mut fixture);
         } else {
             std::fs::remove_file(lockfile).expect("fixture starts without a lockfile");
         }
@@ -51,7 +34,7 @@ async fn rust_analyzer_preserves_missing_and_stale_lockfiles() {
             &fixture.temp.path().join("support"),
             &fixture.temp.path().join("cache"),
         );
-        let opened = crate::runtime::open_workspace(Some(fixture.root.clone()), directories)
+        let opened = crate::app::runtime::open_workspace(Some(fixture.root.clone()), directories)
             .await
             .expect("open static workspace")
             .expect("workspace");
@@ -64,8 +47,7 @@ async fn rust_analyzer_preserves_missing_and_stale_lockfiles() {
         let result = opened
             .lsp
             .prepare_document(
-                file.clone(),
-                Arc::from(fixture.source),
+                (file.clone(), Arc::from(fixture.source)),
                 snapshot.root_revision(),
             )
             .await;
@@ -78,19 +60,20 @@ async fn rust_analyzer_preserves_missing_and_stale_lockfiles() {
             );
             let mut controller = SymbolController::default();
             controller.select(
-                selected.clone(),
-                SymbolClass::Function,
+                (selected.clone(), SymbolClass::Function),
                 SelectionMode::Replace,
             );
-            let locations = run_query(
+            let outcome = run_query(
                 &mut controller,
                 prepared.session(),
-                &selected,
-                QueryKind::Definition,
-                snapshot.root_revision(),
-                prepared.revision(),
+                (
+                    &selected,
+                    QueryKind::Definition,
+                    QueryRevisions::new(snapshot.root_revision(), prepared.revision()),
+                ),
             )
             .await;
+            let locations = successful_locations(&outcome);
             assert!(locations.iter().any(|location| matches!(
                 location,
                 SourceLocation::Workspace(location) if location.file().path().as_str() == "dep/src/lib.rs"
@@ -128,7 +111,7 @@ async fn rust_analyzer_preserves_missing_and_stale_lockfiles() {
             .await
             .expect("static snapshot after LSP attempt");
         let canvas =
-            crate::runtime::prepare_snapshot(&latest).expect("static canvas remains usable");
+            crate::app::runtime::prepare_snapshot(&latest).expect("static canvas remains usable");
         assert!(canvas.sources.contains_key(&file));
     }
 }
@@ -169,8 +152,7 @@ async fn verify_server(language: Language) {
     let root_revision = RootRevision::new(1);
     let prepared = lsp
         .prepare_document(
-            fixture.file.clone(),
-            Arc::from(fixture.source),
+            (fixture.file.clone(), Arc::from(fixture.source)),
             root_revision,
         )
         .await
@@ -185,8 +167,7 @@ async fn verify_server(language: Language) {
     );
     let mut controller = SymbolController::default();
     controller.select(
-        selected.clone(),
-        SymbolClass::Function,
+        (selected.clone(), SymbolClass::Function),
         SelectionMode::Replace,
     );
 
@@ -196,15 +177,17 @@ async fn verify_server(language: Language) {
         QueryKind::Callers,
         QueryKind::Callees,
     ] {
-        let locations = run_query(
+        let outcome = run_query(
             &mut controller,
             prepared.session(),
-            &selected,
-            kind,
-            root_revision,
-            prepared.revision(),
+            (
+                &selected,
+                kind,
+                QueryRevisions::new(root_revision, prepared.revision()),
+            ),
         )
         .await;
+        let locations = successful_locations(&outcome);
         if kind == QueryKind::Definition {
             assert!(!locations.is_empty(), "{language:?} definition is empty");
         }
@@ -233,26 +216,11 @@ async fn verify_server(language: Language) {
     }
 }
 
-async fn run_query(
-    controller: &mut SymbolController,
-    session: &codeview_lsp::ServerSession,
-    selected: &SelectedSymbol,
-    kind: QueryKind,
-    root: RootRevision,
-    document: DocumentRevision,
-) -> Vec<SourceLocation> {
-    let started = controller
-        .begin_query(selected, kind, QueryRevisions::new(root, document))
-        .expect("start real query");
-    let outcome = session
-        .query(started.query, started.cancellation.as_ref())
-        .await;
-    let locations = match outcome.status() {
-        QueryStatus::Success(locations) => locations.clone(),
-        other => panic!("real {kind:?} query failed: {other:?}"),
-    };
-    assert_eq!(controller.complete(&outcome), AnswerReceipt::Applied);
-    locations
+fn successful_locations(outcome: &codeview_lsp::QueryOutcome) -> &[SourceLocation] {
+    match outcome.status() {
+        QueryStatus::Success(locations) => locations,
+        other => panic!("real query failed: {other:?}"),
+    }
 }
 
 struct RealFixture {
@@ -362,4 +330,24 @@ fn read_tree(root: &Path, current: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> 
         }
     }
     tree
+}
+
+fn add_local_dependency(fixture: &mut RealFixture) {
+    std::fs::create_dir_all(fixture.root.join("dep/src")).expect("dependency directory");
+    std::fs::write(
+        fixture.root.join("dep/Cargo.toml"),
+        "[package]\nname = \"localdep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .expect("dependency manifest");
+    std::fs::write(fixture.root.join("dep/src/lib.rs"), "pub fn leaf() {}\n")
+        .expect("dependency source");
+    std::fs::write(
+        fixture.root.join("Cargo.toml"),
+        "[package]\nname = \"codeviewfixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [dependencies]\nlocaldep = { path = \"dep\" }\n",
+    )
+    .expect("manifest with a new dependency");
+    fixture.source = "fn main() { localdep::leaf(); }\n";
+    std::fs::write(fixture.root.join("src/lib.rs"), fixture.source)
+        .expect("source using the new dependency");
 }

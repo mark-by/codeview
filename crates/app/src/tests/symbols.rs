@@ -2,17 +2,20 @@ use codeview_lsp::QueryKind;
 use codeview_model::{ByteOffset, DocumentRevision, RootRevision, SymbolId};
 use codeview_symbols::{QueryRevisions, SelectedSymbol, SelectionChange, SelectionMode};
 
-use crate::symbols::{SymbolClass, SymbolController, query_kinds};
+use crate::app::symbols::{SymbolClass, SymbolController, query_kinds};
 
 #[test]
 fn loading_tracks_only_current_preparations_and_unanswered_queries() {
     let mut controller = SymbolController::default();
     let first = selected("first");
     let second = selected("second");
-    controller.select(first.clone(), SymbolClass::Function, SelectionMode::Replace);
+    controller.select(
+        (first.clone(), SymbolClass::Function),
+        SelectionMode::Replace,
+    );
     let old = controller.generation();
     controller.set_preparing(old, true);
-    controller.select(second.clone(), SymbolClass::Type, SelectionMode::Additive);
+    controller.select((second.clone(), SymbolClass::Type), SelectionMode::Additive);
     let current = controller.generation();
     controller.set_preparing(current, true);
 
@@ -34,8 +37,7 @@ fn loading_tracks_only_current_preparations_and_unanswered_queries() {
 fn clearing_during_preparation_hides_progress_even_if_the_worker_finishes_later() {
     let mut controller = SymbolController::default();
     controller.select(
-        selected("edit"),
-        SymbolClass::Function,
+        (selected("edit"), SymbolClass::Function),
         SelectionMode::Replace,
     );
     let generation = controller.generation();
@@ -51,20 +53,21 @@ fn clearing_during_preparation_hides_progress_even_if_the_worker_finishes_later(
 fn replacement_cancels_pending_and_additive_preserves_it() {
     let mut controller = SymbolController::default();
     let first = selected("first");
-    controller.select(first.clone(), SymbolClass::Function, SelectionMode::Replace);
+    controller.select(
+        (first.clone(), SymbolClass::Function),
+        SelectionMode::Replace,
+    );
     let started = controller
-        .begin_query(&first, QueryKind::Definition, revisions())
+        .begin_query((&first, QueryKind::Definition), revisions())
         .expect("query starts");
 
     controller.select(
-        selected("second"),
-        SymbolClass::Type,
+        (selected("second"), SymbolClass::Type),
         SelectionMode::Additive,
     );
     assert!(!started.cancellation.is_cancelled());
     controller.select(
-        selected("third"),
-        SymbolClass::Variable,
+        (selected("third"), SymbolClass::Variable),
         SelectionMode::Replace,
     );
 
@@ -78,13 +81,12 @@ fn additive_duplicate_does_not_start_another_query_generation() {
     let mut controller = SymbolController::default();
     let selected = selected("run");
     controller.select(
-        selected.clone(),
-        SymbolClass::Function,
+        (selected.clone(), SymbolClass::Function),
         SelectionMode::Replace,
     );
     let generation = controller.generation();
 
-    let change = controller.select(selected, SymbolClass::Function, SelectionMode::Additive);
+    let change = controller.select((selected, SymbolClass::Function), SelectionMode::Additive);
 
     assert_eq!(change, SelectionChange::AlreadySelected);
     assert_eq!(controller.generation(), generation);
@@ -95,17 +97,19 @@ fn removing_one_symbol_cancels_only_its_queries() {
     let mut controller = SymbolController::default();
     let first = selected("first");
     let second = selected("second");
-    controller.select(first.clone(), SymbolClass::Function, SelectionMode::Replace);
     controller.select(
-        second.clone(),
-        SymbolClass::Function,
+        (first.clone(), SymbolClass::Function),
+        SelectionMode::Replace,
+    );
+    controller.select(
+        (second.clone(), SymbolClass::Function),
         SelectionMode::Additive,
     );
     let first_query = controller
-        .begin_query(&first, QueryKind::Definition, revisions())
+        .begin_query((&first, QueryKind::Definition), revisions())
         .expect("first query");
     let second_query = controller
-        .begin_query(&second, QueryKind::Definition, revisions())
+        .begin_query((&second, QueryKind::Definition), revisions())
         .expect("second query");
 
     assert!(controller.remove(first.id()));
@@ -121,9 +125,12 @@ fn removing_first_symbol_preserves_second_preparation() {
     let mut controller = SymbolController::default();
     let first = selected("first");
     let second = selected("second");
-    controller.select(first.clone(), SymbolClass::Function, SelectionMode::Replace);
+    controller.select(
+        (first.clone(), SymbolClass::Function),
+        SelectionMode::Replace,
+    );
     let first_generation = controller.generation();
-    controller.select(second.clone(), SymbolClass::Type, SelectionMode::Additive);
+    controller.select((second.clone(), SymbolClass::Type), SelectionMode::Additive);
     let second_generation = controller.generation();
     assert!(controller.is_current(first.id(), first_generation));
 
@@ -141,8 +148,7 @@ fn reselecting_removed_symbol_rejects_its_old_preparation() {
     let mut controller = SymbolController::default();
     let symbol = selected("run");
     controller.select(
-        symbol.clone(),
-        SymbolClass::Function,
+        (symbol.clone(), SymbolClass::Function),
         SelectionMode::Replace,
     );
     let old = controller.generation();
@@ -150,8 +156,7 @@ fn reselecting_removed_symbol_rejects_its_old_preparation() {
 
     // Act: пользователь снова добавляет тот же символ.
     controller.select(
-        symbol.clone(),
-        SymbolClass::Function,
+        (symbol.clone(), SymbolClass::Function),
         SelectionMode::Additive,
     );
 
@@ -166,16 +171,14 @@ fn replacing_same_symbol_rejects_its_old_preparation() {
     let mut controller = SymbolController::default();
     let symbol = selected("run");
     controller.select(
-        symbol.clone(),
-        SymbolClass::Function,
+        (symbol.clone(), SymbolClass::Function),
         SelectionMode::Replace,
     );
     let old = controller.generation();
 
     // Act: пользователь повторяет обычный клик.
     controller.select(
-        symbol.clone(),
-        SymbolClass::Function,
+        (symbol.clone(), SymbolClass::Function),
         SelectionMode::Replace,
     );
 

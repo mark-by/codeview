@@ -13,7 +13,7 @@ fn density_keeps_the_canvas_origin_and_size() -> anyhow::Result<()> {
         &storage.path().join("cache"),
     );
     let mut ui = Ui::start(dirs, None);
-    ui.wait_for(|view, _| view.preferences_ready && !view.opening);
+    ui.wait_for(|view, _| view.preferences_ready && !view.workspace_load.opening);
     let viewport = ui.frame(|_, window, _| window.find("workspace-viewport").bounds());
     ui.click("open-settings");
     ui.click("settings-nav-appearance");
@@ -35,7 +35,7 @@ fn restore_defaults_control_resets_only_appearance() {
         &storage.path().join("cache"),
     );
     let mut ui = Ui::start(dirs, None);
-    ui.wait_for(|view, _| view.preferences_ready && !view.opening);
+    ui.wait_for(|view, _| view.preferences_ready && !view.workspace_load.opening);
     ui.cx
         .update_window(ui.window, |_, window, cx| {
             ui.view.update(cx, |view, cx| {
@@ -49,7 +49,7 @@ fn restore_defaults_control_resets_only_appearance() {
                 view.preferences
                     .shortcuts
                     .insert("search.paths".into(), "cmd-j".into());
-                crate::theme::apply(&view.preferences.appearance, window, cx);
+                crate::app::theme::apply(&view.preferences.appearance, window, cx);
             });
         })
         .expect("подготовить пользовательское оформление");

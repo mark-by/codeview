@@ -4,23 +4,26 @@ use codeview_canvas::CanvasContextTarget;
 use codeview_model::{FileId, RelativePath, RootId};
 use codeview_search::PathId;
 use gpui_kit::{
+    AnyElement, ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement, Role,
+    SharedString, StatefulInteractiveElement, Styled, TestSupportExt,
     assets::IconName,
     base::{Checkbox, CheckboxState},
     component::menu::ContextMenuExt as _,
     component::{ActiveTheme, Icon, Sizable as _, StyledExt as _, h_flex, input::Input, v_flex},
+    div,
     prelude::FluentBuilder as _,
-    *,
+    px, uniform_list,
 };
 
 use super::Node;
 use crate::CodeView;
 
 impl CodeView {
-    pub(crate) fn file_tree_panel(&self, cx: &mut Context<'_, Self>) -> Div {
+    pub(crate) fn file_tree_panel(&self, cx: &Context<'_, Self>) -> Div {
         self.tree_panel(false, cx)
     }
 
-    pub(super) fn tree_panel(&self, workspace: bool, cx: &mut Context<'_, Self>) -> Div {
+    pub(super) fn tree_panel(&self, workspace: bool, cx: &Context<'_, Self>) -> Div {
         let query = self.tree_query.read(cx).value();
         let multi_root = self.files.is_multi_root();
         let panel = v_flex()
@@ -176,7 +179,7 @@ impl CodeView {
     fn tree_row(
         &self,
         (root, node, workspace): (RootId, Option<&Node>, bool),
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> Div {
         let Some(snapshot) = &self.snapshot else {
             return div();
@@ -189,34 +192,7 @@ impl CodeView {
         let hidden = state == CheckboxState::Unchecked;
         let directory = node.is_none_or(|node| node.directory);
         let depth = node.map_or(0, |node| node.depth.saturating_add(1));
-        let root_name = if multi_root {
-            self.files.root_presentation(root).map(|(root, _)| {
-                root.path()
-                    .file_name()
-                    .unwrap_or_else(|| root.path().as_os_str())
-                    .to_string_lossy()
-                    .into_owned()
-            })
-        } else {
-            None
-        };
-        let label = node.map_or_else(
-            || {
-                root_name.clone().unwrap_or_else(|| {
-                    let root = snapshot.root();
-                    root.path()
-                        .file_name()
-                        .unwrap_or_else(|| root.path().as_os_str())
-                        .to_string_lossy()
-                        .into_owned()
-                })
-            },
-            |node| node.label().to_owned(),
-        );
-        let accessible_label = match (&root_name, node) {
-            (Some(root), Some(node)) => format!("{root}: {}", node.path.as_str()),
-            _ => label.clone(),
-        };
+        let (label, accessible_label) = self.tree_labels((root, node), snapshot);
         let path = node.map(|node| node.path.clone());
         let check = Self::tree_checkbox((root, path, &accessible_label, state, multi_root), cx);
         let indent = u16::try_from(depth.min(12)).unwrap_or_default();
@@ -228,25 +204,9 @@ impl CodeView {
             .text_sm()
             .pl(px(f32::from(indent) * 12.))
             .child(self.tree_disclosure((root, node, &accessible_label, multi_root), cx));
-        let target = match node {
-            None => CanvasContextTarget::Background,
-            Some(node) if node.directory => {
-                CanvasContextTarget::Folder(codeview_graph::FolderId::new(root, node.path.clone()))
-            }
-            Some(node) => CanvasContextTarget::File(FileId::new(root, node.path.clone())),
-        };
+        let target = Self::tree_target(root, node);
         let selection = target.clone();
-        let selected = self.canvas.read(cx).state().selection();
-        let active = match &target {
-            CanvasContextTarget::File(file) => {
-                self.files.focus.as_ref() == Some(file)
-                    || selected.is_node_selected(&codeview_graph::NodeId::File(file.clone()))
-            }
-            CanvasContextTarget::Folder(folder) => {
-                selected.is_node_selected(&codeview_graph::NodeId::Folder(folder.clone()))
-            }
-            CanvasContextTarget::Background | CanvasContextTarget::Symbol { .. } => false,
-        };
+        let active = self.tree_target_active(&target, cx);
         let name = h_flex()
             .id(SharedString::from(format!("tree-name:{key}")))
             .role(Role::Button)
@@ -257,7 +217,7 @@ impl CodeView {
             .min_w_0()
             .flex_1()
             .h_full()
-            .when(!hidden, |el| el.cursor_pointer())
+            .when(!hidden, gpui_kit::Styled::cursor_pointer)
             .when(hidden, |el| el.text_color(cx.theme().muted_foreground))
             .when(!directory || node.is_none(), |el| {
                 let icon = if directory {
@@ -310,15 +270,76 @@ impl CodeView {
                 .child(self.workspace_root_menu(root, cx))
             })
             .context_menu(move |menu, _, cx| {
-                crate::context_menu::tree_menu(menu, (&owner, &target), cx)
+                crate::app::context_menu::tree_menu(menu, (&owner, &target), cx)
             });
         div().w_full().child(row)
     }
 
+    fn tree_labels(
+        &self,
+        (root, node): (RootId, Option<&Node>),
+        snapshot: &codeview_workspace::RevisionSnapshot,
+    ) -> (String, String) {
+        let root_name = if self.files.is_multi_root() {
+            self.files.root_presentation(root).map(|(root, _)| {
+                root.path()
+                    .file_name()
+                    .unwrap_or_else(|| root.path().as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        } else {
+            None
+        };
+        let label = node.map_or_else(
+            || {
+                root_name.clone().unwrap_or_else(|| {
+                    let root = snapshot.root();
+                    root.path()
+                        .file_name()
+                        .unwrap_or_else(|| root.path().as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
+                })
+            },
+            |node| node.label().to_owned(),
+        );
+        let accessible_label = match (&root_name, node) {
+            (Some(root), Some(node)) => format!("{root}: {}", node.path.as_str()),
+            _ => label.clone(),
+        };
+        (label, accessible_label)
+    }
+    fn tree_target(root: RootId, node: Option<&Node>) -> CanvasContextTarget {
+        match node {
+            None => CanvasContextTarget::Background,
+            Some(node) if node.directory => {
+                CanvasContextTarget::Folder(codeview_graph::FolderId::new(root, node.path.clone()))
+            }
+            Some(node) => CanvasContextTarget::File(FileId::new(root, node.path.clone())),
+        }
+    }
+    fn tree_target_active(&self, target: &CanvasContextTarget, cx: &Context<'_, Self>) -> bool {
+        let selected = self.canvas.read(cx).state().selection();
+        match target {
+            CanvasContextTarget::File(file) => {
+                self.files.focus.as_ref() == Some(file)
+                    || selected.is_node_selected(&codeview_graph::NodeId::File(file.clone()))
+            }
+            CanvasContextTarget::Folder(folder) => {
+                selected.is_node_selected(&codeview_graph::NodeId::Folder(folder.clone()))
+            }
+            CanvasContextTarget::Background | CanvasContextTarget::Symbol { .. } => false,
+            unknown => {
+                tracing::warn!(?unknown, "Неизвестная цель строки дерева");
+                false
+            }
+        }
+    }
     fn select_tree_row(&mut self, target: &CanvasContextTarget, cx: &mut Context<'_, Self>) {
         match target {
             CanvasContextTarget::Background => {
-                self.canvas.update(cx, |canvas, cx| canvas.fit_all(cx))
+                self.canvas.update(cx, codeview_canvas::CanvasView::fit_all);
             }
             CanvasContextTarget::File(file) => self.navigate_path(&PathId::File(file.clone()), cx),
             CanvasContextTarget::Folder(folder) => {
@@ -326,6 +347,10 @@ impl CodeView {
                 self.navigate_path(&PathId::Folder(path), cx);
             }
             CanvasContextTarget::Symbol { .. } => {}
+            unknown => {
+                self.error = Some(format!("Неизвестная цель строки дерева: {unknown:?}").into());
+                cx.notify();
+            }
         }
     }
 }

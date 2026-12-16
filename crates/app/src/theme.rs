@@ -3,7 +3,7 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Window, px, rgb};
 
 /// Применяет оформление, не меняя состояние и геометрию canvas.
-pub(crate) fn apply(appearance: &Appearance, window: &mut Window, cx: &mut App) {
+pub(super) fn apply(appearance: &Appearance, window: &mut Window, cx: &mut App) {
     let mode = if appearance.light {
         ThemeMode::Light
     } else {
@@ -19,7 +19,7 @@ pub(crate) fn apply(appearance: &Appearance, window: &mut Window, cx: &mut App) 
     let code_font = appearance.code_font.clone();
     let defaults = Theme::default();
     let default_interface_font = defaults.font_family.clone();
-    let default_code_font = defaults.mono_font_family.clone();
+    let default_code_font = defaults.mono_font_family;
     Theme::update(cx, |theme| {
         theme.font_family = interface_font.map_or(default_interface_font, Into::into);
         theme.mono_font_family = code_font.map_or(default_code_font, Into::into);

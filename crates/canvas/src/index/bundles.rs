@@ -4,7 +4,7 @@ use rstar::{AABB, RTree, RTreeObject};
 use smallvec::SmallVec;
 
 use super::{EdgeFrame, EdgeGeometry, HOVER_TIER, VisibleRoute, crowd, envelope};
-use crate::{
+use crate::canvas::{
     CanvasPoint, CanvasRect, Selection,
     edge_geometry::{EdgeCoverage, RouteInk},
 };

@@ -7,7 +7,7 @@ use lsp_types::{
     VersionedTextDocumentIdentifier,
 };
 
-use crate::{Language, LspError, root::RootEntry};
+use super::{Language, LspError, root::RootEntry};
 
 /// Монотонная версия документа в JSON-RPC протоколе.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -85,7 +85,7 @@ document_input!(
 );
 
 #[derive(Debug)]
-pub(crate) struct Document {
+pub(super) struct Document {
     pub(crate) uri: Uri,
     pub(crate) text: Arc<str>,
     pub(crate) version: DocumentVersion,

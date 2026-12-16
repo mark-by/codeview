@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use super::{Draft, IndexingEditor, project_label};
-use crate::indexing::Rules;
+use crate::app::indexing::Rules;
 
 #[test]
 fn draft_changes_stay_local_until_rules_are_requested() {
@@ -63,7 +63,7 @@ fn long_exclusion_list_scrolls_to_apply() -> anyhow::Result<()> {
         HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(AllAssets));
     let (window, _) = cx.update(|cx| {
         gpui_kit::init(cx);
-        let bounds = Bounds::new(Default::default(), size(px(480.), px(320.)));
+        let bounds = Bounds::new(gpui_kit::Point::default(), size(px(480.), px(320.)));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             show: false,

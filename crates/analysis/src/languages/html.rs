@@ -1,7 +1,7 @@
 use codeview_model::DependencyKind;
 use tree_sitter::Node;
 
-use crate::{ExtractionError, extract::RawDependency, syntax::node_range};
+use crate::pipeline::{ExtractionError, extract::RawDependency, syntax::node_range};
 
 pub(super) fn dependencies(
     node: Node<'_>,
@@ -10,7 +10,7 @@ pub(super) fn dependencies(
     let Some(value) = script_source(node, source) else {
         return Ok(None);
     };
-    let Some(path) = crate::syntax::url_path(source[value.byte_range()].trim()) else {
+    let Some(path) = crate::pipeline::syntax::url_path(source[value.byte_range()].trim()) else {
         return Ok(None);
     };
     Ok(Some(vec![RawDependency::new(
@@ -46,7 +46,7 @@ fn script_source<'tree>(node: Node<'tree>, source: &str) -> Option<Node<'tree>> 
         if name.eq_ignore_ascii_case("src") {
             src.get_or_insert(value);
         } else if name.eq_ignore_ascii_case("type") {
-            script_type.get_or_insert(value.map_or("", |n| source[n.byte_range()].trim()));
+            script_type.get_or_insert_with(|| value.map_or("", |n| source[n.byte_range()].trim()));
         }
     }
     let kind = script_type.unwrap_or("");

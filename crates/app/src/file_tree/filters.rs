@@ -2,13 +2,13 @@ use std::collections::BTreeSet;
 
 use codeview_persistence::FileTreeState;
 use gpui_kit::{
+    Context, IntoElement, Window,
     assets::IconName,
     component::{
         Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         menu::{DropdownMenu as _, PopupMenuItem},
     },
-    *,
 };
 
 use super::{CodeView, Node};

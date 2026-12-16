@@ -5,12 +5,13 @@ use codeview_graph::NodeId;
 use codeview_persistence::AppDirectories;
 use codeview_workspace::WorkspaceStatus;
 
-use crate::runtime::{open_workspace, prepare_snapshot};
+use crate::app::runtime::{open_workspace, prepare_snapshot};
 
 mod dual;
 mod dual_ui;
 mod file_tree;
-pub(crate) mod git_lines;
+mod git_fixture;
+mod git_lines;
 mod lockfile_metrics;
 mod lsp_real;
 mod lsp_sync;
@@ -98,7 +99,7 @@ async fn open_root_renders_graph_and_tree_map_snapshots() {
         node.id(),
         NodeId::File(file) if file.path().as_str() == "src/main.rs"
     )));
-    assert!(!graph.edges().is_empty());
+    assert_ne!(graph.edges(), []);
 
     scene.set_mode(CanvasMode::TreeMap);
     scene
@@ -142,7 +143,17 @@ async fn prepare_snapshot_uses_file_path_for_syntax_profile() {
         .find(|(file, _)| file.path().as_str() == "example.py")
         .map(|(_, source)| source)
         .expect("prepared Python source");
-    assert_eq!(source.lines()[0].spans()[0].class_index(), 3);
+    assert_eq!(
+        source
+            .lines()
+            .first()
+            .expect("строка Python")
+            .spans()
+            .first()
+            .expect("токен Python")
+            .class_index(),
+        3
+    );
 
     drop(snapshot);
     let coordinator = Arc::try_unwrap(opened.coordinator).expect("test owns the only coordinator");

@@ -1,10 +1,11 @@
+use num_traits::AsPrimitive;
 use std::ops::Range;
 
 use codeview_graph::NodeId;
 use codeview_model::{ByteOffset, FileId, TextRange};
-use gpui_kit::{App, EventEmitter, Window, component::ActiveTheme, font};
+use gpui_kit::{App, EventEmitter, Window, component::ActiveTheme, font, px};
 
-use crate::{
+use crate::canvas::{
     CanvasMode, CanvasPoint, CanvasRect, CanvasView, DiffMode, DiffRow, DiffRows, SourceExcerpt,
     card_source::{BODY_INSETS, EDIT_ROW, EditColumns, column_advance, edit_row_center},
     source::TEXT_CELLS,
@@ -190,8 +191,11 @@ impl<'a> CodeCard<'a> {
         let bytes = (range.start().get() as usize).checked_sub(start)?
             ..(range.end().get() as usize).checked_sub(start)?;
         let (row, columns) = self.token_row(index, bytes)?;
-        let x = self.code_left(row, column) + columns.start as f32 * column;
-        let width = columns.len() as f32 * column;
+        let x = column.mul_add(
+            AsPrimitive::<f32>::as_(columns.start),
+            self.code_left(row, column),
+        );
+        let width = AsPrimitive::<f32>::as_(columns.len()) * column;
         Some(CanvasRect::new(
             CanvasPoint::new(x, row.origin.y),
             width,
@@ -227,12 +231,13 @@ impl<'a> CodeCard<'a> {
                 DiffMode::Split => self.bounds.center().x,
                 DiffMode::Changes | DiffMode::Unified => self.bounds.origin.x + self.zoom.min(1.),
             };
-            let inset = BODY_INSETS as f32 * 0.5;
-            return crate::diff_paint::gutter_columns(mode)
+            let inset = AsPrimitive::<f32>::as_(BODY_INSETS) * 0.5;
+            return crate::canvas::diff_paint::gutter_columns(mode)
                 .mul_add(column, inset.mul_add(self.zoom, left));
         }
-        let gutter = (self.source.lines().len().max(1).ilog10() + 1) as f32;
-        row.origin.x + 28.0 * self.zoom + gutter * column
+        let gutter =
+            AsPrimitive::<f32>::as_(self.source.lines().len().max(1).ilog10().saturating_add(1));
+        gutter.mul_add(column, self.zoom.mul_add(28.0, row.origin.x))
     }
 
     fn columns(self) -> Option<EditColumns> {
@@ -249,15 +254,20 @@ impl<'a> CodeCard<'a> {
     }
 
     fn display_line(self, row: usize) -> CanvasRect {
-        let (x, width, row) = if let Some(columns) = self.columns() {
-            let (index, local) = columns.position(row);
-            let width = self.bounds.width / columns.count() as f32;
-            (self.bounds.origin.x + index as f32 * width, width, local)
-        } else {
-            (self.bounds.origin.x, self.bounds.width, row)
-        };
-        let height = EDIT_ROW as f32 * self.zoom;
-        let y = self.bounds.origin.y + edit_row_center(row) * self.zoom - height * 0.5;
+        let (x, width, row) =
+            self.columns()
+                .map_or((self.bounds.origin.x, self.bounds.width, row), |columns| {
+                    let (index, local) = columns.position(row);
+                    let width = self.bounds.width / AsPrimitive::<f32>::as_(columns.count());
+                    (
+                        width.mul_add(AsPrimitive::<f32>::as_(index), self.bounds.origin.x),
+                        width,
+                        local,
+                    )
+                });
+        let height = AsPrimitive::<f32>::as_(EDIT_ROW) * self.zoom;
+        let center = edit_row_center(row).mul_add(self.zoom, self.bounds.origin.y);
+        let y = height.mul_add(-0.5, center);
         CanvasRect::new(CanvasPoint::new(x, y), width, height)
     }
 
@@ -285,7 +295,10 @@ impl<'a> CodeCard<'a> {
             }
             let end = columns.map_or(block.rows.end, |columns| {
                 let (_, local) = columns.position(start);
-                block.rows.end.min(start + (columns.rows() - local))
+                block
+                    .rows
+                    .end
+                    .min(start.saturating_add(columns.rows().saturating_sub(local)))
             });
             let rect = self.outline_part((block, start..end), metrics);
             start = end;
@@ -299,7 +312,7 @@ impl<'a> CodeCard<'a> {
         (column, miniature): (f32, bool),
     ) -> CanvasRect {
         let first = self.line(rows.start);
-        let logical = rows.end - 1;
+        let logical = rows.end.saturating_sub(1);
         let last = if let Some((rows, _)) = self.diff
             && let Some(display) = rows.display_row(logical)
             && rows.expanded_gap(logical).is_none()
@@ -310,10 +323,10 @@ impl<'a> CodeCard<'a> {
             self.line(logical)
         };
         let x = self.code_left(first, column);
-        let left = x + block.indent as f32 * column;
-        let right = first.right() - 8.0 * self.zoom;
+        let left = column.mul_add(AsPrimitive::<f32>::as_(block.indent), x);
+        let right = self.zoom.mul_add(-8.0, first.right());
         let right = if miniature {
-            right.min(x + block.end_column as f32 * column)
+            right.min(column.mul_add(AsPrimitive::<f32>::as_(block.end_column), x))
         } else {
             right
         };
@@ -329,7 +342,7 @@ impl<'a> CodeCard<'a> {
         if point.y < first.origin.y || !self.bounds.contains(point) {
             return None;
         }
-        let index = ((point.y - first.origin.y) / first.height).floor() as usize;
+        let index = AsPrimitive::<usize>::as_(((point.y - first.origin.y) / first.height).floor());
         if let Some((rows, _)) = self.diff {
             if !matches!(rows.rows().get(index)?, DiffRow::Code { .. }) {
                 return None;
@@ -337,7 +350,8 @@ impl<'a> CodeCard<'a> {
             rows.logical_row(index)
         } else {
             let columns = self.columns()?;
-            let column = ((point.x - first.origin.x) / first.width).floor() as usize;
+            let column =
+                AsPrimitive::<usize>::as_(((point.x - first.origin.x) / first.width).floor());
             if column >= columns.count() || index >= columns.rows() {
                 return None;
             }
@@ -355,8 +369,8 @@ impl<'a> CodeCard<'a> {
 }
 
 fn token_columns(chars: impl Iterator<Item = char>, bytes: Range<usize>) -> Option<Range<usize>> {
-    let mut byte = 0;
-    let mut col = 0;
+    let mut byte = 0_usize;
+    let mut col = 0_usize;
     let mut first = None;
     for ch in chars {
         if byte >= bytes.end || col >= TEXT_CELLS {
@@ -365,8 +379,8 @@ fn token_columns(chars: impl Iterator<Item = char>, bytes: Range<usize>) -> Opti
         if byte == bytes.start {
             first = Some(col);
         }
-        byte += ch.len_utf8();
-        col += column_advance(ch, col);
+        byte = byte.saturating_add(ch.len_utf8());
+        col = col.saturating_add(column_advance(ch, col));
     }
     Some(first?..col)
 }
@@ -412,13 +426,11 @@ impl CanvasView {
         let zoom = self.state.camera().zoom();
         let system = window.text_system();
         let font = font(cx.theme().mono_font_family.clone());
-        let size = cx.theme().mono_font_size * zoom;
-        let column = system
-            .advance(system.resolve_font(&font), size, ' ')
-            .map_or(size * 0.6, |advance| advance.width);
+        let size = px(f32::from(cx.theme().mono_font_size) * zoom);
+        let column = crate::canvas::card_source::glyph_width(system, (&font, size), ' ');
         (
             f32::from(column),
-            size < crate::node::SOURCE_GLYPH_THRESHOLD,
+            size < crate::canvas::node::SOURCE_GLYPH_THRESHOLD,
         )
     }
 
@@ -461,7 +473,7 @@ impl CanvasView {
             return None;
         };
         let card = self.project_card(node, file)?;
-        if crate::node::solid(card.bounds) {
+        if crate::canvas::node::solid(card.bounds) {
             return None;
         }
         Some((file, card.hit(point, metrics)?))

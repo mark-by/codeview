@@ -5,7 +5,7 @@ use codeview_graph::{FolderId, NodeId};
 use codeview_model::FileId;
 use gpui_kit::{App, AppContext as _, Context, Task};
 
-use crate::{CodeView, git_lines::WorkingChanges};
+use crate::app::{CodeView, git_lines::WorkingChanges};
 
 mod panel;
 

@@ -5,9 +5,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
+use super::database::{DERIVED_SCHEMA, is_malformed, open_with_schema};
 use crate::{
     AppDirectories, CacheKey, CachedGeneration, Generation, PersistenceError, StorageKind,
-    database::{DERIVED_SCHEMA, is_malformed, open_with_schema},
 };
 
 /// Disposable derived cache с атомарными generations и fencing tokens.

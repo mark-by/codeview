@@ -1,3 +1,5 @@
+//! Проверки разрешения зависимостей и обновления индекса проекта.
+
 use std::{error::Error, fs, path::Path};
 
 use codeview_analysis::{
@@ -111,12 +113,12 @@ fn csharp_namespace_fans_out_and_declaration_rename_invalidates() -> TestResult 
         .tracker
         .reconcile_paths(&[RelativePath::new("A.cs")?])?;
     let renamed = project.analyze("A.cs", Language::CSharp)?;
-    let changed = index.update(ProjectUpdate::new(
+    let affected = index.update(ProjectUpdate::new(
         &project.snapshot(),
         &changes,
         &[renamed],
     ));
-    assert!(original.is_affected_by(&changed));
+    assert!(original.is_affected_by(&affected));
     let updated = index.resolve(&main).ok_or("missing source")?;
     assert_targets(&updated, "Demo.Store", &[local(&main, "B.cs")?]);
     assert_targets(&updated, "Demo.Store.A", &[DependencyTarget::Unresolved]);

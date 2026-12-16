@@ -11,7 +11,7 @@ use gpui_kit::{
     size,
 };
 
-use crate::shell::{CodeView, NavigationSection};
+use crate::app::shell::{CodeView, NavigationSection};
 
 #[test]
 fn saved_views_save_button_opens_name_input() {
@@ -40,7 +40,7 @@ fn saved_views_save_button_opens_name_input() {
                 ..Default::default()
             },
             cx,
-            |window, cx| cx.new(|cx| CodeView::new(window, cx, directories, Some(project))),
+            |window, cx| cx.new(|cx| CodeView::new((window, cx), directories, Some(project))),
         )
         .expect("тестовое окно CodeView")
     });

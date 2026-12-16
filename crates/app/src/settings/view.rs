@@ -6,7 +6,11 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     v_flex,
 };
-use gpui_kit::{assets::IconName as AssetIconName, prelude::FluentBuilder as _, *};
+use gpui_kit::{
+    App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    Styled, Subscription, TestSupportExt, WeakEntity, Window, assets::IconName as AssetIconName,
+    div, prelude::FluentBuilder as _, rems,
+};
 
 use super::super::shell::CodeView;
 use super::agent::AgentEditor;
@@ -26,7 +30,7 @@ enum Section {
 }
 
 impl Section {
-    fn spec(self) -> (&'static str, &'static str, AssetIconName) {
+    const fn spec(self) -> (&'static str, &'static str, AssetIconName) {
         match self {
             Self::Graph => ("settings-nav-graph", "Graph", AssetIconName::Workflow),
             Self::LanguageServers => (
@@ -50,15 +54,15 @@ impl Section {
         }
     }
 
-    fn id(self) -> &'static str {
+    const fn id(self) -> &'static str {
         self.spec().0
     }
 
-    fn label(self) -> &'static str {
+    const fn label(self) -> &'static str {
         self.spec().1
     }
 
-    fn icon(self) -> AssetIconName {
+    const fn icon(self) -> AssetIconName {
         self.spec().2
     }
 }
@@ -76,7 +80,7 @@ pub(super) struct SettingsView {
 }
 
 impl SettingsView {
-    pub(super) fn show_servers(&mut self) {
+    pub(super) const fn show_servers(&mut self) {
         self.section = Section::LanguageServers;
     }
 
@@ -99,12 +103,12 @@ impl SettingsView {
     }
 
     pub(super) fn new(
-        owner: Entity<CodeView>,
-        canvas: Entity<CanvasView>,
+        owner: &Entity<CodeView>,
+        canvas: &Entity<CanvasView>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let owner_subscription = cx.observe(&owner, |_, _, cx| cx.notify());
-        let canvas_subscription = cx.observe(&canvas, |_, _, cx| cx.notify());
+        let owner_subscription = cx.observe(owner, |_, _, cx| cx.notify());
+        let canvas_subscription = cx.observe(canvas, |_, _, cx| cx.notify());
         Self {
             owner: owner.downgrade(),
             section: Section::Graph,
@@ -118,7 +122,7 @@ impl SettingsView {
         }
     }
 
-    fn navigation(&self, narrow: bool, cx: &mut Context<'_, Self>) -> Div {
+    fn navigation(&self, narrow: bool, cx: &Context<'_, Self>) -> Div {
         v_flex()
             .gap_1()
             .bg(cx.theme().sidebar)
@@ -159,7 +163,7 @@ impl SettingsView {
     fn navigation_button(
         &self,
         (section, narrow): (Section, bool),
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> Button {
         let needs_preferences = matches!(section, Section::Appearance | Section::Shortcuts);
         let ready = self
@@ -169,7 +173,7 @@ impl SettingsView {
         Button::new(section.id())
             .small()
             .ghost()
-            .when(!narrow, |button| button.w_full())
+            .when(!narrow, gpui_kit::Styled::w_full)
             .disabled(needs_preferences && !ready)
             .icon(section.icon())
             .label(section.label())
@@ -219,7 +223,7 @@ impl SettingsView {
             .size_full()
             .min_h_0()
             .p_5()
-            .when(narrow, |content| content.p_4())
+            .when(narrow, gpui_kit::Styled::p_4)
             .child(
                 div()
                     .pb_2()

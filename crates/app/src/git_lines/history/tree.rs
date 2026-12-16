@@ -9,7 +9,7 @@ use codeview_persistence::WorkspaceRoot;
 use codeview_workspace::RevisionSnapshot;
 
 use super::{Comparison, Revision, git, git_stdout, object_id, tip};
-use crate::git_lines::{BlobReader, FileChange, folders};
+use crate::app::git_lines::{BlobReader, FileChange, folders};
 
 pub(super) type Tree<'a> = BTreeMap<RelativePath, Content<'a>>;
 

@@ -59,7 +59,7 @@ async fn restart_keeps_documents_of_other_languages_and_projects() -> anyhow::Re
     let text = Arc::<str>::from("package main");
     let revision = RootRevision::new(1);
     project
-        .prepare_document(go.clone(), Arc::clone(&text), revision)
+        .prepare_document((go.clone(), Arc::clone(&text)), revision)
         .await?;
 
     // Act: перезапускаем только Python первого проекта.
@@ -69,7 +69,7 @@ async fn restart_keeps_documents_of_other_languages_and_projects() -> anyhow::Re
     assert_eq!(neighbor.state(LANGUAGE).await?, ServerState::Running);
     assert_eq!(project.state(Language::Go).await?, ServerState::Running);
     prepare(&neighbor).await?;
-    project.prepare_document(go, text, revision).await?;
+    project.prepare_document((go, text), revision).await?;
     project.shutdown(Language::Go).await?;
     project.shutdown(LANGUAGE).await?;
     neighbor.shutdown(LANGUAGE).await?;
@@ -93,7 +93,7 @@ async fn verify_rejects_relative_paths_and_shell_commands() -> anyhow::Result<()
 
 async fn prepare(lsp: &LspWorkspace) -> anyhow::Result<PreparedDocument> {
     let file = FileId::new(lsp.root, "main.py".parse()?);
-    lsp.prepare_document(file, Arc::from("x = 1"), RootRevision::new(1))
+    lsp.prepare_document((file, Arc::from("x = 1")), RootRevision::new(1))
         .await
 }
 
@@ -131,7 +131,7 @@ async fn failed_handshake_preserves_running_session_and_bindings() -> anyhow::Re
     assert!(result.is_err());
     assert_eq!(lsp.state(LANGUAGE).await?, ServerState::Running);
     let file = FileId::new(lsp.root, "main.py".parse()?);
-    lsp.prepare_document(file, Arc::from("x = 2"), RootRevision::new(2))
+    lsp.prepare_document((file, Arc::from("x = 2")), RootRevision::new(2))
         .await?;
     lsp.shutdown(LANGUAGE).await?;
     Ok(())

@@ -1,11 +1,11 @@
-//! GPUI-оболочка локального исследователя кода CodeView.
+//! GPUI-оболочка локального исследователя кода `CodeView`.
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use codeview_app::{CodeView, bind_keys, install_theme};
 use codeview_persistence::AppDirectories;
 use gpui_kit::component::TitleBar;
-use gpui_kit::*;
+use gpui_kit::{AppContext, QuitMode, application, assets, init, open_window};
 
 fn main() -> anyhow::Result<()> {
     if std::env::args_os()
@@ -26,7 +26,7 @@ fn main() -> anyhow::Result<()> {
         let directories = directories.clone();
         let startup_root = startup_root.clone();
         match open_window(TitleBar::window_options(), cx, |window, cx| {
-            cx.new(|cx| CodeView::new(window, cx, directories, startup_root))
+            cx.new(|cx| CodeView::new((window, cx), directories, startup_root))
         }) {
             Ok(_) => {
                 #[cfg(target_os = "macos")]
@@ -38,8 +38,5 @@ fn main() -> anyhow::Result<()> {
     });
 
     let startup_error = startup_error.borrow_mut().take();
-    match startup_error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+    startup_error.map_or(Ok(()), Err)
 }

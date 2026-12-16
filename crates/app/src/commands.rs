@@ -13,12 +13,12 @@ mod contextual;
 mod handlers;
 mod symbols;
 
-pub(crate) use codeview_canvas::CanvasContextTarget as ContextTarget;
+pub(super) use codeview_canvas::CanvasContextTarget as ContextTarget;
 use contextual::CONTEXT_COMMANDS;
-pub(crate) use contextual::{ContextAction, ContextCommand};
+pub(super) use contextual::{ContextAction, ContextCommand};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AppCommand {
+pub(super) enum AppCommand {
     OpenFolder,
     AddFolder,
     OpenWorkspace,
@@ -71,15 +71,7 @@ impl AppCommand {
             Self::Cancel => "workspace.cancel",
             Self::FocusSearch => "search.paths",
             Self::CommandPalette => "workspace.command_palette",
-            Self::Canvas(command) => match command {
-                CanvasCommand::MaximumZoom => "canvas.zoom_maximum",
-                CanvasCommand::ZoomIn => "canvas.zoom_in",
-                CanvasCommand::ZoomOut => "canvas.zoom_out",
-                CanvasCommand::Fit => "canvas.fit",
-                CanvasCommand::Select => "canvas.tool_select",
-                CanvasCommand::Move => "canvas.tool_move",
-                CanvasCommand::Clear => "canvas.clear_selection",
-            },
+            Self::Canvas(command) => command.id(),
             Self::FocusSelection => "canvas.focus_selection",
             Self::TogglePanels => "workspace.toggle_panels",
             Self::Settings => "workspace.settings",
@@ -115,18 +107,7 @@ impl AppCommand {
             Self::FocusSearch => ("Go to file…", Capability::ReadWorkspace),
             Self::CommandPalette => ("Command palette", Capability::MutateView),
             Self::FocusSelection => ("Focus selection", Capability::MutateView),
-            Self::Canvas(command) => (
-                match command {
-                    CanvasCommand::MaximumZoom => "Zoom to maximum",
-                    CanvasCommand::ZoomIn => "Zoom in",
-                    CanvasCommand::ZoomOut => "Zoom out",
-                    CanvasCommand::Select => "Select tool",
-                    CanvasCommand::Move => "Move tool",
-                    CanvasCommand::Clear => "Clear canvas selection",
-                    CanvasCommand::Fit => "Fit project",
-                },
-                Capability::MutateView,
-            ),
+            Self::Canvas(command) => (command.title(), Capability::MutateView),
             Self::TogglePanels => ("Toggle panels", Capability::MutateView),
             Self::Settings => ("Settings…", Capability::MutateView),
             Self::ShowLocalFiles => ("Files", Capability::MutateView),
@@ -220,13 +201,13 @@ pub(super) fn app_commands() -> impl Iterator<Item = AppCommand> {
     .chain(CONTEXT_COMMANDS.iter().copied().map(AppCommand::Context))
 }
 
-pub(crate) fn registry() -> anyhow::Result<(CommandRegistry, Receiver<AppCommand>)> {
+pub(super) fn registry() -> anyhow::Result<(CommandRegistry, Receiver<AppCommand>)> {
     let (sender, receiver) = std::sync::mpsc::channel();
     let mut registry = CommandRegistry::default();
     for command in app_commands() {
         register(&mut registry, &sender, command)?;
     }
-    crate::mcp::register(&mut registry)?;
+    crate::app::mcp::register(&mut registry)?;
     Ok((registry, receiver))
 }
 
@@ -237,7 +218,7 @@ fn register(
 ) -> anyhow::Result<()> {
     let mut descriptor = command.descriptor()?;
     if let Some(shortcut) = command.shortcut() {
-        descriptor = descriptor.with_shortcut(&crate::shortcuts::label(shortcut));
+        descriptor = descriptor.with_shortcut(&crate::app::shortcuts::label(shortcut));
     }
     let id = descriptor.id().clone();
     let sender = sender.clone();
@@ -254,9 +235,7 @@ impl CodeView {
     pub(super) fn dispatch(
         &mut self,
         command: AppCommand,
-        origin: HumanOrigin,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        (origin, window, cx): (HumanOrigin, &mut Window, &mut Context<'_, Self>),
     ) {
         let id = match CommandId::new(command.id()) {
             Ok(id) => id,
@@ -266,7 +245,7 @@ impl CodeView {
                 return;
             }
         };
-        self.dispatch_id(&id, origin, window, cx);
+        self.dispatch_id(&id, (origin, window, cx));
     }
 
     pub(super) fn command_context(&self, origin: HumanOrigin) -> DispatchContext {
@@ -283,8 +262,7 @@ impl CodeView {
     pub(super) fn command_enabled(
         &self,
         id: &CommandId,
-        context: &DispatchContext,
-        cx: &App,
+        (context, cx): (&DispatchContext, &App),
     ) -> bool {
         self.command_disabled_reason(id, (context, cx)).is_none()
     }
@@ -354,9 +332,7 @@ impl CodeView {
     pub(super) fn dispatch_id(
         &mut self,
         id: &CommandId,
-        origin: HumanOrigin,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        (origin, window, cx): (HumanOrigin, &mut Window, &mut Context<'_, Self>),
     ) {
         if let Some(command) = ContextCommand::lookup(id) {
             match self.palette_action(command, cx) {
@@ -407,8 +383,8 @@ impl CodeView {
         match command {
             AppCommand::Context(command) => self.execute_context(command, (target, window, cx)),
             AppCommand::OpenFolder => self.pick_root(window, cx),
-            AppCommand::AddFolder => self.choose_workspace_path(true, cx),
-            AppCommand::OpenWorkspace => self.choose_workspace_path(false, cx),
+            AppCommand::AddFolder => Self::choose_workspace_path(true, cx),
+            AppCommand::OpenWorkspace => Self::choose_workspace_path(false, cx),
             AppCommand::SaveWorkspace => self.choose_save_path(cx),
             AppCommand::ShowWorkspace => self.set_navigation(NavigationSection::Workspace, cx),
             AppCommand::ShowSavedViews => self.set_navigation(NavigationSection::SavedViews, cx),
@@ -421,7 +397,7 @@ impl CodeView {
             AppCommand::PreviousDiffMode => self.cycle_diff(true, cx),
             AppCommand::ToggleContext => {
                 let collapse = !self.canvas.read(cx).diff_options().collapse;
-                self.change_action(crate::changes::ChangeAction::Collapse(collapse), cx);
+                self.change_action(crate::app::changes::ChangeAction::Collapse(collapse), cx);
             }
             AppCommand::Rescan => {
                 self.error = None;
@@ -440,7 +416,7 @@ impl CodeView {
                 if origin == CommandOrigin::Human(HumanOrigin::Shortcut)
                     && (self.history.previewing() || self.history.live_branch.is_some()) =>
             {
-                self.history_action(crate::history::HistoryAction::Exit, cx);
+                self.history_action(crate::app::history::HistoryAction::Exit, cx);
             }
             AppCommand::Canvas(command) => self.canvas.update(cx, |canvas, cx| {
                 if command == CanvasCommand::MaximumZoom
@@ -477,7 +453,7 @@ impl CodeView {
             return;
         };
         let id = settings.root().id();
-        let mut rules = crate::indexing::Rules::from_settings(settings, id);
+        let mut rules = crate::app::indexing::Rules::from_settings(settings, id);
         rules.respect_gitignore = !rules.respect_gitignore;
         if let Err(error) = self.apply_indexing((id, rules), cx) {
             self.error = Some(error.into());
@@ -488,10 +464,9 @@ impl CodeView {
     pub(super) fn action(
         &mut self,
         command: AppCommand,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        (window, cx): (&mut Window, &mut Context<'_, Self>),
     ) {
-        self.dispatch(command, HumanOrigin::Shortcut, window, cx);
+        self.dispatch(command, (HumanOrigin::Shortcut, window, cx));
     }
 }
 

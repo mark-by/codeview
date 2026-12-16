@@ -5,7 +5,7 @@ use gpui_kit::MouseButton;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 
 use super::Ui;
-use crate::notes::{NoteAction, markdown_link};
+use crate::app::notes::{NoteAction, markdown_link};
 
 fn project() -> anyhow::Result<(tempfile::TempDir, Ui)> {
     let storage = tempfile::tempdir()?;

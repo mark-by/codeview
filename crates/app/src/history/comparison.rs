@@ -6,10 +6,10 @@ use codeview_workspace::{RevisionSnapshot, combine_snapshots, revision_snapshot}
 use gpui_kit::{AppContext as _, Context};
 
 use super::{CodeView, NavigationSection, Revision, git};
-use crate::runtime::{PreparedSnapshot, prepare_comparison};
+use crate::app::runtime::{PreparedSnapshot, prepare_comparison};
 
 struct Request {
-    live: Arc<crate::git_lines::WorkingChanges>,
+    live: Arc<crate::app::git_lines::WorkingChanges>,
     root: WorkspaceRoot,
     sides: (Revision, Revision),
     inputs: Vec<Arc<RevisionSnapshot>>,
@@ -44,7 +44,7 @@ pub(super) enum Selection {
 }
 
 impl CodeView {
-    pub(super) fn start_comparison(&mut self, selection: Selection, cx: &mut Context<'_, Self>) {
+    pub(super) fn start_comparison(&mut self, selection: Selection, cx: &Context<'_, Self>) {
         let (sides, commit) = match selection {
             Selection::History(sides) => (sides, None),
             Selection::Commit(commit) => {

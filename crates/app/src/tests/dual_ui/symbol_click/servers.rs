@@ -5,7 +5,7 @@ use codeview_model::ByteOffset;
 use gpui_kit::test::TestWindowExt as _;
 
 use super::open_project;
-use crate::commands::ContextTarget;
+use crate::app::commands::ContextTarget;
 
 #[test]
 fn symbol_command_and_settings_use_the_second_roots_server() -> anyhow::Result<()> {
@@ -46,7 +46,7 @@ fn symbol_command_and_settings_use_the_second_roots_server() -> anyhow::Result<(
             file: file.clone(),
             offset: ByteOffset::new(3),
         };
-        view.context_actions(target, cx)
+        view.context_actions(&target, cx)
             .into_iter()
             .find(|item| item.title() == "Show callers")
             .unwrap()

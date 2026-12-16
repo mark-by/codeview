@@ -2,9 +2,9 @@ use std::ops::Range;
 
 use codeview_graph::NodeId;
 use codeview_model::{FileId, Location};
-use gpui_kit::{Context, component::ActiveTheme, font};
+use gpui_kit::{Context, component::ActiveTheme, font, px};
 
-use crate::{
+use crate::canvas::{
     CanvasDelta, CanvasMode, CanvasRect, CanvasScene, CanvasView, CodeCard, SourceExcerpt,
     camera::FitArea, card_source, scene::folders,
 };
@@ -12,7 +12,7 @@ use crate::{
 #[cfg(test)]
 mod diff_tests;
 
-pub(crate) struct Navigation {
+pub(super) struct Navigation {
     location: Location,
     highlight: Option<Highlight>,
     framing: Framing,
@@ -26,7 +26,7 @@ enum Framing {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Highlight {
+pub(super) struct Highlight {
     pub(crate) row: usize,
     pub(crate) page: usize,
     start: usize,
@@ -207,7 +207,8 @@ impl CanvasView {
         let row = card.at(location.range().start())?;
         let camera = self.state.camera_mut();
         camera.fit_in(row, FitArea::new(self.viewport, self.workspace_file_width));
-        let readable = crate::node::SOURCE_GLYPH_THRESHOLD / cx.theme().mono_font_size;
+        let readable = f32::from(crate::canvas::node::SOURCE_GLYPH_THRESHOLD)
+            / f32::from(cx.theme().mono_font_size);
         if camera.zoom() < readable {
             camera.zoom_at(self.viewport.bounds().center(), readable / camera.zoom());
         }
@@ -217,10 +218,8 @@ impl CanvasView {
             let span = if diff.is_some() {
                 let system = cx.text_system();
                 let font = font(cx.theme().mono_font_family.clone());
-                let size = cx.theme().mono_font_size * zoom;
-                let column = system
-                    .advance(system.resolve_font(&font), size, '0')
-                    .map_or(size * 0.6, |advance| advance.width);
+                let size = px(f32::from(cx.theme().mono_font_size) * zoom);
+                let column = card_source::glyph_width(system, (&font, size), '0');
                 CodeCard::new(source, screen, zoom)
                     .with_diff(diff, scene.diff_mode())
                     .token(location.range(), f32::from(column))
@@ -249,7 +248,7 @@ impl CanvasView {
             .is_some_and(|nav| nav.highlight.is_some())
     }
 
-    pub(crate) fn highlight_for(&self, node: &NodeId) -> Option<Highlight> {
+    pub(super) fn highlight_for(&self, node: &NodeId) -> Option<Highlight> {
         let nav = self.navigation.as_ref()?;
         match node {
             NodeId::File(file) if nav.location.file() == file => nav.highlight,
@@ -289,5 +288,5 @@ impl CanvasView {
 
 fn search_pan(span: Range<f32>, width: f32) -> Option<CanvasDelta> {
     (span.start < 0. || span.end > width)
-        .then(|| CanvasDelta::new(width * 0.5 - span.start.midpoint(span.end), 0.))
+        .then(|| CanvasDelta::new(width.mul_add(0.5, -span.start.midpoint(span.end)), 0.))
 }

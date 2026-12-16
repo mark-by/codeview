@@ -27,7 +27,7 @@ const LANGUAGES: [Language; 6] = [
     Language::JavaScript,
 ];
 
-pub(crate) struct OpenedWorkspace {
+pub(super) struct OpenedWorkspace {
     pub(crate) profiles: BTreeMap<Language, ServerPreference>,
     pub(crate) additional: Vec<RootSession>,
     pub(crate) coordinator: Arc<WorkspaceCoordinator>,
@@ -37,16 +37,16 @@ pub(crate) struct OpenedWorkspace {
     pub(crate) lsp: Arc<LspWorkspace>,
 }
 
-pub(crate) struct RootSession {
+pub(super) struct RootSession {
     pub(crate) profiles: BTreeMap<Language, ServerPreference>,
     pub(crate) coordinator: Arc<WorkspaceCoordinator>,
     pub(crate) servers: BTreeMap<Language, ServerState>,
     pub(crate) lsp: Arc<LspWorkspace>,
 }
 
-pub(crate) struct PreparedSnapshot {
+pub(super) struct PreparedSnapshot {
     pub(crate) removed: BTreeMap<FileId, Arc<SourceExcerpt>>,
-    pub(crate) changes: crate::changes::Changes,
+    pub(crate) changes: crate::app::changes::Changes,
     pub(crate) trees: Vec<(
         codeview_persistence::WorkspaceRoot,
         Arc<super::file_tree::Tree>,
@@ -62,7 +62,7 @@ pub(crate) struct PreparedSnapshot {
 }
 
 #[derive(Debug)]
-pub(crate) struct WorkspaceRuntime {
+pub(super) struct WorkspaceRuntime {
     runtime: Result<tokio::runtime::Runtime, String>,
     directories: AppDirectories,
     settings_writer: Result<SettingsWriter, String>,
@@ -225,14 +225,14 @@ impl WorkspaceRuntime {
     }
 }
 
-pub(crate) async fn open_workspace(
+pub(super) async fn open_workspace(
     root: Option<PathBuf>,
     directories: AppDirectories,
 ) -> anyhow::Result<Option<OpenedWorkspace>> {
     let saved = load_settings(&directories)?;
-    let root = match root.or_else(|| saved.as_ref().map(|value| value.root().path().to_owned())) {
-        Some(root) => root,
-        None => return Ok(None),
+    let Some(root) = root.or_else(|| saved.as_ref().map(|value| value.root().path().to_owned()))
+    else {
+        return Ok(None);
     };
     let root = root.canonicalize()?;
     let saved = saved.filter(|settings| settings.root().path() == root);
@@ -251,7 +251,7 @@ pub(crate) async fn open_workspace(
     Ok(Some(opened))
 }
 
-pub(crate) async fn start_workspace(
+pub(super) async fn start_workspace(
     settings: WorkspaceSettings,
     directories: &AppDirectories,
     previously_saved: bool,
@@ -272,12 +272,12 @@ pub(crate) async fn start_workspace(
     })
 }
 
-pub(crate) async fn start_root(
+pub(super) async fn start_root(
     root: &codeview_persistence::WorkspaceRoot,
     directories: &AppDirectories,
     settings: &WorkspaceSettings,
 ) -> anyhow::Result<RootSession> {
-    let rules = crate::indexing::Rules::from_settings(settings, root.id());
+    let rules = crate::app::indexing::Rules::from_settings(settings, root.id());
     let indexing = (rules.respect_gitignore, rules.patterns);
     let coordinator =
         WorkspaceCoordinator::open_root_with_indexing(root, directories, indexing).await?;
@@ -297,7 +297,7 @@ pub(crate) async fn start_root(
     let project = (coordinator.root().id(), path);
     let cache = directories.cache_dir();
     let dotnet = saved
-        .get(crate::managed_server::Dotnet::PREFERENCE)
+        .get(crate::app::managed_server::Dotnet::PREFERENCE)
         .and_then(|profile| profile.executable.clone());
     let lsp = Arc::new(LspWorkspace::open_profiles(project, cache, (executables, dotnet)).await?);
     let servers = discover_servers(&lsp).await?;
@@ -321,17 +321,17 @@ async fn discover_servers(lsp: &LspWorkspace) -> anyhow::Result<BTreeMap<Languag
     Ok(servers)
 }
 
-pub(crate) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<PreparedSnapshot> {
+pub(super) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<PreparedSnapshot> {
     prepare_comparison(snapshot, git_lines::collect(snapshot))
 }
 
-pub(crate) fn prepare_comparison(
+pub(super) fn prepare_comparison(
     snapshot: &RevisionSnapshot,
     mut data: git_lines::WorkingChanges,
 ) -> anyhow::Result<PreparedSnapshot> {
     let graph = snapshot.graph().static_graph()?;
     let dirty_folders = std::mem::take(&mut data.dirty_folders);
-    let changes = crate::changes::Changes::new(data);
+    let changes = crate::app::changes::Changes::new(data);
     let removed = changes
         .data
         .files
@@ -387,13 +387,13 @@ pub(crate) fn prepare_comparison(
         removed,
         changes,
         trees,
-        inventory: snapshot.inventory().clone(),
+        inventory: Arc::clone(snapshot.inventory()),
         revision: snapshot.root_revision(),
         graph_revision: snapshot.graph().revision(),
         graph,
         sources,
         dirty_folders,
         documents,
-        search: crate::searching::prepare_index(snapshot),
+        search: crate::app::searching::prepare_index(snapshot),
     })
 }

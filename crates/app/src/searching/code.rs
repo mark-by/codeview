@@ -18,7 +18,7 @@ mod runtime;
 mod ui;
 
 #[derive(Default)]
-pub(crate) struct CodeSearch {
+pub(in crate::app) struct CodeSearch {
     case_sensitive: bool,
     regex: bool,
     status: SearchStatus,
@@ -60,6 +60,7 @@ struct GroupRow {
     matches: usize,
 }
 
+#[derive(Clone, Copy)]
 struct SourceIdentity<'source, 'current> {
     source: &'source Arc<SearchIndex>,
     current: Option<&'current Arc<SearchIndex>>,
@@ -91,24 +92,21 @@ impl CodeSearch {
     fn finish(&mut self, results: Option<CodeResults>, source: Arc<SearchIndex>) {
         self.receiving = None;
         self.cancelled = None;
-        match results {
-            Some(results) => {
-                self.results = Some(results);
-                self.source = Some(source);
-                self.status = SearchStatus::Complete;
-                self.selected = self
-                    .results
-                    .as_ref()
-                    .and_then(|results| (!results.hits().is_empty()).then_some(0));
-                self.rebuild_rows();
-            }
-            None => {
-                self.results = None;
-                self.source = None;
-                self.rows.clear();
-                self.selected = None;
-                self.status = SearchStatus::Cancelled;
-            }
+        if let Some(results) = results {
+            self.results = Some(results);
+            self.source = Some(source);
+            self.status = SearchStatus::Complete;
+            self.selected = self
+                .results
+                .as_ref()
+                .and_then(|results| (!results.hits().is_empty()).then_some(0));
+            self.rebuild_rows();
+        } else {
+            self.results = None;
+            self.source = None;
+            self.rows.clear();
+            self.selected = None;
+            self.status = SearchStatus::Cancelled;
         }
     }
 
@@ -148,8 +146,10 @@ impl CodeSearch {
             return None;
         }
         let selected = match self.selected {
-            Some(selected) => selected.saturating_add_signed(delta).min(len - 1),
-            None if delta < 0 => len - 1,
+            Some(selected) => selected
+                .saturating_add_signed(delta)
+                .min(len.saturating_sub(1)),
+            None if delta < 0 => len.saturating_sub(1),
             None => 0,
         };
         self.selected = Some(selected);

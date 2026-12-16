@@ -1,7 +1,7 @@
 use codeview_graph::NodeId;
 
 use super::{Column, Placement};
-use crate::{Rect, geometry::Dimensions};
+use crate::{Dimensions, Rect};
 
 use super::masonry::{compactness, pack_columns};
 

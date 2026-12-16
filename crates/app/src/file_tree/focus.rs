@@ -12,7 +12,7 @@ pub(super) struct Disclosure {
 }
 
 impl Disclosure {
-    pub(super) fn new(state: Arc<FileTreeState>, reveal: Option<RelativePath>) -> Self {
+    pub(super) const fn new(state: Arc<FileTreeState>, reveal: Option<RelativePath>) -> Self {
         Self { state, reveal }
     }
 

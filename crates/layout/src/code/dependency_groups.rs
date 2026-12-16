@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use codeview_graph::{NodeId, Projection};
 use codeview_model::DependencyKind;
 
-use crate::groups::{Groups, branch};
+use crate::Groups;
 
 use super::ranks::Links;
 
@@ -21,7 +21,9 @@ pub(super) struct ExternalLinks {
 
 impl ExternalLinks {
     pub(super) const fn incidence(&self) -> usize {
-        4 * self.outgoing + 2 * self.incoming
+        self.outgoing
+            .saturating_mul(4)
+            .saturating_add(self.incoming.saturating_mul(2))
     }
 }
 
@@ -47,21 +49,33 @@ pub(super) fn collect(projection: &Projection, edit: bool) -> Groups<GroupLinks>
                 .local
                 .entry((a, b))
                 .or_default();
-            link.weight += weight;
+            link.weight = link.weight.saturating_add(weight);
             link.module |= module;
         }
         if edit {
             // f4789 переносит записи до предков; выше общей папки оба
             // конца принадлежат одной ветви и не дают внешнего вклада.
             for node in source {
-                external(&mut groups, node).outgoing += weight;
+                let links = external(&mut groups, node);
+                links.outgoing = links.outgoing.saturating_add(weight);
             }
             for node in target {
-                external(&mut groups, node).incoming += weight;
+                let links = external(&mut groups, node);
+                links.incoming = links.incoming.saturating_add(weight);
             }
         }
     }
     groups
+}
+
+fn branch(node: &NodeId) -> Vec<NodeId> {
+    let mut nodes = vec![node.clone()];
+    let mut parent = node.parent();
+    while let Some(folder) = parent {
+        parent = folder.parent();
+        nodes.push(NodeId::Folder(folder));
+    }
+    nodes
 }
 
 fn external(groups: &mut Groups<GroupLinks>, node: NodeId) -> &mut ExternalLinks {

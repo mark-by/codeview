@@ -4,7 +4,7 @@ use codeview_persistence::AppDirectories;
 use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator};
 
 use super::{Revision, compare, page};
-use crate::tests::git_lines::git;
+use crate::app::git_lines::Repository;
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -24,8 +24,8 @@ async fn snapshot(path: &Path) -> Arc<RevisionSnapshot> {
 }
 
 fn commit(root: &Path, subject: &str) {
-    git(root, &["add", "--all"]);
-    git(root, &["commit", "--allow-empty", "-qm", subject]);
+    Repository::run_fixture_command(root, &["add", "--all"]);
+    Repository::run_fixture_command(root, &["commit", "--allow-empty", "-qm", subject]);
 }
 
 fn status(root: &Path) -> Vec<u8> {
@@ -41,7 +41,7 @@ async fn commit_search_finds_hash_and_message_body_beyond_first_page() {
     // Arrange: искомый коммит находится за пределами начальной страницы.
     let repo = tempfile::tempdir().unwrap();
     let path = repo.path();
-    git(path, &["init", "-q", "-b", "main"]);
+    Repository::run_fixture_command(path, &["init", "-q", "-b", "main"]);
     commit(path, "first\n\nDetails about thermal model");
     let live = snapshot(path).await;
     let root = live.root();
@@ -67,10 +67,10 @@ async fn page_follows_selected_branch_and_skips_newer_commits() {
     // Arrange: текущая ветка опережает выбранную на один коммит.
     let repo = tempfile::tempdir().unwrap();
     let path = repo.path();
-    git(path, &["init", "-q", "-b", "main"]);
+    Repository::run_fixture_command(path, &["init", "-q", "-b", "main"]);
     commit(path, "начало");
     commit(path, "тема\tс табуляцией");
-    git(path, &["branch", "feature/test"]);
+    Repository::run_fixture_command(path, &["branch", "feature/test"]);
     commit(path, "tip");
     let live = snapshot(path).await;
 
@@ -93,7 +93,7 @@ async fn historical_target_contains_only_regular_files_in_open_folder() {
     let path = repo.path();
     let folder = path.join("sub [x]");
     fs::create_dir(&folder).unwrap();
-    git(path, &["init", "-q", "-b", "main"]);
+    Repository::run_fixture_command(path, &["init", "-q", "-b", "main"]);
     fs::write(path.join("outside.py"), "outside").unwrap();
     let odd = "-name\twith\nspaces.py";
     fs::write(folder.join(odd), "original").unwrap();
@@ -101,7 +101,7 @@ async fn historical_target_contains_only_regular_files_in_open_folder() {
     #[cfg(unix)]
     std::os::unix::fs::symlink("../outside.py", folder.join("link")).unwrap();
     commit(path, "base");
-    git(path, &["branch", "old"]);
+    Repository::run_fixture_command(path, &["branch", "old"]);
     fs::rename(folder.join(odd), folder.join("new.py")).unwrap();
     commit(path, "rename");
     fs::write(folder.join("new.py"), "dirty").unwrap();
@@ -140,7 +140,7 @@ async fn historical_target_contains_only_regular_files_in_open_folder() {
 async fn identical_binary_with_nul_is_not_a_text_change_in_either_direction() {
     let repo = tempfile::tempdir().unwrap();
     let path = repo.path();
-    git(path, &["init", "-q"]);
+    Repository::run_fixture_command(path, &["init", "-q"]);
     fs::write(path.join("data.bin"), b"A\0B").unwrap();
     commit(path, "binary");
     let live = snapshot(path).await;
@@ -157,8 +157,8 @@ async fn identical_binary_with_nul_is_not_a_text_change_in_either_direction() {
 async fn sparse_comparison_keeps_skipped_files_unchanged() {
     let repo = comparison_repo();
     let path = repo.path();
-    git(path, &["sparse-checkout", "init", "--no-cone"]);
-    git(
+    Repository::run_fixture_command(path, &["sparse-checkout", "init", "--no-cone"]);
+    Repository::run_fixture_command(
         path,
         &["sparse-checkout", "set", "--no-cone", "/crates/model/"],
     );
@@ -175,7 +175,7 @@ async fn full_comparison_keeps_ignored_tracked_files_unchanged() {
 fn comparison_repo() -> tempfile::TempDir {
     let repo = tempfile::tempdir().unwrap();
     let path = repo.path();
-    git(path, &["init", "-q", "-b", "main"]);
+    Repository::run_fixture_command(path, &["init", "-q", "-b", "main"]);
     fs::create_dir_all(path.join("crates/model")).unwrap();
     fs::create_dir(path.join("docs")).unwrap();
     fs::write(path.join("docs/readme.md"), "tracked").unwrap();
@@ -265,11 +265,11 @@ async fn working_target_uses_snapshot_not_index_or_disk() {
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path();
     let file = root.join("source.py");
-    git(root, &["init", "-q"]);
+    Repository::run_fixture_command(root, &["init", "-q"]);
     fs::write(&file, "base").unwrap();
     commit(root, "first");
     fs::write(&file, "staged").unwrap();
-    git(root, &["add", "--all"]);
+    Repository::run_fixture_command(root, &["add", "--all"]);
     fs::write(&file, "snapshot").unwrap();
     fs::write(root.join("data.bin"), b"\0").unwrap();
     let live = snapshot(root).await;

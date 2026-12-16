@@ -8,6 +8,11 @@ mod render;
 mod symbol_blocks;
 use codeview_model::{FileId, RelativePath, RootId, SymbolId};
 
+fn test_root() -> RootId {
+    static ROOT: std::sync::LazyLock<RootId> = std::sync::LazyLock::new(RootId::new);
+    *ROOT
+}
+
 #[test]
 fn reset_connections_preserves_limit_and_graph_preferences() {
     let mut display = crate::DisplayFilters::default();
@@ -95,7 +100,7 @@ fn replace_and_toggle_update_file_membership_by_domain_id() {
 
     selection.replace_file(first.clone());
     selection.toggle_file(second.clone());
-    selection.toggle_file(first.clone());
+    selection.toggle_file(first);
 
     let selected: Vec<_> = selection.selected_files().collect();
     assert_eq!(selected, [&second]);

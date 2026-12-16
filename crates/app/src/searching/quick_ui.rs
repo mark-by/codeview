@@ -100,7 +100,7 @@ fn quick_keeps_recent_file_when_same_revision_replaces_index() -> anyhow::Result
     // Act: как при переходе Inventory → Ready, меняется индекс, но не ревизия.
     let snapshot = ui.frame(|view, _, _| view.snapshot.clone());
     let snapshot = snapshot.ok_or_else(|| anyhow::anyhow!("Нет снимка проекта"))?;
-    let prepared = crate::runtime::prepare_snapshot(&snapshot)?;
+    let prepared = crate::app::runtime::prepare_snapshot(&snapshot)?;
     ui.cx.update(|cx| {
         ui.view.update(cx, |view, cx| {
             view.accept_snapshot(&snapshot, cx);

@@ -4,7 +4,7 @@ use codeview_persistence::AppDirectories;
 use codeview_workspace::WorkspaceCoordinator;
 
 use super::{Hunk, WorkingChanges, collect};
-use crate::tests::git_lines::git;
+use crate::app::git_lines::Repository;
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -32,9 +32,9 @@ async fn deletion_survives_empty_source_snapshot() {
     fs::create_dir(&root).unwrap();
     let file = root.join("gone.py");
     fs::write(&file, "first\nsecond").unwrap();
-    git(repo.path(), &["init", "-q"]);
-    git(repo.path(), &["add", "--all"]);
-    git(repo.path(), &["commit", "-qm", "base"]);
+    Repository::run_fixture_command(repo.path(), &["init", "-q"]);
+    Repository::run_fixture_command(repo.path(), &["add", "--all"]);
+    Repository::run_fixture_command(repo.path(), &["commit", "-qm", "base"]);
     fs::remove_file(file).unwrap();
 
     // Act: сравниваем пустой снимок с HEAD.
@@ -64,12 +64,12 @@ async fn detached_head_compares_working_copy_not_index() {
     let root = repo.path();
     let path = root.join("file.py");
     fs::write(&path, "a\nb\nc\nd\n").unwrap();
-    git(root, &["init", "-q"]);
-    git(root, &["add", "--all"]);
-    git(root, &["commit", "-qm", "base"]);
-    git(root, &["checkout", "--detach", "-q"]);
+    Repository::run_fixture_command(root, &["init", "-q"]);
+    Repository::run_fixture_command(root, &["add", "--all"]);
+    Repository::run_fixture_command(root, &["commit", "-qm", "base"]);
+    Repository::run_fixture_command(root, &["checkout", "--detach", "-q"]);
     fs::write(&path, "staged\n").unwrap();
-    git(root, &["add", "--all"]);
+    Repository::run_fixture_command(root, &["add", "--all"]);
     fs::write(&path, "a\nB\nextra\nc\n").unwrap();
 
     // Act: читаем изменения без активной ветки.
@@ -102,7 +102,7 @@ async fn detached_head_compares_working_copy_not_index() {
 async fn unborn_branch_keeps_untracked_binary_without_text() {
     // Arrange: файл с нулевым байтом формально содержит допустимый UTF-8.
     let repo = tempfile::tempdir().unwrap();
-    git(repo.path(), &["init", "-q", "-b", "topic"]);
+    Repository::run_fixture_command(repo.path(), &["init", "-q", "-b", "topic"]);
     fs::write(repo.path().join("data.bin"), b"a\0b").unwrap();
 
     // Act: читаем ветку до первого коммита.
@@ -124,14 +124,14 @@ async fn conflict_compares_with_head_even_when_stage_two_differs() {
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path();
     let file = root.join("file.py");
-    git(root, &["init", "-q"]);
+    Repository::run_fixture_command(root, &["init", "-q"]);
     for version in ["base", "ours", "head"] {
         fs::write(&file, version).unwrap();
-        git(root, &["add", "--all"]);
-        git(root, &["commit", "-qm", version]);
+        Repository::run_fixture_command(root, &["add", "--all"]);
+        Repository::run_fixture_command(root, &["commit", "-qm", version]);
     }
-    git(root, &["read-tree", "HEAD~1"]);
-    git(root, &["read-tree", "-i", "-m", "HEAD~2", "HEAD~1", "HEAD"]);
+    Repository::run_fixture_command(root, &["read-tree", "HEAD~1"]);
+    Repository::run_fixture_command(root, &["read-tree", "-i", "-m", "HEAD~2", "HEAD~1", "HEAD"]);
     fs::write(file, "working").unwrap();
 
     // Act: сравниваем файл до разрешения конфликта.
@@ -163,11 +163,11 @@ async fn ignored_tracked_file_is_not_a_deletion() {
     // Arrange: файл есть в HEAD и на диске, но сканер исключает его по маске.
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path();
-    git(root, &["init", "-q"]);
+    Repository::run_fixture_command(root, &["init", "-q"]);
     fs::write(root.join(".gitignore"), "masked.py\n").unwrap();
     fs::write(root.join("masked.py"), "masked").unwrap();
-    git(root, &["add", "--force", ".gitignore", "masked.py"]);
-    git(root, &["commit", "-qm", "base"]);
+    Repository::run_fixture_command(root, &["add", "--force", ".gitignore", "masked.py"]);
+    Repository::run_fixture_command(root, &["commit", "-qm", "base"]);
     fs::write(root.join("visible.py"), "new\n").unwrap();
 
     // Act: собираем изменения по статусу Git.
@@ -192,7 +192,7 @@ async fn ignored_tracked_file_is_not_a_deletion() {
 async fn damaged_index_is_an_error_not_a_clean_worktree() {
     // Arrange: Git обнаружит репозиторий, но не сможет прочитать индекс.
     let repo = tempfile::tempdir().unwrap();
-    git(repo.path(), &["init", "-q"]);
+    Repository::run_fixture_command(repo.path(), &["init", "-q"]);
     fs::write(repo.path().join(".git/index"), "corrupt").unwrap();
 
     // Act: читаем статус корня.

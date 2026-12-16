@@ -5,13 +5,13 @@ use gpui_kit::component::{
     ActiveTheme, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{App, Context, Div, ParentElement, Styled, div, uniform_list};
 
 use super::SearchStatus;
-use crate::shell::CodeView;
+use crate::app::shell::CodeView;
 
 impl CodeView {
-    pub(crate) fn render_code_search(&self, cx: &mut Context<'_, Self>) -> Div {
+    pub(crate) fn render_code_search(&self, cx: &Context<'_, Self>) -> Div {
         let ready = self.search_index.is_some();
         let has_matches = self
             .code_search
@@ -67,7 +67,7 @@ impl CodeView {
             .child(self.render_code_results(cx))
     }
 
-    fn render_code_summary(&self, has_matches: bool, cx: &mut Context<'_, Self>) -> Div {
+    fn render_code_summary(&self, has_matches: bool, cx: &Context<'_, Self>) -> Div {
         let search = &self.code_search;
         let summary = match &search.status {
             SearchStatus::Idle => String::new(),
@@ -132,7 +132,7 @@ impl CodeView {
             )
     }
 
-    fn render_code_results(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn render_code_results(&self, cx: &Context<'_, Self>) -> Div {
         let search = &self.code_search;
         let mut content = v_flex().flex_1().min_h_0();
         if let SearchStatus::Failed(error) = &search.status {

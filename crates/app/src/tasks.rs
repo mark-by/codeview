@@ -9,10 +9,13 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{
+    Anchor, AnyElement, App, Div, Entity, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, TestSupportExt, WeakEntity, div, rems,
+};
 
 use super::progress_label;
-use crate::shell::CodeView;
+use crate::app::shell::CodeView;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct AnalysisActions {
@@ -535,17 +538,17 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| CodeView::new(window, cx, dirs, None)),
+                |window, cx| cx.new(|cx| CodeView::new((window, cx), dirs, None)),
             )
             .expect("открыть headless CodeView")
         });
         cx.run_until_parked();
         cx.update(|cx| {
-            assert!(!view.read(cx).opening);
+            assert!(!view.read(cx).workspace_load.opening);
         });
         cx.update(|cx| {
             view.update(cx, |view, cx| {
-                view.opening = true;
+                view.workspace_load.opening = true;
                 view.canvas.update(cx, |canvas, cx| {
                     canvas.set_status(CanvasStatus::Ready, cx);
                 });

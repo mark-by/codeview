@@ -8,11 +8,11 @@ const SIGNATURE: &str = "untrusted comment: signature from tauri secret key\nRUT
 const TEMPLATE: &str = "https://updates.example/api/desktop/updates/codeview/stable/{{target}}/{{arch}}/{{current_version}}";
 const URL: &str = "https://updates.example/codeview.app.tar.gz";
 
-impl crate::updates::Updates {
+impl crate::app::updates::Updates {
     pub(crate) fn available_fixture() -> anyhow::Result<Self> {
         let release = release("2.0.0", URL)?.context("ожидалась новая версия")?;
         Ok(Self {
-            phase: crate::updates::Phase::Available(release),
+            phase: crate::app::updates::Phase::Available(release),
             open: false,
         })
     }

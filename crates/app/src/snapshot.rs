@@ -12,13 +12,13 @@ use super::{
 
 pub(super) fn prepare_live(
     snapshot: &codeview_workspace::RevisionSnapshot,
-    branch: Option<&crate::git_lines::history::picker::Branch>,
+    branch: Option<&crate::app::git_lines::history::picker::Branch>,
 ) -> anyhow::Result<PreparedSnapshot> {
     if branch.is_none() {
-        return crate::runtime::prepare_snapshot(snapshot);
+        return crate::app::runtime::prepare_snapshot(snapshot);
     }
-    let changes = crate::git_lines::collect_against(snapshot, branch);
-    crate::runtime::prepare_comparison(snapshot, changes)
+    let changes = crate::app::git_lines::collect_against(snapshot, branch);
+    crate::app::runtime::prepare_comparison(snapshot, changes)
 }
 
 impl CodeView {
@@ -39,7 +39,7 @@ impl CodeView {
                 current.graph().revision() != snapshot.graph().revision()
                     || current.status().is_terminal() != snapshot.status().is_terminal()
             });
-        self.snapshot = Some(snapshot.clone());
+        self.snapshot = Some(Arc::clone(snapshot));
         if changed_source {
             self.quick.clear_recent();
             self.outline = None;
@@ -75,7 +75,7 @@ impl CodeView {
                 Err(error) => self.symbol_error = Some(error.into()),
             }
         }
-        let initializing = self.restore_view
+        let initializing = self.workspace_load.restore_view
             && snapshot.source().is_empty()
             && matches!(snapshot.status(), WorkspaceStatus::Loading(_));
         let revision = snapshot.root_revision();
@@ -91,7 +91,7 @@ impl CodeView {
             };
         if self.search_index.is_none() && matches!(snapshot.status(), WorkspaceStatus::Loading(_)) {
             self.canvas.update(cx, |canvas, cx| {
-                canvas.set_status(CanvasStatus::Loading, cx)
+                canvas.set_status(CanvasStatus::Loading, cx);
             });
         }
         if self.search_index.is_none()
@@ -141,7 +141,7 @@ impl CodeView {
         self.publish_snapshot(prepared, cx);
     }
 
-    pub(crate) fn publish_snapshot(
+    pub(super) fn publish_snapshot(
         &mut self,
         prepared: PreparedSnapshot,
         cx: &mut Context<'_, Self>,
@@ -150,7 +150,7 @@ impl CodeView {
             .prepared_revision
             .is_some_and(|(revision, _)| revision == prepared.revision);
         self.prepared_revision = Some((prepared.revision, prepared.graph_revision));
-        let restore = std::mem::take(&mut self.restore_view);
+        let restore = std::mem::take(&mut self.workspace_load.restore_view);
         let settings = self.settings.clone();
         let trees = prepared.trees.into_iter().map(|(root, tree)| {
             let state = settings
@@ -168,7 +168,7 @@ impl CodeView {
         let saved_camera = self
             .last_persisted
             .as_ref()
-            .map(|settings| settings.camera());
+            .map(codeview_persistence::WorkspaceSettings::camera);
         self.source_graph = Arc::clone(&prepared.graph);
         self.documents = prepared.documents;
         let new_roots = &mut self.roots.expand_new;

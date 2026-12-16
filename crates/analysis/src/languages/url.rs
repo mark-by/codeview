@@ -1,7 +1,7 @@
 use codeview_model::DependencyKind;
 use tree_sitter::Node;
 
-use crate::{
+use crate::pipeline::{
     ExtractionError,
     extract::RawDependency,
     syntax::{text_range, url_path},
@@ -30,7 +30,10 @@ pub(super) fn dependency(
     let mut dependency = RawDependency::new(
         path.to_owned(),
         DependencyKind::Reference,
-        text_range(literal.start_byte() + 1, literal.end_byte() - 1)?,
+        text_range(
+            literal.start_byte().saturating_add(1),
+            literal.end_byte().saturating_sub(1),
+        )?,
     );
     dependency.exact_path = true;
     Ok(Some(dependency))

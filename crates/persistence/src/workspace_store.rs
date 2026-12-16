@@ -1,10 +1,8 @@
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{
-    AppDirectories, AppPreferences, PersistenceError, StorageKind, WorkspaceSettings,
-    database::{WORKSPACE_SCHEMA, open_with_schema},
-};
+use super::database::{WORKSPACE_SCHEMA, open_with_schema};
+use crate::{AppDirectories, AppPreferences, PersistenceError, StorageKind, WorkspaceSettings};
 
 /// Durable workspace store; не содержит runtime-процессов, задач и LSP answers.
 #[derive(Debug)]

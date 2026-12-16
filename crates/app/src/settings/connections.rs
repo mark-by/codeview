@@ -3,7 +3,10 @@ use gpui_kit::component::{
     ActiveTheme, Disableable as _, Sizable as _, WindowExt as _, button::Button, h_flex,
     scroll::ScrollableElement as _, v_flex,
 };
-use gpui_kit::{assets::IconName, *};
+use gpui_kit::{
+    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Subscription, WeakEntity, Window, assets::IconName, div, px, rems,
+};
 
 use super::super::shell::CodeView;
 use super::{DisplayFilterControl, setting_row, update_display_filters};
@@ -18,17 +21,15 @@ impl CodeView {
         }
         let rem_size = window.rem_size();
         let panel_width = rems(20.).to_pixels(rem_size);
-        let toolbar_clearance = rems(6.).to_pixels(rem_size);
-        let viewport_height = window.viewport_size().height;
-        let panel_height = rems(29.).to_pixels(rem_size).min(
-            (viewport_height - toolbar_clearance - rems(2.).to_pixels(rem_size))
-                .max(rems(1.).to_pixels(rem_size)),
-        );
+        let toolbar_clearance = f32::from(rems(6.).to_pixels(rem_size));
+        let viewport_height = f32::from(window.viewport_size().height);
+        let available =
+            viewport_height - toolbar_clearance - f32::from(rems(2.).to_pixels(rem_size));
+        let panel_height = px(available).clamp(rem_size, rems(29.).to_pixels(rem_size));
         let margin_top =
-            (viewport_height - panel_height - toolbar_clearance).max(rems(1.).to_pixels(rem_size));
+            px(viewport_height - f32::from(panel_height) - toolbar_clearance).max(rem_size);
         let owner = cx.weak_entity();
-        let canvas = self.canvas.clone();
-        let connections = cx.new(|cx| ConnectionsView::new(owner, canvas, cx));
+        let connections = cx.new(|cx| ConnectionsView::new(owner, &self.canvas, cx));
         window.open_dialog(cx, move |dialog, _, cx| {
             dialog
                 .title("Connections")
@@ -110,10 +111,10 @@ struct ConnectionsView {
 impl ConnectionsView {
     fn new(
         owner: WeakEntity<CodeView>,
-        canvas: Entity<CanvasView>,
+        canvas: &Entity<CanvasView>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let canvas_subscription = cx.observe(&canvas, |_, _, cx| cx.notify());
+        let canvas_subscription = cx.observe(canvas, |_, _, cx| cx.notify());
         Self {
             owner,
             _canvas_subscription: canvas_subscription,

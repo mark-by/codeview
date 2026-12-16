@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use codeview_model::{DocumentRevision, FileId, RootId};
 use codeview_source::{SourceChange, SourceFile, SourceSnapshot};
 
-use crate::languages::rust::Surface;
+use crate::pipeline::languages::rust::Surface;
 use crate::{AnalysisDelta, Language, SymbolKind};
 
 use super::{Key, ResolutionChanges, config::Config, csharp, go, path};
@@ -15,7 +15,7 @@ pub struct ProjectIndex {
 }
 
 /// Согласованная партия изменений снимка и результатов разбора.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct ProjectUpdate<'a> {
     snapshot: &'a SourceSnapshot,
     changes: &'a [SourceChange],

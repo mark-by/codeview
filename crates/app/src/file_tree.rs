@@ -18,7 +18,7 @@ mod visibility;
 mod workspace;
 
 #[derive(Default)]
-pub(crate) struct FileTree {
+pub(super) struct FileTree {
     roots: Vec<RootFileTree>,
     filters: filters::Filters,
     rows: Vec<TreeRow>,
@@ -340,7 +340,7 @@ impl CodeView {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Tree {
+pub(super) struct Tree {
     nodes: Vec<Node>,
     by_path: HashMap<String, usize>,
     files: usize,

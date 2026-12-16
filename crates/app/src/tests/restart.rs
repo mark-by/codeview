@@ -4,7 +4,7 @@ use codeview_persistence::{
     AppDirectories, WorkspaceMode, WorkspaceRoot, WorkspaceSettings, WorkspaceStore,
 };
 
-use crate::{
+use crate::app::{
     runtime::{WorkspaceRuntime, open_workspace, prepare_snapshot},
     shell::CodeView,
 };

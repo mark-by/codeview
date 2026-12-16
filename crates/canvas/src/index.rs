@@ -5,7 +5,7 @@ use rstar::{AABB, PointDistance, RTree, RTreeObject};
 
 #[cfg(test)]
 use crate::Selection;
-use crate::{
+use crate::canvas::{
     CanvasPoint, CanvasRect, RenderEdge,
     edge_geometry::{
         EDGE_SCREEN_MARGIN, EdgeCoverage, EdgeFrame, EdgeGeometry, EdgePathGeometry, crowd, padded,
@@ -16,7 +16,7 @@ const HOVER_TIER: u8 = 3;
 
 mod bundles;
 mod connections;
-pub(crate) use connections::Routes;
+pub(super) use connections::Routes;
 #[cfg(test)]
 mod connections_tests;
 mod fairness;
@@ -37,14 +37,14 @@ fn keep_best_routes(routes: &mut Vec<VisibleRoute<'_>>, limit: usize, viewport: 
             route.tier = route.edge.visible_card_count(viewport);
         }
     }
-    let (_, boundary, _) = routes.select_nth_unstable_by_key(limit - 1, |route| {
+    let (_, boundary, _) = routes.select_nth_unstable_by_key(limit.saturating_sub(1), |route| {
         (Reverse((route.tier, route.strength)), route.position)
     });
     let tier = boundary.tier;
     if limit > 1 && tier != 0 && tier != HOVER_TIER {
         let representatives = fairness::representatives(routes, viewport, tier);
         if !representatives.is_empty() {
-            routes.select_nth_unstable_by_key(limit - 1, |route| {
+            routes.select_nth_unstable_by_key(limit.saturating_sub(1), |route| {
                 (
                     Reverse((
                         route.tier,
@@ -63,8 +63,8 @@ fn keep_best_routes(routes: &mut Vec<VisibleRoute<'_>>, limit: usize, viewport: 
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct IndexedEdges {
-    edges: Arc<Vec<EdgeGeometry>>,
+pub(super) struct IndexedEdges {
+    edges: Arc<[EdgeGeometry]>,
     bounds: RTree<EdgeBounds>,
     connections: connections::Connections,
     bundles: bundles::Cache,
@@ -87,9 +87,8 @@ impl RTreeObject for EdgeBounds {
 impl IndexedEdges {
     pub(super) fn paint_route(
         &self,
-        position: usize,
+        (position, ink): (usize, crate::canvas::edge_geometry::RouteInk),
         frame: &EdgeFrame<'_>,
-        ink: crate::edge_geometry::RouteInk,
     ) -> Option<([CanvasPoint; 2], EdgePathGeometry)> {
         let edge = self.edges.get(position)?;
         Some((edge.world_endpoints(), edge.geometry_with_ink(frame, ink)?))
@@ -109,7 +108,7 @@ impl IndexedEdges {
         );
         Self {
             connections: connections::Connections::new(&edges),
-            edges: Arc::new(edges),
+            edges: edges.into(),
             bounds,
             bundles: bundles::Cache::default(),
         }
@@ -225,7 +224,7 @@ impl IndexedEdges {
 }
 
 #[derive(Debug)]
-pub(crate) struct IndexedNode {
+pub(super) struct IndexedNode {
     pub(crate) id: NodeId,
     pub(crate) bounds: CanvasRect,
 }
@@ -254,7 +253,7 @@ impl PointDistance for IndexedNode {
     }
 }
 
-pub(crate) fn envelope(rect: CanvasRect) -> AABB<[f32; 2]> {
+pub(super) fn envelope(rect: CanvasRect) -> AABB<[f32; 2]> {
     AABB::from_corners(
         [rect.origin.x, rect.origin.y],
         [rect.right(), rect.bottom()],

@@ -1,10 +1,12 @@
 use gpui_kit::component::{ActiveTheme, StyledExt as _, spinner::Spinner, v_flex};
-use gpui_kit::{prelude::FluentBuilder as _, *};
+use gpui_kit::{
+    Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder as _,
+};
 
 use crate::{CanvasStatus, CanvasView};
 
 impl CanvasView {
-    pub(super) fn render_status(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    pub(super) fn render_status(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let (title, detail): (SharedString, SharedString) = match self.status() {
             CanvasStatus::Empty => (
                 "No local folder is open".into(),

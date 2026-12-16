@@ -85,17 +85,19 @@ impl Catalog {
 
     pub(super) fn matches(&self, query: &str, request: &Weak<()>) -> Option<Vec<usize>> {
         let query = query.replace('\\', "/").to_lowercase();
-        let mut groups = [const { Vec::new() }; 10];
+        let mut groups = [const { [const { Vec::new() }; 2] }; 5];
         for (ix, candidate) in self.0.iter().enumerate() {
             if request.strong_count() == 0 {
                 return None;
             }
             if let Some(rank) = rank(&candidate.key, &query) {
-                let group = rank * 2 + usize::from(candidate.tree_only);
-                groups.get_mut(group)?.push(ix);
+                groups
+                    .get_mut(rank)?
+                    .get_mut(usize::from(candidate.tree_only))?
+                    .push(ix);
             }
         }
-        Some(groups.into_iter().flatten().collect())
+        Some(groups.into_iter().flatten().flatten().collect())
     }
 }
 

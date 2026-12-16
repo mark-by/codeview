@@ -65,22 +65,20 @@ impl Ui {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        Default::default(),
+                        gpui_kit::Point::default(),
                         size(px(1280.), px(900.)),
                     ))),
                     show: false,
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| CodeView::new(window, cx, dirs, root.map(Path::to_owned))),
+                |window, cx| {
+                    cx.new(|cx| CodeView::new((window, cx), dirs, root.map(Path::to_owned)))
+                },
             )
             .expect("open headless CodeView")
         });
-        Self {
-            cx,
-            window: window.into(),
-            view,
-        }
+        Self { cx, window, view }
     }
 
     fn frame<R>(&mut self, f: impl FnOnce(&CodeView, &mut Window, &App) -> R) -> R {
@@ -124,14 +122,14 @@ impl Ui {
     }
 
     fn wait_for(&mut self, ready: impl Fn(&CodeView, &App) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let start = Instant::now();
         loop {
             self.cx.run_until_parked();
             if self.frame(|view, _, cx| ready(view, cx)) {
                 return;
             }
             assert!(
-                Instant::now() < deadline,
+                start.elapsed() < Duration::from_secs(8),
                 "workspace did not reach ready state"
             );
             // Даем реальным Tokio и watcher потокам доставить snapshot в GPUI.
@@ -172,7 +170,7 @@ impl Ui {
         self.cx.run_until_parked();
     }
 
-    fn canvas(&mut self, name: &str, mode: CanvasMode, chosen: &str, edges: usize) {
+    fn canvas(&mut self, chosen: &str, (mode, edges): (CanvasMode, usize)) {
         self.frame(|view, _, cx| {
             let canvas = view.canvas.read(cx);
             let frame = canvas.snapshot().expect("ready canvas frame");
@@ -194,7 +192,7 @@ impl Ui {
             );
             assert_eq!(frame.edges().len(), edges);
             println!(
-                "{name}: mode={mode:?} selected={selected} nodes={} edges={edges}",
+                "mode={mode:?} selected={selected} nodes={} edges={edges}",
                 frame.nodes().len()
             );
         });
@@ -602,10 +600,10 @@ fn gitignore_checkbox_updates_search_and_canvas_and_restores_after_restart() -> 
         );
     });
     ui.enter();
-    ui.canvas("enter-top-code", CanvasMode::Graph, CODE, 0);
+    ui.canvas(CODE, (CanvasMode::Graph, 0));
     ui.query("value.js");
     ui.click(&format!("search-path:{IGNORED}"));
-    ui.canvas("select-tree-only", CanvasMode::TreeMap, IGNORED, 0);
+    ui.canvas(IGNORED, (CanvasMode::TreeMap, 0));
 
     ui.click(CHECKBOX);
     ui.wait_ready(false);
@@ -613,25 +611,25 @@ fn gitignore_checkbox_updates_search_and_canvas_and_restores_after_restart() -> 
     ui.click("canvas-mode-graph");
     ui.query(IGNORED);
     ui.enter();
-    ui.canvas("graph-off", CanvasMode::Graph, IGNORED, 1);
+    ui.canvas(IGNORED, (CanvasMode::Graph, 1));
     drop(ui);
 
     let store = WorkspaceStore::open(&dirs)?;
     let saved = store.load()?.expect("checkbox policy persisted");
     assert_eq!(saved.mode(), WorkspaceMode::CodeGraph);
     assert!(!saved.skip_gitignore());
-    let mut ui = Ui::start(dirs.clone(), None);
+    let mut ui = Ui::start(dirs, None);
     ui.wait_ready(false);
     ui.checkbox("restored-off", false);
     ui.query(IGNORED);
     ui.enter();
-    ui.canvas("restored-graph", CanvasMode::Graph, IGNORED, 1);
+    ui.canvas(IGNORED, (CanvasMode::Graph, 1));
     ui.click(CHECKBOX);
     ui.wait_ready(true);
     ui.checkbox("returned-on", true);
     ui.query(IGNORED);
     ui.enter();
-    ui.canvas("returned-tree-only", CanvasMode::TreeMap, IGNORED, 0);
+    ui.canvas(IGNORED, (CanvasMode::TreeMap, 0));
     drop(ui);
     assert!(
         store

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use codeview_graph::NodeId;
 
-use crate::{Rect, geometry::Dimensions};
+use crate::{Dimensions, Rect};
 
 use super::{
     RankInput,
@@ -112,7 +112,7 @@ fn fan_lanes(rank: &Column<'_>, fans: &Fans<'_>) -> Option<usize> {
     reason = "Число колонок используется в координатах холста"
 )]
 fn rank_footprint(rank: &Column<'_>, lanes: Option<usize>, gap: f64) -> f64 {
-    (rank_width(rank) + 2.0 * gap) * lanes.unwrap_or(1) as f64
+    gap.mul_add(2.0, rank_width(rank)) * lanes.unwrap_or(1) as f64
 }
 
 fn rank_width(rank: &Column<'_>) -> f64 {
@@ -133,7 +133,7 @@ impl Placement<'_> {
         if self.rects.is_empty() {
             0.0
         } else {
-            self.size.width + 2.0 * self.spacing.width
+            self.spacing.width.mul_add(2.0, self.size.width)
         }
     }
 
@@ -308,10 +308,10 @@ fn shifted(rect: Rect, dx: f64, dy: f64) -> Rect {
 fn align_column(slots: &mut [Slot<'_>], gap: f64) -> f64 {
     let mut previous_bottom = None;
     for (_, size, center) in slots {
-        let desired_top = *center - size.height * 0.5;
+        let desired_top = size.height.mul_add(-0.5, *center);
         let y = previous_bottom.map_or_else(
             || desired_top.max(0.0),
-            |bottom: f64| desired_top.clamp(bottom + gap, bottom + 2.0 * gap),
+            |bottom: f64| desired_top.clamp(bottom + gap, gap.mul_add(2.0, bottom)),
         );
         *center = y;
         previous_bottom = Some(y + size.height);

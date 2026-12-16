@@ -8,7 +8,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{
+    Anchor, App, Context, Div, Entity, ParentElement, SharedString, Styled, WeakEntity, div, rems,
+};
 
 use super::{Choice, CodeView, HistoryAction, Kind, Picker, PopoverState};
 

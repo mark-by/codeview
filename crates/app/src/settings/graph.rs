@@ -2,7 +2,9 @@ use codeview_canvas::{CanvasMode, CanvasStatus, DisplayFilters};
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Sizable as _, button::Button, switch::Switch, v_flex,
 };
-use gpui_kit::{assets::IconName as AssetIconName, *};
+use gpui_kit::{
+    App, Context, Div, Entity, ParentElement, Styled, assets::IconName as AssetIconName, div,
+};
 
 use super::super::{
     shell::CodeView,
@@ -72,7 +74,7 @@ impl CodeView {
                 }),
                 cx,
             ))
-            .child(self.expand_all_folders_button(owner, ready))
+            .child(Self::expand_all_folders_button(owner, ready))
     }
 
     fn code_files_only_control(&self, code_only: bool, ready: bool) -> Switch {
@@ -89,7 +91,7 @@ impl CodeView {
             })
     }
 
-    fn expand_all_folders_button(&self, owner: &Entity<Self>, ready: bool) -> Button {
+    fn expand_all_folders_button(owner: &Entity<Self>, ready: bool) -> Button {
         let owner = owner.downgrade();
         Button::new("expand-all-folders")
             .small()
@@ -105,7 +107,7 @@ impl CodeView {
             })
     }
 
-    fn expand_all_folders(&mut self, cx: &mut Context<'_, Self>) {
+    fn expand_all_folders(&self, cx: &mut Context<'_, Self>) {
         let Some(snapshot) = &self.snapshot else {
             return;
         };

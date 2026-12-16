@@ -9,10 +9,13 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
 };
-use gpui_kit::*;
+use gpui_kit::{
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Styled, Window, div, rems,
+};
 
 use super::{CodeView, HistoryAction};
-use crate::git_lines::history::Revision;
+use crate::app::git_lines::history::Revision;
 
 struct CompareDraft {
     base: Revision,
@@ -43,7 +46,7 @@ impl Side {
 }
 
 impl CodeView {
-    pub(crate) fn compare_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(crate) fn compare_dialog(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(root) = self.history.root else {
             return;
         };
@@ -138,7 +141,7 @@ fn revision_menu(side: Side, draft: &Entity<CompareDraft>, cx: &App) -> impl Int
         Side::Target => &state.target,
     };
     let current = current.clone();
-    let choices = state.choices.clone();
+    let choices = Rc::clone(&state.choices);
     let draft = draft.downgrade();
     let selected = match &current {
         Revision::Commit(_) => choices

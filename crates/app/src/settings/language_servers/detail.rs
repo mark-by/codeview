@@ -19,7 +19,7 @@ use super::{
     Choice, CodeView, Detail, Page, ServerAction, ServerEditor, ServerInfo,
     list::{language_name, project_name, server_status, text_label},
 };
-use crate::settings::setting_row;
+use crate::app::settings::setting_row;
 
 impl ServerEditor {
     pub(super) fn detail(
@@ -46,7 +46,7 @@ impl ServerEditor {
                     } else {
                         "Back to language servers"
                     })
-                    .disabled(info.busy)
+                    .disabled(info.operation.busy)
                     .on_click(cx.listener(move |editor, _, _, cx| {
                         if back_to_choices {
                             editor.set_page(Page::Choose, cx);
@@ -72,7 +72,7 @@ impl ServerEditor {
                             .child(project_name(owner, root)),
                     ),
             );
-        let body = if info.busy
+        let body = if info.operation.busy
             && (info.stage.is_some() && detail.pending.is_none()
                 || detail
                     .pending
@@ -92,7 +92,7 @@ impl ServerEditor {
     }
 
     fn status((detail, info): (&Detail, &ServerInfo), cx: &Context<'_, Self>) -> Div {
-        let busy = info.busy || matches!(info.state, ServerState::Starting);
+        let busy = info.operation.busy || matches!(info.state, ServerState::Starting);
         let (status, color) = server_status(&info.state, cx);
         let status = if status == "Ready" {
             "Ready to start"
@@ -229,18 +229,18 @@ impl ServerEditor {
                 text_label("language-server-diagnostic-error", error.clone())
                     .text_color(cx.theme().danger)
             }))
-            .child(self.executable_field(info.busy, cx))
+            .child(self.executable_field(info.operation.busy, cx))
             .child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .child(self.verify_button(("Verify again", info.busy), cx))
+                    .child(self.verify_button(("Verify again", info.operation.busy), cx))
                     .child(
                         Button::new("language-server-diagnostics-choose")
                             .small()
                             .outline()
                             .label("Choose server…")
-                            .disabled(info.busy)
+                            .disabled(info.operation.busy)
                             .on_click(
                                 cx.listener(|editor, _, _, cx| editor.set_page(Page::Choose, cx)),
                             ),
@@ -250,7 +250,7 @@ impl ServerEditor {
                             .small()
                             .outline()
                             .label("View log…")
-                            .disabled(info.busy)
+                            .disabled(info.operation.busy)
                             .on_click(
                                 cx.listener(|editor, _, _, cx| editor.set_page(Page::Log, cx)),
                             ),

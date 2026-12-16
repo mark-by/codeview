@@ -10,7 +10,7 @@ use codeview_symbols::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub(crate) const QUERY_KINDS: [QueryKind; 8] = [
+pub(super) const QUERY_KINDS: [QueryKind; 8] = [
     QueryKind::Definition,
     QueryKind::References,
     QueryKind::Implementation,
@@ -22,21 +22,21 @@ pub(crate) const QUERY_KINDS: [QueryKind; 8] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SymbolClass {
+pub(super) enum SymbolClass {
     Function,
     Type,
     Variable,
 }
 
 #[derive(Debug)]
-pub(crate) struct PendingQuery {
+pub(super) struct PendingQuery {
     pub(crate) symbol: SymbolId,
     pub(crate) kind: QueryKind,
     cancellation: Arc<CancellationToken>,
 }
 
 #[derive(Debug)]
-pub(crate) struct StartedQuery {
+pub(super) struct StartedQuery {
     pub(crate) query: codeview_lsp::SymbolQuery,
     pub(crate) cancellation: Arc<CancellationToken>,
 }
@@ -49,7 +49,7 @@ struct ActiveSelection {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct SymbolController {
+pub(super) struct SymbolController {
     state: SymbolsState,
     pending: BTreeMap<QueryId, PendingQuery>,
     active: HashMap<SymbolId, ActiveSelection>,
@@ -61,8 +61,7 @@ pub(crate) struct SymbolController {
 impl SymbolController {
     pub(crate) fn select(
         &mut self,
-        symbol: SelectedSymbol,
-        class: SymbolClass,
+        (symbol, class): (SelectedSymbol, SymbolClass),
         mode: SelectionMode,
     ) -> SelectionChange {
         self.card_dismissed = false;
@@ -100,14 +99,13 @@ impl SymbolController {
         };
         query_kinds(selection.class)
             .iter()
-            .filter_map(|kind| self.begin_query(symbol, *kind, revisions))
+            .filter_map(|kind| self.begin_query((symbol, *kind), revisions))
             .collect()
     }
 
     pub(crate) fn begin_query(
         &mut self,
-        symbol: &SelectedSymbol,
-        kind: QueryKind,
+        (symbol, kind): (&SelectedSymbol, QueryKind),
         revisions: QueryRevisions,
     ) -> Option<StartedQuery> {
         if self.state.selection().get(symbol.id()) != Some(symbol) {
@@ -210,7 +208,7 @@ impl SymbolController {
         self.card_dismissed
     }
 
-    pub(crate) fn dismiss_card(&mut self) {
+    pub(crate) const fn dismiss_card(&mut self) {
         self.card_dismissed = true;
     }
 
@@ -279,7 +277,7 @@ impl SymbolController {
     }
 }
 
-pub(crate) const fn query_kinds(class: SymbolClass) -> &'static [QueryKind] {
+pub(super) const fn query_kinds(class: SymbolClass) -> &'static [QueryKind] {
     match class {
         SymbolClass::Function => &[
             QueryKind::Definition,

@@ -1,5 +1,5 @@
 use super::{backwards_edge, test_root};
-use crate::{
+use crate::canvas::{
     Camera, CanvasDelta, CanvasPoint, CanvasRect, Selection, edge_geometry::EdgeFrame,
     index::IndexedEdges,
 };
@@ -94,7 +94,7 @@ fn panning_preserves_bundles_but_detail_and_file_focus_restore_original_rows()
     };
     assert_eq!((moved.route, moved.count()), (bundle.route, 3));
     let (_, outgoing) = edges
-        .paint_route(bundle.route, &frame, bundle.geometry.route_ink())
+        .paint_route((bundle.route, bundle.geometry.route_ink()), &frame)
         .ok_or("пучок вышел из кадра")?;
     assert_eq!(outgoing, moved.geometry);
     let mut focused = Selection::default();
@@ -139,7 +139,7 @@ fn bundle_stroke_grazing_viewport_is_culled_at_its_aggregated_width()
     assert!((route.geometry.width() - 4.0).abs() < f32::EPSILON);
     assert!(
         edges
-            .paint_route(route.route, &frame, route.geometry.route_ink())
+            .paint_route((route.route, route.geometry.route_ink()), &frame)
             .is_some()
     );
     Ok(())

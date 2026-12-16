@@ -2,7 +2,11 @@ use codeview_canvas::{CanvasMode, CanvasPoint, CanvasRect, CanvasTool, CanvasVie
 use codeview_lsp::QueryKind;
 use codeview_model::{FileId, SourceLocation};
 use codeview_symbols::SelectedSymbol;
-use gpui_kit::{component::ActiveTheme, *};
+use gpui_kit::{
+    AnyElement, App, Div, Hsla, IntoElement, ParentElement, Styled, Window, component::ActiveTheme,
+    div, px, rems,
+};
+use num_traits::AsPrimitive as _;
 
 use super::{shell::CodeView, symbol_overlay::answer_color};
 
@@ -129,11 +133,10 @@ impl SymbolLayer<'_> {
     fn label(&mut self, (origin, text): (CanvasPoint, &str), ink: Hsla) {
         let theme = self.cx.theme();
         let height = f32::from(self.window.rem_size()) * 1.25;
-        let width = text.chars().count() as f32 * self.metrics.0
-            / self.view.state().camera().zoom()
-            + height;
+        let columns: f32 = text.chars().count().as_();
+        let width = columns * self.metrics.0 / self.view.state().camera().zoom() + height;
         let x = origin.x();
-        let mut y = origin.y() - height * 0.5;
+        let mut y = height.mul_add(-0.5, origin.y());
         for other in &self.labels {
             if other.intersects(CanvasRect::new(CanvasPoint::new(x, y), width, height)) {
                 y = other.bottom();

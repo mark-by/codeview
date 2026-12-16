@@ -1,7 +1,7 @@
 use codeview_model::DependencyKind;
 use tree_sitter::{Node, Parser};
 
-use crate::{AnalysisInput, output::Extraction, syntax::text_range};
+use super::{AnalysisInput, output::Extraction, syntax::text_range};
 
 /// Имена корневых и именованных конфигураций TypeScript и JavaScript.
 pub fn is_ecma_config_name(name: &str) -> bool {
@@ -13,7 +13,7 @@ pub fn is_ecma_config_name(name: &str) -> bool {
     })
 }
 
-pub(crate) fn with_object<T>(
+pub(super) fn with_object<T>(
     parser: &mut Parser,
     text: &str,
     read: impl FnOnce(Node<'_>, &str) -> T,
@@ -36,7 +36,7 @@ pub(crate) fn with_object<T>(
     .then(|| read(object, &input))
 }
 
-pub(crate) fn extract(parser: &mut Parser, input: &AnalysisInput) -> Extraction {
+pub(super) fn extract(parser: &mut Parser, input: &AnalysisInput) -> Extraction {
     let mut result = Extraction::default();
     with_object(parser, input.source(), |object, text| {
         let Some(references) = property(object, text, "references").filter(|n| n.kind() == "array")
@@ -54,7 +54,7 @@ pub(crate) fn extract(parser: &mut Parser, input: &AnalysisInput) -> Extraction 
                     (
                         specifier,
                         DependencyKind::Reference,
-                        text_range(value.start_byte(), value.end_byte() - 2),
+                        text_range(value.start_byte(), value.end_byte().saturating_sub(2)),
                     ),
                 );
             }
@@ -63,13 +63,13 @@ pub(crate) fn extract(parser: &mut Parser, input: &AnalysisInput) -> Extraction 
     result
 }
 
-pub(crate) fn property<'a>(node: Node<'a>, text: &str, name: &str) -> Option<Node<'a>> {
+pub(super) fn property<'a>(node: Node<'a>, text: &str, name: &str) -> Option<Node<'a>> {
     pairs(node, text)
         .rfind(|(key, _)| *key == name)
         .map(|(_, value)| value)
 }
 
-pub(crate) fn pairs<'tree, 'text>(
+pub(super) fn pairs<'tree, 'text>(
     node: Node<'tree>,
     text: &'text str,
 ) -> impl DoubleEndedIterator<Item = (&'text str, Node<'tree>)> {
@@ -83,7 +83,7 @@ pub(crate) fn pairs<'tree, 'text>(
     })
 }
 
-pub(crate) fn string<'a>(node: Node<'_>, text: &'a str) -> Option<&'a str> {
+pub(super) fn string<'a>(node: Node<'_>, text: &'a str) -> Option<&'a str> {
     if node.kind() != "string" {
         return None;
     }

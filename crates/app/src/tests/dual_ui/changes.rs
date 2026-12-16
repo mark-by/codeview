@@ -4,7 +4,7 @@ use codeview_persistence::AppDirectories;
 use gpui_kit::test::TestWindowExt as _;
 
 use super::Ui;
-use crate::{changes::ChangeAction, tests::git_lines::git};
+use crate::app::{changes::ChangeAction, git_lines::Repository};
 
 fn status(project: &Path) -> Vec<u8> {
     let result = Command::new("git")
@@ -47,9 +47,9 @@ fn expanding_a_visible_separator_keeps_the_other_gap_folded() -> anyhow::Result<
     let file = root.join("edit.rs");
     let original = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n";
     fs::write(&file, original)?;
-    git(root, &["init", "-q"]);
-    git(root, &["add", "--all"]);
-    git(root, &["commit", "-qm", "base"]);
+    Repository::run_fixture_command(root, &["init", "-q"]);
+    Repository::run_fixture_command(root, &["add", "--all"]);
+    Repository::run_fixture_command(root, &["commit", "-qm", "base"]);
     fs::write(file, original.replace('4', "four"))?;
     let mut ui = Ui::start(dirs, Some(root));
     ui.wait_for(|view, _| view.documents.len() == 1);
@@ -92,35 +92,11 @@ fn diff_and_changed_only_are_independent_and_leave_the_worktree_intact() -> anyh
         &storage.path().join("support"),
         &storage.path().join("cache"),
     );
-    fs::write(root.join("clean.rs"), "fn clean() {}\n")?;
-    fs::write(root.join("edit.rs"), "fn old() {}\n\nfn untouched() {}\n")?;
-    fs::write(root.join("gone.rs"), "fn gone() {}\n")?;
-    git(root, &["init", "-q"]);
-    git(root, &["add", "--all"]);
-    git(root, &["commit", "-qm", "base"]);
-    fs::write(
-        root.join("edit.rs"),
-        "fn new() {}\n\nfn untouched() {}\nfn extra() {}\n",
-    )?;
-    fs::write(root.join("added.rs"), "fn added() {}\n")?;
-    fs::remove_file(root.join("gone.rs"))?;
+    prepare_worktree(root)?;
     let before = status(root);
     let mut ui = Ui::start(dirs, Some(root));
     ui.wait_for(|view, _| view.documents.len() == 3);
-    let (clean, edited) = ui.frame(|view, window, cx| {
-        assert!(window.find("git-diff").visible());
-        assert!(!view.canvas.read(cx).diff_visible());
-        assert_eq!(view.changes.data.files.len(), 3);
-        assert_eq!(view.changes.blocks.len(), 4);
-        let file = |path| {
-            view.documents
-                .keys()
-                .find(|f| f.path().as_str() == path)
-                .unwrap()
-                .clone()
-        };
-        (file("clean.rs"), file("edit.rs"))
-    });
+    let (clean, edited) = changed_files(&mut ui);
     for (enabled, only_changed) in [(true, false), (true, true), (false, true), (false, false)] {
         ui.cx.update(|cx| {
             ui.view.update(cx, |view, cx| {
@@ -150,7 +126,7 @@ fn diff_and_changed_only_are_independent_and_leave_the_worktree_intact() -> anyh
         let line = canvas
             .code_card(&edited)?
             .at(codeview_model::ByteOffset::new(0))?;
-        Some((line.width() / canvas.state().camera().zoom()).round() as u32)
+        Some((line.width() / canvas.state().camera().zoom()).round())
     };
     let original = ui.frame(|view, _, cx| width(view, cx).unwrap());
     ui.press(&["d"]);
@@ -185,7 +161,10 @@ fn diff_and_changed_only_are_independent_and_leave_the_worktree_intact() -> anyh
     ui.click("git-diff-next");
     ui.click("git-diff-next");
     ui.frame(|view, window, _| {
-        assert_eq!(view.navigation, crate::shell::NavigationSection::Changes);
+        assert_eq!(
+            view.navigation,
+            crate::app::shell::NavigationSection::Changes
+        );
         let root = *edited.root().as_uuid();
         assert!(window.find(format!("git-change:{root}:gone.rs")).visible());
     });
@@ -199,4 +178,37 @@ fn diff_and_changed_only_are_independent_and_leave_the_worktree_intact() -> anyh
     });
     assert_eq!(status(root), before);
     Ok(())
+}
+
+fn prepare_worktree(root: &Path) -> anyhow::Result<()> {
+    fs::write(root.join("clean.rs"), "fn clean() {}\n")?;
+    fs::write(root.join("edit.rs"), "fn old() {}\n\nfn untouched() {}\n")?;
+    fs::write(root.join("gone.rs"), "fn gone() {}\n")?;
+    Repository::run_fixture_command(root, &["init", "-q"]);
+    Repository::run_fixture_command(root, &["add", "--all"]);
+    Repository::run_fixture_command(root, &["commit", "-qm", "base"]);
+    fs::write(
+        root.join("edit.rs"),
+        "fn new() {}\n\nfn untouched() {}\nfn extra() {}\n",
+    )?;
+    fs::write(root.join("added.rs"), "fn added() {}\n")?;
+    fs::remove_file(root.join("gone.rs"))?;
+    Ok(())
+}
+
+fn changed_files(ui: &mut Ui) -> (codeview_model::FileId, codeview_model::FileId) {
+    ui.frame(|view, window, cx| {
+        assert!(window.find("git-diff").visible());
+        assert!(!view.canvas.read(cx).diff_visible());
+        assert_eq!(view.changes.data.files.len(), 3);
+        assert_eq!(view.changes.blocks.len(), 4);
+        let file = |path| {
+            view.documents
+                .keys()
+                .find(|f| f.path().as_str() == path)
+                .unwrap()
+                .clone()
+        };
+        (file("clean.rs"), file("edit.rs"))
+    })
 }

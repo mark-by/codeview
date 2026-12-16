@@ -4,7 +4,7 @@ use super::*;
 
 fn node(path: &str) -> NodeId {
     NodeId::File(FileId::new(
-        codeview_model::RootId::from_uuid(Default::default()),
+        codeview_model::RootId::from_uuid("00000000-0000-0000-0000-000000000000".parse().unwrap()),
         path.parse().unwrap(),
     ))
 }
@@ -61,7 +61,10 @@ fn natural_rank_uses_the_full_path_and_never_parses_digit_runs_as_integers() {
     let mut ordered: Vec<_> = nodes.iter().collect();
     ordered.sort_by_key(|&node| ranks.get(node));
     assert_eq!(
-        ordered.into_iter().map(path).collect::<Vec<_>>(),
+        ordered
+            .into_iter()
+            .map(|node| node.path().as_str())
+            .collect::<Vec<_>>(),
         [
             "p2",
             "p2/a/x.rs",

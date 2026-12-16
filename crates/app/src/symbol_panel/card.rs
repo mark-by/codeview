@@ -7,15 +7,18 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     v_flex,
 };
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt, div, rems,
+};
 
 use super::Group;
-use crate::shell::{CodeView, NavigationSection};
+use crate::app::shell::{CodeView, NavigationSection};
 
 const CARD_LOCATION_LIMIT: usize = 3;
 
 impl CodeView {
-    pub(crate) fn render_symbol_card(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
+    pub(crate) fn render_symbol_card(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         if self.symbols.is_card_dismissed() {
             return None;
         }
@@ -97,7 +100,7 @@ impl CodeView {
         )
     }
 
-    fn render_card_answer(&self, group: Group<'_>, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn render_card_answer(&self, group: Group<'_>, cx: &Context<'_, Self>) -> AnyElement {
         let status = group.status();
         let kind = match group {
             Group::Loading(kind) => kind,

@@ -218,7 +218,7 @@ async fn executable(path: &Path) -> Option<PathBuf> {
         .map(|_| path.to_path_buf())
 }
 
-pub(crate) fn standard_profiles() -> HashMap<Language, LaunchProfile> {
+pub(super) fn standard_profiles() -> HashMap<Language, LaunchProfile> {
     [
         Language::CSharp,
         Language::Rust,

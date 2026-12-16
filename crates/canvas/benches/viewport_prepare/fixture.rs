@@ -1,3 +1,5 @@
+//! Граф с фиксированным числом файлов и исходящих зависимостей для замера.
+
 use std::{collections::BTreeMap, sync::Arc};
 
 use codeview_canvas::{CanvasScene, SourceExcerpt, Viewport};
@@ -12,10 +14,14 @@ use crate::BenchResult;
 const ROWS: usize = 100;
 const COLUMNS: usize = 100;
 const OUTGOING: usize = 10;
-pub(super) const NODES: usize = ROWS * COLUMNS;
-pub(super) const EDGES: usize = NODES * OUTGOING;
+/// Число файлов в графе до фильтрации по области просмотра.
+pub const NODES: usize = ROWS * COLUMNS;
+/// Число уникальных направленных зависимостей между файлами.
+pub const EDGES: usize = NODES * OUTGOING;
 
-pub(super) fn scene(viewport: Viewport) -> BenchResult<CanvasScene> {
+/// # Errors
+/// Возвращает ошибку, если граф или сцену не удалось построить.
+pub fn scene(viewport: Viewport) -> BenchResult<CanvasScene> {
     let graph = graph()?;
     let excerpt = Arc::new(SourceExcerpt::new("pub fn value() -> u32 {\n    42\n}"));
     let sources = graph
@@ -27,7 +33,7 @@ pub(super) fn scene(viewport: Viewport) -> BenchResult<CanvasScene> {
 }
 
 fn graph() -> BenchResult<StaticGraph> {
-    let root = RootId::from_uuid(Default::default());
+    let root = RootId::new();
     let files = (0..NODES)
         .map(|index| {
             let path = RelativePath::new(&format!("file_{index:05}.rs"))?;
@@ -39,10 +45,11 @@ fn graph() -> BenchResult<StaticGraph> {
         let mut dependencies = BTreeMap::new();
         for slot in 0..OUTGOING {
             let target = files
-                .get(target_index(index, slot))
+                .get(target_index(index, slot).ok_or("переполнение индекса цели")?)
                 .ok_or("edge target outside fixture")?;
             let slot = u32::try_from(slot)?;
-            let range = TextRange::new(ByteOffset::new(slot), ByteOffset::new(slot + 1))?;
+            let end = slot.checked_add(1).ok_or("переполнение смещения")?;
+            let range = TextRange::new(ByteOffset::new(slot), ByteOffset::new(end))?;
             dependencies.insert(
                 slot,
                 DependencyRecord::new(source.clone(), target.path().as_str().to_owned(), range)
@@ -68,12 +75,12 @@ fn graph() -> BenchResult<StaticGraph> {
 }
 
 // Циклы внутри колонки дают один rank; одно ребро в следующую колонку задаёт сетку.
-fn target_index(index: usize, slot: usize) -> usize {
-    let column = index / ROWS;
+fn target_index(index: usize, slot: usize) -> Option<usize> {
     let row = index % ROWS;
-    if slot == OUTGOING - 1 && column + 1 < COLUMNS {
-        (column + 1) * ROWS + row
+    if slot == OUTGOING - 1 && index < NODES - ROWS {
+        index.checked_add(ROWS)
     } else {
-        column * ROWS + (row + slot + 1) % ROWS
+        let next = row.checked_add(slot)?.checked_add(1)? % ROWS;
+        index.checked_sub(row)?.checked_add(next)
     }
 }

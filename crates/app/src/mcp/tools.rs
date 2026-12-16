@@ -7,7 +7,7 @@ use gpui_kit::Context;
 use serde_json::{Value, json};
 
 use crate::CodeView;
-use crate::notes::NoteAction;
+use crate::app::notes::NoteAction;
 
 fn file_value(file: &FileId) -> Value {
     json!({"root":file.root(), "path":file.path().as_str()})
@@ -99,7 +99,7 @@ impl CodeView {
         args: &Value,
     ) -> Result<(&RevisionSnapshot, Option<RootId>), String> {
         let snapshot = self.snapshot.as_deref().ok_or("Workspace unavailable")?;
-        if self.opening || self.prepared_revision.is_none() {
+        if self.workspace_load.opening || self.prepared_revision.is_none() {
             return Err("Workspace is loading".into());
         }
         let root = requested_root(snapshot, args)?;
@@ -130,7 +130,7 @@ impl CodeView {
         let notes = self
             .settings
             .iter()
-            .flat_map(|settings| settings.notes())
+            .flat_map(codeview_persistence::WorkspaceSettings::notes)
             .filter(|note| !note.trashed())
             .skip(number(args, "offset", 0))
             .take(number(args, "limit", 50).min(100))
@@ -229,7 +229,7 @@ impl CodeView {
         let roots = snapshot
             .roots()
             .iter()
-            .map(|root| root.id())
+            .map(codeview_persistence::WorkspaceRoot::id)
             .collect::<Vec<_>>();
         json!({"roots":roots,"files":page,"more":files.next().is_some(),"revision":snapshot.root_revision().get()})
     }
@@ -261,10 +261,10 @@ impl CodeView {
             return Ok(json!({"focused":true}));
         }
         let offset = number(args, "offset", 0);
-        let limit = number(args, "limit", 16384).min(65536);
+        let limit = number(args, "limit", 16_384).min(65_536);
         let mut end = offset.saturating_add(limit).min(text.len());
         while !text.is_char_boundary(end) {
-            end -= 1;
+            end = end.saturating_sub(1);
         }
         let slice = text.get(offset..end).ok_or("Invalid UTF-8 byte offset")?;
         Ok(json!({"text":slice,"offset":offset,"next":end,"more":end<text.len()}))

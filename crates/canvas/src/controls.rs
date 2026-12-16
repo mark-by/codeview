@@ -1,10 +1,46 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme, Disableable as _, Selectable as _, Sizable as _, h_flex};
-use gpui_kit::{prelude::FluentBuilder as _, *};
+use gpui_kit::{
+    Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt, div, prelude::FluentBuilder as _,
+};
 
-use crate::view::CanvasView;
+use crate::canvas::view::CanvasView;
 use crate::{CanvasCommand, CanvasMode, CanvasStatus, CanvasTool};
+
+type CommandButton = (&'static str, CanvasCommand, IconName, &'static str);
+
+const SELECT: CommandButton = (
+    "canvas-tool-select",
+    CanvasCommand::Select,
+    IconName::MousePointer2,
+    "Select",
+);
+const MOVE: CommandButton = (
+    "canvas-tool-move",
+    CanvasCommand::Move,
+    IconName::Hand,
+    "Move",
+);
+const ZOOM_OUT: CommandButton = (
+    "canvas-zoom-out",
+    CanvasCommand::ZoomOut,
+    IconName::Minus,
+    "Zoom out",
+);
+const ZOOM_IN: CommandButton = (
+    "canvas-zoom-in",
+    CanvasCommand::ZoomIn,
+    IconName::Plus,
+    "Zoom in",
+);
+const FIT: CommandButton = (
+    "canvas-fit-all",
+    CanvasCommand::Fit,
+    IconName::Scan,
+    "Fit all",
+);
 
 impl CanvasView {
     fn shortcut_tooltip(&self, command: CanvasCommand, title: &'static str) -> SharedString {
@@ -13,7 +49,22 @@ impl CanvasView {
             .map_or_else(|| title.into(), |label| format!("{title} ({label})").into())
     }
 
-    pub(super) fn render_controls(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn command_button(
+        &self,
+        (id, command, icon, title): CommandButton,
+        cx: &Context<'_, Self>,
+    ) -> Button {
+        Button::new(id)
+            .ghost()
+            .small()
+            .icon(icon)
+            .accessibility_label(title)
+            .tooltip(self.shortcut_tooltip(command, title))
+            .disabled(self.status() != CanvasStatus::Ready)
+            .on_click(cx.listener(move |view, _, _, cx| view.run_command(command, cx)))
+    }
+
+    pub(super) fn render_controls(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let enabled = self.status() == CanvasStatus::Ready;
         let selected_tool = self.state().tool();
         let select_active = selected_tool == CanvasTool::Select;
@@ -25,7 +76,6 @@ impl CanvasView {
             "Show dependencies"
         };
         let zoom = zoom_readout(self.state().camera().zoom());
-
         h_flex()
             .absolute()
             .bottom_4()
@@ -59,32 +109,14 @@ impl CanvasView {
                         )
                     })
                     .child(
-                        Button::new("canvas-tool-select")
-                            .ghost()
-                            .small()
-                            .icon(IconName::MousePointer2)
-                            .accessibility_label("Select")
-                            .tooltip(self.shortcut_tooltip(CanvasCommand::Select, "Select"))
+                        self.command_button(SELECT, cx)
                             .selected(select_active)
-                            .toggled(select_active)
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.set_tool(CanvasTool::Select, cx);
-                            })),
+                            .toggled(select_active),
                     )
                     .child(
-                        Button::new("canvas-tool-move")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Hand)
-                            .accessibility_label("Move")
-                            .tooltip(self.shortcut_tooltip(CanvasCommand::Move, "Move"))
+                        self.command_button(MOVE, cx)
                             .selected(move_active)
-                            .toggled(move_active)
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.set_tool(CanvasTool::Move, cx);
-                            })),
+                            .toggled(move_active),
                     )
                     .child(
                         Button::new("canvas-display-dependencies")
@@ -110,18 +142,7 @@ impl CanvasView {
                                 window.dispatch_action(Box::new(crate::OpenQuickSettings), cx);
                             }),
                     )
-                    .child(
-                        Button::new("canvas-zoom-out")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Minus)
-                            .accessibility_label("Zoom out")
-                            .tooltip(self.shortcut_tooltip(CanvasCommand::ZoomOut, "Zoom out"))
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.run_command(CanvasCommand::ZoomOut, cx);
-                            })),
-                    )
+                    .child(self.command_button(ZOOM_OUT, cx))
                     .child(
                         div()
                             .id("canvas-zoom-value")
@@ -134,30 +155,8 @@ impl CanvasView {
                             .text_color(cx.theme().muted_foreground)
                             .child(zoom),
                     )
-                    .child(
-                        Button::new("canvas-zoom-in")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Plus)
-                            .accessibility_label("Zoom in")
-                            .tooltip(self.shortcut_tooltip(CanvasCommand::ZoomIn, "Zoom in"))
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.run_command(CanvasCommand::ZoomIn, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("canvas-fit-all")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Scan)
-                            .accessibility_label("Fit all")
-                            .tooltip(self.shortcut_tooltip(CanvasCommand::Fit, "Fit all"))
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.fit_all(cx);
-                            })),
-                    ),
+                    .child(self.command_button(ZOOM_IN, cx))
+                    .child(self.command_button(FIT, cx)),
             )
     }
 }

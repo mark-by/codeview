@@ -2,7 +2,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     popover::PopoverState,
 };
-use gpui_kit::*;
+use gpui_kit::{AppContext, Context, Entity, Focusable, Subscription, WeakEntity, Window};
 
 use super::{CodeView, Commit, HistoryAction, git};
 use git::picker::Branch;
@@ -157,7 +157,7 @@ impl CodeView {
                 self.subscribe_roots(cx);
             }
             Choice::Commit(commit) => {
-                self.start_comparison(super::comparison::Selection::Commit(commit), cx)
+                self.start_comparison(super::comparison::Selection::Commit(commit), cx);
             }
         }
         cx.notify();

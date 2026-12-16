@@ -11,7 +11,7 @@ use codeview_model::{ByteOffset, FileId, QueryId, RelativePath, RootId, RootRevi
 use tempfile::TempDir;
 use url::Url;
 
-pub(crate) struct Fixture {
+pub(super) struct Fixture {
     pub(crate) client: LspClient,
     pub(crate) root_id: RootId,
     pub(crate) file: FileId,
@@ -23,17 +23,16 @@ pub(crate) struct Fixture {
 }
 
 impl Fixture {
-    pub(crate) async fn new(mode: &str) -> Self {
-        let temp = tempfile::tempdir().expect("temporary fixture");
+    pub(crate) async fn new(mode: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
         let root = temp.path().join("root");
-        tokio::fs::create_dir(&root).await.expect("root directory");
+        tokio::fs::create_dir(&root).await?;
         let external = temp.path().join("external.rs");
-        tokio::fs::write(&external, "fn external() {}\n")
-            .await
-            .expect("external source");
-        let external_url = Url::from_file_path(&external).expect("external URL");
+        tokio::fs::write(&external, "fn external() {}\n").await?;
+        let external_url =
+            Url::from_file_path(&external).map_err(|()| "Некорректный путь к файлу")?;
         let event_listener = match mode {
-            "stale" | "cancel" => Some(TcpListener::bind("127.0.0.1:0").expect("event port")),
+            "stale" | "cancel" => Some(TcpListener::bind("127.0.0.1:0")?),
             _ => None,
         };
         let mut args = vec![
@@ -48,30 +47,17 @@ impl Fixture {
         ];
         if let Some(listener) = &event_listener {
             args.push("--event-port".into());
-            args.push(
-                listener
-                    .local_addr()
-                    .expect("event address")
-                    .port()
-                    .to_string(),
-            );
+            args.push(listener.local_addr()?.port().to_string());
         }
-        let profile = LaunchProfile::new(Language::Rust, PathBuf::from("python3"), args)
-            .expect("fake server profile");
+        let profile = LaunchProfile::new(Language::Rust, PathBuf::from("python3"), args)?;
         let cache = temp.path().to_owned();
         let client = LspClient::new()
             .with_cache_dir(cache.clone())
             .with_profile(profile);
         let root_id = RootId::new();
-        client
-            .register_root(root_id, root.clone())
-            .await
-            .expect("registered root");
-        let file = FileId::new(
-            root_id,
-            RelativePath::new("src/lib.rs").expect("relative path"),
-        );
-        Self {
+        client.register_root(root_id, root.clone()).await?;
+        let file = FileId::new(root_id, RelativePath::new("src/lib.rs")?);
+        Ok(Self {
             client,
             root_id,
             file,
@@ -80,7 +66,7 @@ impl Fixture {
             root,
             cache,
             _temp: temp,
-        }
+        })
     }
 
     pub(crate) fn query(&self, kind: QueryKind, revision: u64) -> SymbolQuery {
@@ -91,34 +77,30 @@ impl Fixture {
         )
     }
 
-    pub(crate) async fn wait_for_request(&mut self) {
-        let listener = self.event_listener.take().expect("event listener");
-        let read = tokio::task::spawn_blocking(move || {
-            let (stream, _) = listener.accept().expect("fake server connection");
+    pub(crate) async fn wait_for_request(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = self.event_listener.take().ok_or("Нет порта для событий")?;
+        let read = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
+            let (stream, _) = listener.accept()?;
             let mut line = String::new();
-            BufReader::new(stream)
-                .read_line(&mut line)
-                .expect("request event");
-            line
+            BufReader::new(stream).read_line(&mut line)?;
+            Ok(line)
         });
-        let line = tokio::time::timeout(Duration::from_secs(5), read)
-            .await
-            .expect("request event timeout")
-            .expect("event task");
+        let line = tokio::time::timeout(Duration::from_secs(5), read).await???;
         assert_eq!(line, "request\n");
+        Ok(())
     }
 }
 
-pub(crate) fn assert_success_locations(
+pub(super) fn success_locations(
     outcome: &codeview_lsp::QueryOutcome,
-) -> &[codeview_model::SourceLocation] {
+) -> Result<&[codeview_model::SourceLocation], &codeview_lsp::QueryStatus> {
     match outcome.status() {
-        codeview_lsp::QueryStatus::Success(locations) => locations,
-        other => panic!("expected success, got {other:?}"),
+        codeview_lsp::QueryStatus::Success(locations) => Ok(locations),
+        other => Err(other),
     }
 }
 
-pub(crate) async fn spawn_query(
+pub(super) async fn spawn_query(
     session: codeview_lsp::ServerSession,
     query: SymbolQuery,
     cancellation: Arc<tokio_util::sync::CancellationToken>,

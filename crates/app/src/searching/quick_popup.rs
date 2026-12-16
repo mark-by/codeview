@@ -6,13 +6,16 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
     ActiveTheme, Icon, Selectable as _, Sizable as _, TITLE_BAR_HEIGHT, h_flex, v_flex,
 };
-use gpui_kit::*;
+use gpui_kit::{
+    Context, Div, InteractiveElement, ParentElement, SharedString, Styled, TestSupportExt, div,
+    rems, uniform_list,
+};
 
 use super::{CodeView, Target};
-use crate::searching::result_key;
+use crate::app::searching::result_key;
 
 impl CodeView {
-    pub(crate) fn render_path_results(&self, cx: &mut Context<'_, Self>) -> Div {
+    pub(crate) fn render_path_results(&self, cx: &Context<'_, Self>) -> Div {
         let count = self.quick.len();
         let mut popup = v_flex()
             .id("quick-open")

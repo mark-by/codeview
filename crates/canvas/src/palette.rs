@@ -1,15 +1,15 @@
 use gpui_kit::{Hsla, rgb};
 
-pub(crate) fn code_paper() -> Hsla {
-    rgb(0x020202).into()
+pub(super) fn code_paper() -> Hsla {
+    rgb(0x0002_0202).into()
 }
 
-pub(crate) fn dependency_edge() -> Hsla {
-    rgb(0x475a71).into()
+pub(super) fn dependency_edge() -> Hsla {
+    rgb(0x0047_5a71).into()
 }
 
 /// Цвет типа файла в обычном обзоре, независимо от selection и Git.
-pub(crate) fn file_colour(path: &str) -> Hsla {
+pub(super) fn file_colour(path: &str) -> Hsla {
     let extension = std::path::Path::new(path)
         .extension()
         .and_then(std::ffi::OsStr::to_str)
@@ -22,31 +22,31 @@ pub(crate) fn file_colour(path: &str) -> Hsla {
         std::str::from_utf8(out).unwrap_or_default()
     });
     rgb(match extension {
-        "ts" | "mts" | "cts" => 0x3178c6,
-        "tsx" => 0x4fb3e8,
-        "js" | "mjs" | "cjs" => 0xf1e05a,
-        "jsx" => 0xc9a63b,
-        "rs" => 0xdea584,
-        "go" => 0x00add8,
-        "swift" => 0xf05138,
-        "py" | "pyi" | "pyw" => 0x4b8bbe,
-        "rb" => 0xcc342d,
-        "java" => 0xb07219,
-        "kt" | "kts" => 0xa97bff,
-        "c" | "h" => 0x8888aa,
+        "ts" | "mts" | "cts" => 0x0031_78c6,
+        "tsx" => 0x004f_b3e8,
+        "js" | "mjs" | "cjs" => 0x00f1_e05a,
+        "jsx" => 0x00c9_a63b,
+        "rs" => 0x00de_a584,
+        "go" => 0x0000_add8,
+        "swift" => 0x00f0_5138,
+        "py" | "pyi" | "pyw" => 0x004b_8bbe,
+        "rb" => 0x00cc_342d,
+        "java" => 0x00b0_7219,
+        "kt" | "kts" => 0x00a9_7bff,
+        "c" | "h" => 0x0088_88aa,
         "cc" | "cpp" | "hpp" | "cxx" | "hh" | "hxx" | "cppm" | "ixx" | "mpp" | "ccm" | "cxxm"
-        | "txx" => 0xf34b7d,
-        "m" | "mm" => 0x6c7ee1,
-        "cs" => 0x3fa34d,
-        "php" | "phtml" => 0x777bb4,
-        "sh" | "zsh" | "bash" => 0x89e051,
-        "css" | "scss" => 0x8a63d2,
-        "html" => 0xe34c26,
-        "vue" => 0x41b883,
-        "svelte" => 0xff6a3d,
-        "astro" => 0xbc52ee,
-        "wgsl" | "glsl" | "metal" => 0x5fc9b0,
-        _ => 0x747b83,
+        | "txx" => 0x00f3_4b7d,
+        "m" | "mm" => 0x006c_7ee1,
+        "cs" => 0x003f_a34d,
+        "php" | "phtml" => 0x0077_7bb4,
+        "sh" | "zsh" | "bash" => 0x0089_e051,
+        "css" | "scss" => 0x008a_63d2,
+        "html" => 0x00e3_4c26,
+        "vue" => 0x0041_b883,
+        "svelte" => 0x00ff_6a3d,
+        "astro" => 0x00bc_52ee,
+        "wgsl" | "glsl" | "metal" => 0x005f_c9b0,
+        _ => 0x0074_7b83,
     })
     .into()
 }
@@ -58,11 +58,11 @@ mod tests {
     #[test]
     fn overview_uses_filename_not_directory_or_change_accent() {
         for (path, expected) in [
-            ("pkg.py/lib.RS", 0xdea584),
-            ("stubs/lib.pyi", 0x4b8bbe),
-            ("ui/Panel.svelte", 0xff6a3d),
-            ("vendor.rs/README", 0x747b83),
-            ("data/blob.unknown", 0x747b83),
+            ("pkg.py/lib.RS", 0x00de_a584),
+            ("stubs/lib.pyi", 0x004b_8bbe),
+            ("ui/Panel.svelte", 0x00ff_6a3d),
+            ("vendor.rs/README", 0x0074_7b83),
+            ("data/blob.unknown", 0x0074_7b83),
         ] {
             assert_eq!(file_colour(path), Hsla::from(rgb(expected)), "{path}");
         }

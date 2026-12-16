@@ -20,7 +20,7 @@ const LANGUAGES: &[(&str, Language)] = &[
     ("html", Language::Html),
 ];
 
-pub(crate) fn language(path: &str) -> Option<Language> {
+pub(super) fn language(path: &str) -> Option<Language> {
     let name = path.rsplit('/').next()?;
     if codeview_analysis::is_ecma_config_name(name) {
         return Some(Language::EcmaConfig);
@@ -31,7 +31,7 @@ pub(crate) fn language(path: &str) -> Option<Language> {
         .find_map(|(candidate, language)| (*candidate == extension).then_some(*language))
 }
 
-pub(crate) fn analyze_supported(
+pub(super) fn analyze_supported(
     registry: &mut AnalyzerRegistry,
     source: &SourceFile,
     failures: &mut Vec<WorkspaceFailure>,
@@ -49,7 +49,7 @@ pub(crate) fn analyze_supported(
     }
 }
 
-pub(crate) fn analyze(
+pub(super) fn analyze(
     registry: &mut AnalyzerRegistry,
     source: &SourceFile,
 ) -> Result<AnalysisDelta, WorkspaceFailure> {

@@ -5,7 +5,7 @@ use gpui_kit::Context;
 use crate::CodeView;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Rules {
+pub(super) struct Rules {
     pub(crate) respect_gitignore: bool,
     pub(crate) watch: bool,
     pub(crate) patterns: Vec<String>,
@@ -17,14 +17,14 @@ impl Rules {
             respect_gitignore: settings.respect_gitignore(id),
             watch: settings
                 .options_for(id)
-                .is_some_and(|options| options.sync_changes()),
+                .is_some_and(codeview_persistence::RootOptions::sync_changes),
             patterns: settings.excluded_patterns(id).to_vec(),
         }
     }
 }
 
 impl CodeView {
-    pub(crate) fn apply_indexing(
+    pub(super) fn apply_indexing(
         &mut self,
         (id, rules): (RootId, Rules),
         cx: &mut Context<'_, Self>,

@@ -3,7 +3,7 @@ use std::{collections::HashSet, io};
 use serde_json::{Map, Value, json};
 
 mod tools;
-pub(crate) use tools::TOOLS;
+pub(super) use tools::TOOLS;
 
 pub(super) const MAX_BYTES: usize = 1 << 20;
 pub(super) const VERSION: &str = "2025-11-25";
@@ -24,12 +24,12 @@ enum Error {
 impl Error {
     fn response(self, id: &Value) -> Vec<u8> {
         let (code, message) = match self {
-            Self::Parse => (-32700, "Некорректный JSON"),
-            Self::Request => (-32600, "Некорректный запрос"),
-            Self::Method => (-32601, "Неизвестный метод"),
-            Self::Params => (-32602, "Некорректные параметры"),
-            Self::NotReady => (-32002, "Сначала завершите инициализацию"),
-            Self::Exhausted => (-32000, "Достигнут лимит запросов. Подключитесь заново"),
+            Self::Parse => (-32_700, "Некорректный JSON"),
+            Self::Request => (-32_600, "Некорректный запрос"),
+            Self::Method => (-32_601, "Неизвестный метод"),
+            Self::Params => (-32_602, "Некорректные параметры"),
+            Self::NotReady => (-32_002, "Сначала завершите инициализацию"),
+            Self::Exhausted => (-32_000, "Достигнут лимит запросов. Подключитесь заново"),
         };
         json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
             .to_string()
@@ -46,7 +46,7 @@ enum Phase {
 }
 
 #[derive(Default)]
-pub(crate) struct Session {
+pub(in crate::app) struct Session {
     phase: Phase,
     ids: HashSet<Value>,
 }

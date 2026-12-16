@@ -8,17 +8,18 @@ use codeview_layout::LayoutSnapshot;
 use codeview_model::{FileId, LayoutRevision};
 use rstar::RTree;
 
-use crate::{
+use crate::canvas::{
     Camera, CanvasMode, CanvasPoint, CanvasRect, DisplayFilters, Selection, SourceExcerpt,
     Viewport,
-    card_source::EDIT_DETAIL_ZOOM,
+    card_source::edit_detail_zoom,
     edge_geometry::EdgeFrame,
     folder_frames::FolderFrames,
     index::{IndexedEdges, IndexedNode, Routes, envelope},
     primitives::{NodeDetail, RenderEdge, RenderNode},
 };
 
-pub(crate) struct Prepare<'a> {
+#[derive(Clone, Copy)]
+pub(super) struct Prepare<'a> {
     pub folder_frames: &'a FolderFrames,
     pub layout: &'a LayoutSnapshot,
     pub spatial: &'a RTree<IndexedNode>,
@@ -42,7 +43,7 @@ pub struct RenderSnapshot {
     nodes: Box<[RenderNode]>,
     edges: Box<[RenderEdge]>,
     pub(super) edge_index: Arc<IndexedEdges>,
-    pub(super) pending_band: Option<crate::index::PendingBand>,
+    pub(super) pending_band: Option<crate::canvas::index::PendingBand>,
     pub(super) edge_camera: Camera,
     pub(super) edge_viewport: CanvasRect,
     pub(super) edge_limit: usize,
@@ -52,7 +53,7 @@ pub struct RenderSnapshot {
 }
 
 impl RenderSnapshot {
-    pub(crate) fn prepare(input: Prepare<'_>) -> Self {
+    pub(super) fn prepare(input: Prepare<'_>) -> Self {
         let visible_world = input.viewport.bounds().to_world(input.camera);
         let mut nodes = Vec::new();
         let mut hit_regions = Vec::new();
@@ -79,7 +80,7 @@ impl RenderSnapshot {
         )
         .with_hovered_file(input.hovered_file);
         let (edges, pending_band) = input.edges.render_routes(&frame, &routes);
-        if input.mode == CanvasMode::Graph && input.camera.zoom() >= EDIT_DETAIL_ZOOM {
+        if input.mode == CanvasMode::Graph && input.camera.zoom() >= edit_detail_zoom() {
             match &routes {
                 Routes::Hidden => {}
                 Routes::Focused { positions, .. } => {
@@ -173,7 +174,7 @@ pub(super) fn hit_node(index: &RTree<IndexedNode>, point: CanvasPoint) -> Option
         .map(|entry| &entry.id)
 }
 
-pub(crate) fn spatial_nodes(
+pub(super) fn spatial_nodes(
     projection: &Projection,
     layout: &LayoutSnapshot,
 ) -> RTree<IndexedNode> {
@@ -199,15 +200,7 @@ fn make_node(id: NodeId, bounds: CanvasRect, input: &Prepare<'_>) -> RenderNode 
             let name = file.path().as_str().rsplit('/').next().unwrap_or_default();
             return Arc::from(format!("{root}/{name}"));
         }
-        Arc::from(
-            match &id {
-                NodeId::File(file) => file.path().as_str(),
-                NodeId::Folder(folder) => folder.path().as_str(),
-            }
-            .rsplit('/')
-            .next()
-            .unwrap_or_default(),
-        )
+        Arc::from(id.path().as_str().rsplit('/').next().unwrap_or_default())
     });
     let selected = input.selection.is_node_selected(&id);
     let detail = node_detail(&id, bounds);
@@ -279,8 +272,5 @@ fn node_detail(id: &NodeId, bounds: CanvasRect) -> NodeDetail {
 }
 
 fn node_depth(id: &NodeId) -> usize {
-    match id {
-        NodeId::File(file) => file.path().as_str().matches('/').count(),
-        NodeId::Folder(folder) => folder.path().as_str().matches('/').count(),
-    }
+    id.path().as_str().matches('/').count()
 }

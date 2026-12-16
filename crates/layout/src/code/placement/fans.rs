@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use codeview_graph::NodeId;
 
-use crate::{Rect, geometry::Dimensions};
+use crate::{Dimensions, Rect};
 
 use super::Links;
 

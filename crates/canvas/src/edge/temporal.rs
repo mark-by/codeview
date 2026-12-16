@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::edge_geometry::RouteInk;
+use crate::canvas::edge_geometry::RouteInk;
 
 const FADE: Duration = Duration::from_millis(120);
 const HANDOFF: Duration = Duration::from_millis(64);
@@ -38,7 +38,7 @@ impl Fade {
     }
 
     fn end(self) -> Instant {
-        self.start + self.duration
+        self.start.checked_add(self.duration).unwrap_or(self.start)
     }
 }
 
@@ -141,7 +141,7 @@ impl RouteFades {
                         from: 0.0,
                         to: if handoff { HANDOFF_OPACITY } else { 0.0 },
                         leaving: true,
-                        start: now + delay,
+                        start: now.checked_add(delay).unwrap_or(now),
                         duration: if handoff { HANDOFF } else { FADE },
                     },
                 );
@@ -154,13 +154,13 @@ impl RouteFades {
                 .filter(|(id, _)| !self.slots.contains_key(id)),
         );
         for _ in self.slots.len()..limit {
-            if !self.admit(now, now, 0.0) {
+            if !self.admit((now, 0.0), now) {
                 break;
             }
         }
     }
 
-    fn admit(&mut self, start: Instant, now: Instant, from: f32) -> bool {
+    fn admit(&mut self, (start, from): (Instant, f32), now: Instant) -> bool {
         let Some((id, coverage)) = self.pending.pop_front() else {
             return false;
         };
@@ -196,8 +196,8 @@ impl RouteFades {
             true
         });
         released.sort_by_key(|&(end, _)| end);
-        for (start, from) in released {
-            if !self.admit(start, now, from) {
+        for transition in released {
+            if !self.admit(transition, now) {
                 break;
             }
         }
@@ -220,7 +220,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{RouteFades, RouteInk};
-    use crate::edge_geometry::EdgeCoverage;
+    use crate::canvas::edge_geometry::EdgeCoverage;
 
     const INK: RouteInk = RouteInk {
         coverage: EdgeCoverage::Sampled([1.0; 5]),
@@ -231,9 +231,9 @@ mod tests {
     fn temporal_budget_hands_off_only_after_outgoing_fades() {
         let start = Instant::now();
         let mut fades = RouteFades::default();
-        fades.reset([(0, INK)].into_iter());
+        fades.reset(std::iter::once((0, INK)));
         let change = start + Duration::from_secs(1);
-        fades.retarget([(1, INK)].into_iter(), (change, 1));
+        fades.retarget(std::iter::once((1, INK)), (change, 1));
 
         let during: Vec<_> = fades.frame(change + Duration::from_millis(32)).collect();
         let [(route, _, opacity)] = during.as_slice() else {

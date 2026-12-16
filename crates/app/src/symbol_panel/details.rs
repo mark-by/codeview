@@ -6,16 +6,16 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     h_flex, v_flex,
 };
-use gpui_kit::*;
+use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div};
 
 use super::{Group, answer_filter_id, kind_label};
-use crate::shell::CodeView;
+use crate::app::shell::CodeView;
 
 impl CodeView {
     pub(super) fn render_symbol_answers(
         &self,
         symbol: &SelectedSymbol,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> AnyElement {
         let id = symbol.id().clone();
         v_flex()
@@ -48,7 +48,7 @@ impl CodeView {
             .into_any_element()
     }
 
-    fn render_answer(&self, group: Group<'_>, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn render_answer(&self, group: Group<'_>, cx: &Context<'_, Self>) -> AnyElement {
         let status = group.status();
         let answer = match group {
             Group::Loading(kind) => {

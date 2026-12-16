@@ -5,7 +5,7 @@ use codeview_model::{
     TextRange,
 };
 
-use crate::{AnalysisInput, ExtractionError, Language, languages::rust::Surface};
+use super::{AnalysisInput, ExtractionError, Language, languages::rust::Surface};
 
 /// Семантический вид объявления в symbol outline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -110,11 +110,11 @@ pub struct AnalysisDelta {
     errors: Box<[ExtractionError]>,
     python_members: HashMap<TextRange, Vec<String>>,
     pub(crate) exact_paths: HashSet<TextRange>,
-    pub(crate) rust_surface: Surface,
+    pub(super) rust_surface: Surface,
 }
 
 impl AnalysisDelta {
-    pub(crate) fn from_extraction(input: &AnalysisInput, extraction: Extraction) -> Self {
+    pub(super) fn from_extraction(input: &AnalysisInput, extraction: Extraction) -> Self {
         Self {
             file: input.file().clone(),
             language: input.language(),
@@ -215,7 +215,7 @@ impl<'a> UnresolvedReference<'a> {
 }
 
 #[derive(Default)]
-pub(crate) struct Extraction {
+pub(super) struct Extraction {
     pub(crate) exact_paths: HashSet<TextRange>,
     pub(crate) symbols: Vec<SymbolOutline>,
     pub(crate) symbol_blocks: Vec<SymbolBlock>,

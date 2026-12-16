@@ -18,13 +18,13 @@ struct DocumentInput<'a> {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct PreparedDocument {
+pub(super) struct PreparedDocument {
     session: ServerSession,
     revision: DocumentRevision,
 }
 
 impl PreparedDocument {
-    pub(crate) fn session(&self) -> &ServerSession {
+    pub(crate) const fn session(&self) -> &ServerSession {
         &self.session
     }
 
@@ -37,7 +37,7 @@ type Documents = BTreeMap<FileId, PreparedDocument>;
 
 /// Связывает live workspace revisions с ленивыми per-root LSP-сессиями.
 #[derive(Debug)]
-pub(crate) struct LspWorkspace {
+pub(super) struct LspWorkspace {
     root: RootId,
     client: LspClient,
     // Одна блокировка на язык охватывает запуск, привязку файла и его импортёров.
@@ -121,8 +121,7 @@ impl LspWorkspace {
     #[cfg(test)]
     pub(crate) async fn prepare_document(
         &self,
-        file: FileId,
-        text: Arc<str>,
+        (file, text): (FileId, Arc<str>),
         root_revision: RootRevision,
     ) -> anyhow::Result<PreparedDocument> {
         Ok(self.prepare((&file, &text), root_revision).await?.0)
@@ -227,17 +226,13 @@ impl LspWorkspace {
     }
 }
 
-pub(crate) fn language_for(file: &FileId) -> Option<Language> {
+pub(super) fn language_for(file: &FileId) -> Option<Language> {
     let path = file.path().as_str();
-    if path.ends_with(".cs") {
-        Some(Language::CSharp)
-    } else if path.ends_with(".rs") {
-        Some(Language::Rust)
-    } else if path.ends_with(".go") {
-        Some(Language::Go)
-    } else if path.ends_with(".py") {
-        Some(Language::Python)
-    } else {
-        Language::ecma(path)
+    match path.rsplit_once('.').map(|(_, extension)| extension) {
+        Some("cs") => Some(Language::CSharp),
+        Some("rs") => Some(Language::Rust),
+        Some("go") => Some(Language::Go),
+        Some("py") => Some(Language::Python),
+        _ => Language::ecma(path),
     }
 }

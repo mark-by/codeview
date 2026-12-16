@@ -6,7 +6,7 @@ use gpui_kit::component::{
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
 };
-use gpui_kit::*;
+use gpui_kit::{Context, IntoElement, ParentElement, Styled, WeakEntity, div};
 
 use super::{CodeView, HistoryAction};
 
@@ -50,7 +50,7 @@ impl CodeView {
                 |root| {
                     root.path()
                         .file_name()
-                        .unwrap_or(root.path().as_os_str())
+                        .unwrap_or_else(|| root.path().as_os_str())
                         .to_string_lossy()
                         .into_owned()
                 },

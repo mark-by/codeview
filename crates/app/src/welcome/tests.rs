@@ -58,7 +58,7 @@ impl WelcomeUi {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| CodeView::new(window, cx, directories, None)),
+                |window, cx| cx.new(|cx| CodeView::new((window, cx), directories, None)),
             )
             .expect("headless Welcome")
         });
@@ -71,14 +71,14 @@ impl WelcomeUi {
             let state = cx.update(|cx| {
                 let view = view.read(cx);
                 (
-                    !view.opening
+                    !view.workspace_load.opening
                         && view.preferences_ready
                         && view.recent_projects.len() == recent_projects.len()
                         && view
                             .recent_projects
                             .iter()
                             .all(|project| recent_projects.contains(project)),
-                    view.opening,
+                    view.workspace_load.opening,
                     view.preferences_ready,
                     view.recent_projects.clone(),
                     view.error.clone(),
@@ -176,7 +176,7 @@ fn welcome_opens_a_recent_folder() {
 
     ui.cx.update(|cx| {
         let view = ui.view.read(cx);
-        assert!(view.opening || view.settings.is_some());
+        assert!(view.workspace_load.opening || view.settings.is_some());
     });
     ui.frame(|_, window| {
         assert!(window.try_find("welcome-recent-projects").is_none());

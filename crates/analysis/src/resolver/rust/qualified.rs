@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
-use codeview_model::{DependencyTarget, FileId};
+use codeview_model::FileId;
 
-use crate::{AnalysisDelta, UnresolvedReference, languages::rust::Item};
+use crate::pipeline::{AnalysisDelta, UnresolvedReference, languages::rust::Item};
 
 use super::{
     Lookup, cargo, crate_directory, crate_file, inline_path, module_directory, module_file, path,
@@ -57,7 +57,7 @@ pub(super) fn resolve(
             let extra = parts.iter().take_while(|part| **part == "super").count();
             parts.drain(..extra);
             let folder = path::join(&module_directory(source_path, crate_dir), &inline)?;
-            let parent = path::ancestors(&folder).nth(extra + 1)?;
+            let parent = path::ancestors(&folder).nth(extra.checked_add(1)?)?;
             if !super::inside(parent, crate_dir) {
                 return None;
             }
@@ -76,8 +76,7 @@ pub(super) fn resolve(
             } else {
                 let package = package?;
                 let library = match package.dependency(lookup, first) {
-                    Some(DependencyTarget::Resolved(file)) => file,
-                    Some(DependencyTarget::External | DependencyTarget::Unresolved) => return None,
+                    Some(target) => target.into_file()?,
                     None if source_path.ends_with("/main.rs") => {
                         package.own_library(lookup, first)?
                     }

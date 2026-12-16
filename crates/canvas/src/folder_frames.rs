@@ -8,7 +8,7 @@ use codeview_graph::{FolderId, NodeId, Projection};
 use crate::CanvasMode;
 
 #[derive(Debug, Default)]
-pub(crate) struct FolderFrames {
+pub(super) struct FolderFrames {
     parents: BTreeSet<FolderId>,
     graph_labels: BTreeMap<FolderId, Arc<str>>,
     folded_frames: BTreeSet<FolderId>,
@@ -25,10 +25,7 @@ impl FolderFrames {
             children
                 .entry(parent)
                 .and_modify(|only| *only = None)
-                .or_insert(match node {
-                    NodeId::Folder(child) => Some(child),
-                    NodeId::File(_) => None,
-                });
+                .or_insert_with(|| node.folder());
         }
         let mut frames = Self {
             parents: children.keys().cloned().collect(),
@@ -36,10 +33,7 @@ impl FolderFrames {
         };
         if mode == CanvasMode::Graph {
             let mut paths = Vec::new();
-            for outer in projection.nodes().keys().filter_map(|id| match id {
-                NodeId::Folder(folder) => Some(folder),
-                NodeId::File(_) => None,
-            }) {
+            for outer in projection.nodes().keys().filter_map(NodeId::folder) {
                 if frames.folded_frames.contains(outer) {
                     continue;
                 }
@@ -71,10 +65,7 @@ impl FolderFrames {
     }
 
     pub(crate) fn graph_label(&self, id: &NodeId) -> Option<Arc<str>> {
-        match id {
-            NodeId::Folder(folder) => self.graph_labels.get(folder).map(Arc::clone),
-            NodeId::File(_) => None,
-        }
+        self.graph_labels.get(id.folder()?).map(Arc::clone)
     }
 
     pub(crate) fn label_target(&self, outer: &FolderId, from_end: usize) -> FolderId {
@@ -93,7 +84,7 @@ impl FolderFrames {
 
 fn suffixes(path: &str) -> impl Iterator<Item = &str> {
     path.rmatch_indices('/')
-        .filter_map(|(offset, _)| path.get(offset + 1..))
+        .filter_map(|(offset, _)| path.get(offset.saturating_add(1)..))
         .chain(std::iter::once(path))
 }
 
@@ -101,7 +92,8 @@ fn shortest_suffixes(paths: &[(&FolderId, &str, usize)]) -> BTreeMap<FolderId, A
     let mut counts = BTreeMap::<&str, usize>::new();
     for &(_, path, _) in paths {
         for suffix in suffixes(path) {
-            *counts.entry(suffix).or_default() += 1;
+            let count = counts.entry(suffix).or_default();
+            *count = count.saturating_add(1);
         }
     }
     paths
@@ -133,6 +125,6 @@ fn chain_label<'a>(outer: &FolderId, end: &'a FolderId) -> Option<&'a str> {
         .path()
         .as_str()
         .rsplit_once('/')
-        .map_or(0, |(parent, _)| parent.len() + 1);
+        .map_or(0, |(parent, _)| parent.len().saturating_add(1));
     end.path().as_str().get(start..)
 }

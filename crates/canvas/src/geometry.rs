@@ -82,8 +82,8 @@ impl CanvasRect {
     /// Центр прямоугольника.
     pub fn center(self) -> CanvasPoint {
         CanvasPoint::new(
-            self.origin.x + self.width * 0.5,
-            self.origin.y + self.height * 0.5,
+            self.width.mul_add(0.5, self.origin.x),
+            self.height.mul_add(0.5, self.origin.y),
         )
     }
 
@@ -104,6 +104,7 @@ impl CanvasRect {
     }
 
     /// Возвращает наименьший прямоугольник, содержащий оба входа.
+    #[must_use]
     pub fn union(self, other: Self) -> Self {
         let first = CanvasPoint::new(
             self.origin.x.min(other.origin.x),
@@ -120,7 +121,7 @@ impl CanvasRect {
         Self::from_world(rect).to_screen(camera)
     }
 
-    pub(crate) fn from_world(rect: Rect) -> Self {
+    pub(crate) const fn from_world(rect: Rect) -> Self {
         Self::new(
             CanvasPoint::new(to_pixels(rect.x()), to_pixels(rect.y())),
             to_pixels(rect.width()),
@@ -164,7 +165,7 @@ pub struct Viewport {
 
 impl Viewport {
     /// Создаёт viewport с неотрицательными размерами.
-    pub fn new(width: f32, height: f32) -> Self {
+    pub const fn new(width: f32, height: f32) -> Self {
         Self {
             width: width.max(0.0),
             height: height.max(0.0),
@@ -190,6 +191,6 @@ impl Viewport {
     clippy::cast_possible_truncation,
     reason = "Геометрия GPUI использует f32; не конечные значения исключены layout"
 )]
-fn to_pixels(value: f64) -> f32 {
+const fn to_pixels(value: f64) -> f32 {
     value as f32
 }

@@ -99,7 +99,7 @@ fn navigation_keeps_each_destinations_own_call_sites() {
     let mut targets = overlay.navigation_targets();
     let first = targets.next().unwrap().location();
     assert_eq!(first.location(), &other);
-    assert!(first.call_sites().is_empty());
+    assert_eq!(first.call_sites(), []);
     let second = targets.next().unwrap().location();
     assert_eq!(second.location(), &destination);
     assert_eq!(second.call_sites(), sites);

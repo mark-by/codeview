@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use codeview_model::FileId;
 
-use super::{SourceTracker, local_metadata, scan};
+use super::{DirtyBatch, SourceTracker, local_metadata, scan};
 use crate::SourceError;
 
 impl SourceTracker {
@@ -18,7 +18,7 @@ impl SourceTracker {
     ) -> Result<Arc<BTreeMap<FileId, u64>>, SourceError> {
         let mut dirty = self.inventory_dirty.lock();
         if !dirty.rescan_required && dirty.paths.is_empty() {
-            return Ok(previous.clone());
+            return Ok(Arc::clone(previous));
         }
         let generation = self.current_generation();
         let context = scan::ScanContext::new(self, &generation, false);
@@ -29,17 +29,17 @@ impl SourceTracker {
         };
         let mut count = 0_usize;
         let mut enumerate = |scope: &Path, next: &mut BTreeMap<FileId, u64>| {
-            let mut batch = Vec::with_capacity(512);
+            let mut since_progress = 0_u16;
             scan::visit(&context, scope, |id, _, meta| {
-                batch.push((id, meta.len()));
+                next.insert(id, meta.len());
                 count = count.saturating_add(1);
-                if batch.len() == 512 {
-                    next.extend(batch.drain(..));
+                since_progress = since_progress.saturating_add(1);
+                if since_progress == 512 {
                     progress(count);
+                    since_progress = 0;
                 }
                 Ok(())
             })?;
-            next.extend(batch);
             Ok::<_, SourceError>(())
         };
         if dirty.rescan_required {
@@ -57,11 +57,11 @@ impl SourceTracker {
                 let Some(meta) = local_metadata(&absolute)? else {
                     continue;
                 };
-                let (matched, error) = matcher.matched_with_errors(scope, meta.is_dir());
+                let (decision, error) = matcher.matched_with_errors(scope, meta.is_dir());
                 if let Some(error) = error {
                     return Err(SourceError::Ignore(error));
                 }
-                if matched.is_ignore() {
+                if decision.is_ignore() {
                     continue;
                 }
                 if meta.is_file() {
@@ -72,9 +72,10 @@ impl SourceTracker {
             }
         }
         scan::check_cancelled(&generation)?;
-        *dirty = Default::default();
+        *dirty = DirtyBatch::default();
+        drop(dirty);
         Ok(if next == **previous {
-            previous.clone()
+            Arc::clone(previous)
         } else {
             Arc::new(next)
         })

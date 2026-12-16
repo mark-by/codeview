@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use codeview_graph::{ByteSize, FileGraph, FolderId, GraphDelta, NodeId, StaticGraph};
-use codeview_model::{FileId, GraphRevision, RootId};
+use codeview_model::{FileId, GraphRevision};
 
 use crate::{CanvasDelta, CanvasPoint, CanvasScene, CanvasState, SourceExcerpt, Viewport};
 
@@ -24,7 +24,8 @@ fn outlier_keeps_one_file_identity_but_flows_into_columns() {
     assert!(columns > 1., "Ширина: {}", file.width());
     assert_eq!(columns.fract(), 0.);
     let rows = (54_301.0 / columns).ceil();
-    assert!((file.height() - (rows + 1.2) * 20.7).abs() < 1e-8);
+    let expected_height = (rows + 1.2) * 20.7;
+    assert!((file.height() - expected_height).abs() < 1e-8);
 }
 
 #[test]
@@ -74,7 +75,8 @@ fn ordinary_file_extents_match_the_one_column_probes() {
     for (id, raw_height) in ids.iter().zip([529.46, 531.76, 957.26, 33_759.86]) {
         let rect = scene.node(id).unwrap();
         assert_eq!(rect.width(), 999.0);
-        assert!((rect.height() - raw_height * 9.0).abs() <= 1e-10);
+        let expected_height = raw_height * 9.0;
+        assert!((rect.height() - expected_height).abs() <= 1e-10);
     }
 }
 
@@ -96,7 +98,7 @@ fn expanded_nested_folder_wraps_visible_children_without_a_label_band() {
         (&format!("workspace/{name}/lib.rs"), "fn main() {}\n".into()),
         ("workspace/main.rs", "fn main() {}\n".into()),
     ]);
-    let root = RootId::from_uuid(Default::default());
+    let root = super::test_root();
     let outer = scene
         .node(&NodeId::Folder(FolderId::new(
             root,
@@ -135,7 +137,7 @@ fn expanded_nested_folder_wraps_visible_children_without_a_label_band() {
 pub(super) fn graph_scene<const N: usize>(
     entries: [(&str, String); N],
 ) -> (CanvasScene, CanvasState, [NodeId; N]) {
-    let root = RootId::from_uuid(Default::default());
+    let root = super::test_root();
     let mut delta = GraphDelta::default();
     let mut sources = BTreeMap::new();
     let mut state = CanvasState::default();

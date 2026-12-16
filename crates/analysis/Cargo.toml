@@ -5,17 +5,15 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
-async-trait.workspace = true
 codeview-model.workspace = true
 codeview-source.workspace = true
-futures.workspace = true
 markdown.workspace = true
-rayon.workspace = true
-serde.workspace = true
 thiserror.workspace = true
-tracing.workspace = true
 tree-sitter.workspace = true
 tree-sitter-bash.workspace = true
 tree-sitter-c-sharp.workspace = true

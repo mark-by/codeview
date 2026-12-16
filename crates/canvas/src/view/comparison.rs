@@ -4,7 +4,7 @@ use codeview_graph::NodeId;
 use codeview_model::FileId;
 use gpui_kit::Context;
 
-use crate::{CanvasView, DiffMode, DiffOptions, RenderNode, diff_paint::DiffPaint};
+use crate::canvas::{CanvasView, DiffMode, DiffOptions, RenderNode, diff_paint::DiffPaint};
 
 impl CanvasView {
     /// Показывает удаление, которому не соответствует строка рабочей версии.
@@ -26,7 +26,7 @@ impl CanvasView {
             return false;
         };
         let node = NodeId::File(file.clone());
-        for folder in crate::scene::folders(file) {
+        for folder in crate::canvas::scene::folders(file) {
             self.state.expansion_mut().expand(folder);
         }
         self.navigation = None;
@@ -37,14 +37,15 @@ impl CanvasView {
         };
         let camera = self.state.camera_mut();
         let bounds = crate::CanvasRect::from_layout(rect, camera);
-        let y = bounds.origin().y() + crate::card_source::edit_row_center(display) * camera.zoom();
+        let y = crate::canvas::card_source::edit_row_center(display)
+            .mul_add(camera.zoom(), bounds.origin().y());
         let width = if self.diff_options.mode == DiffMode::Split {
             bounds.width() * 0.5
         } else {
             bounds.width()
         };
-        let dx = (self.viewport.width() - width) * 0.5 - bounds.origin().x();
-        let dy = self.viewport.height() * 0.5 - y;
+        let dx = (self.viewport.width() - width).mul_add(0.5, -bounds.origin().x());
+        let dy = self.viewport.height().mul_add(0.5, -y);
         camera.pan_by(crate::CanvasDelta::new(dx, dy));
         self.refresh(cx);
         true
@@ -79,7 +80,7 @@ impl CanvasView {
         }
     }
 
-    pub(crate) fn expand_diff_gap(&mut self, gap: (FileId, usize), cx: &mut Context<'_, Self>) {
+    pub(crate) fn expand_diff_gap(&mut self, gap: (FileId, usize), cx: &Context<'_, Self>) {
         if self.diff_visible && self.diff_options.collapse && self.diff_options.expanded.insert(gap)
         {
             self.refresh_comparison(cx);

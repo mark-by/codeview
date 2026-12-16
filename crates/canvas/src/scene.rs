@@ -13,7 +13,7 @@ use rstar::RTree;
 mod comparison;
 use comparison::Comparison;
 
-use crate::{
+use crate::canvas::{
     CanvasPoint, CanvasRect, CanvasState, ExpansionState, LayoutFilters, Prepare, RenderSnapshot,
     SourceExcerpt, Viewport,
     edge_geometry::EdgeGeometry,
@@ -24,6 +24,7 @@ use crate::{
 
 /// Активное представление одного и того же исходного graph.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CanvasMode {
     /// Карточки кода и directed dependencies.
     #[default]
@@ -148,12 +149,14 @@ impl CanvasContent {
     }
 
     /// Связывает промежуточный и полный снимки одного набора исходников.
-    pub fn with_revision(mut self, revision: RootRevision) -> Self {
+    #[must_use]
+    pub const fn with_revision(mut self, revision: RootRevision) -> Self {
         self.revision = Some(revision);
         self
     }
 
     /// Передаёт удалённые файлы только для просмотра старых строк в сравнении.
+    #[must_use]
     pub fn with_removed(mut self, removed: BTreeMap<FileId, Arc<SourceExcerpt>>) -> Self {
         self.removed = Arc::new(removed);
         self
@@ -165,12 +168,14 @@ impl CanvasContent {
     }
 
     /// Метаданные дополняют только tree map, не список карточек.
+    #[must_use]
     pub fn with_inventory(mut self, paths: Arc<BTreeMap<FileId, u64>>) -> Self {
         self.inventory = paths;
         self
     }
 
     /// Применяет сохранённые исключения до расчёта первого кадра.
+    #[must_use]
     pub fn with_visibility(mut self, visibility: CanvasVisibility) -> Self {
         self.visibility = visibility;
         self
@@ -208,6 +213,9 @@ pub struct CanvasScene {
 
 impl CanvasScene {
     /// Создаёт scene; вызывающая сторона может передать уже прочитанные источники.
+    ///
+    /// # Errors
+    /// Возвращает ошибку, если не удалось рассчитать расположение узлов.
     pub fn new(
         graph: Arc<StaticGraph>,
         sources: BTreeMap<FileId, Arc<SourceExcerpt>>,
@@ -220,6 +228,9 @@ impl CanvasScene {
     }
 
     /// Создаёт сцену с подготовленным набором папок, затронутых Git-изменениями.
+    ///
+    /// # Errors
+    /// Возвращает ошибку, если не удалось рассчитать расположение узлов.
     pub fn from_content(
         content: CanvasContent,
         viewport: Viewport,
@@ -298,16 +309,19 @@ impl CanvasScene {
     }
 
     /// Переключает режим без изменения graph или expansion.
-    pub fn set_mode(&mut self, mode: CanvasMode) {
+    pub const fn set_mode(&mut self, mode: CanvasMode) {
         self.mode = mode;
     }
 
     /// Последний подготовленный кадр.
-    pub fn snapshot(&self) -> &Arc<RenderSnapshot> {
+    pub const fn snapshot(&self) -> &Arc<RenderSnapshot> {
         &self.snapshot
     }
 
     /// Обновляет projection и только затронутый cache активного layout.
+    ///
+    /// # Errors
+    /// Возвращает ошибку, если не удалось рассчитать расположение узлов.
     pub fn refresh(
         &mut self,
         state: &CanvasState,
@@ -331,11 +345,7 @@ impl CanvasScene {
             if !self.visibility.hidden_dependencies.is_empty() {
                 edges.retain(|edge| {
                     let [(source, _), _] = edge.row_endpoints();
-                    let root = match source {
-                        NodeId::File(file) => file.root(),
-                        NodeId::Folder(folder) => folder.root(),
-                    };
-                    !self.visibility.hidden_dependencies.contains(&root)
+                    !self.visibility.hidden_dependencies.contains(&source.root())
                 });
             }
             self.edges = Arc::new(IndexedEdges::new(edges));
@@ -450,10 +460,7 @@ impl CanvasScene {
         let world = CanvasRect::new(point, 0.0, 0.0)
             .to_world(state.camera())
             .origin();
-        match hit_node(&self.spatial, world)? {
-            NodeId::File(file) => Some(file),
-            NodeId::Folder(_) => None,
-        }
+        hit_node(&self.spatial, world)?.file()
     }
 
     pub(crate) fn label_target(&self, outer: &FolderId, from_end: usize) -> NodeId {
@@ -461,7 +468,7 @@ impl CanvasScene {
     }
 }
 
-use crate::card_source::{BODY_INSETS, RowBudget, edit_size};
+use crate::canvas::card_source::{BODY_INSETS, RowBudget, edit_size};
 
 // Метрики CodeView при масштабе 1: rem = 16, заголовок 1.5 rem.
 const HEADER: u32 = 24;
@@ -480,23 +487,24 @@ fn measure_code(
     let mut measurements = CodeMeasurements::reference(fallback, width);
     for file in graph.files().keys().chain(comparison.removed.keys()) {
         let name_width = label_width(file.path().as_str(), BODY_INSETS);
-        let size = if let Some(rows) = comparison.rows.get(file) {
-            edit_size(rows.rows().len(), width)
-        } else {
-            sources.get(file).map_or_else(
-                || Extent::new(name_width.max(MIN_WIDTH), header_height),
-                |source| budget.extent(source.lines().len()),
-            )
-        };
+        let size = comparison.rows.get(file).map_or_else(
+            || {
+                sources.get(file).map_or_else(
+                    || Extent::new(name_width.max(MIN_WIDTH), header_height),
+                    |source| budget.extent(source.lines().len()),
+                )
+            },
+            |rows| edit_size(rows.rows().len(), width),
+        );
         measurements.set_size(NodeId::File(file.clone()), size);
     }
-    for folder in graph
+    let unique_folders = graph
         .files()
         .keys()
         .chain(comparison.removed.keys())
         .flat_map(folders)
-        .collect::<BTreeSet<_>>()
-    {
+        .collect::<BTreeSet<_>>();
+    for folder in unique_folders {
         let width = label_width(folder.path().as_str(), BODY_INSETS + 12 + 4);
         measurements.set_size(
             NodeId::Folder(folder),
@@ -512,7 +520,7 @@ fn label_width(path: &str, insets: u32) -> u32 {
     // Консервативная оценка для пропорционального заголовка размером 0.875 rem.
     chars
         .saturating_mul(14)
-        .saturating_add(insets + CARD_BORDERS)
+        .saturating_add(insets.saturating_add(CARD_BORDERS))
 }
 
 impl From<LayoutError> for CanvasSceneError {
@@ -553,7 +561,7 @@ fn projection_options<'a>(
     options
 }
 
-pub(crate) fn folders(file: &FileId) -> Vec<FolderId> {
+pub(super) fn folders(file: &FileId) -> Vec<FolderId> {
     file.path()
         .as_str()
         .match_indices('/')

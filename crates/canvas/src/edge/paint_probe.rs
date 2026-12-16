@@ -14,7 +14,7 @@ thread_local! {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct PaintedRoute {
+pub(in crate::canvas) struct PaintedRoute {
     pub(crate) id: usize,
     pub(crate) endpoints: [CanvasPoint; 2],
     pub(crate) opacity: f32,
@@ -29,15 +29,15 @@ struct PaintedInk {
     tiles: Vec<PathTile>,
 }
 
-pub(crate) fn enable() {
+pub(in crate::canvas) fn enable() {
     FRAME.with(|frame| *frame.borrow_mut() = Some(Vec::new()));
 }
 
-pub(crate) fn take() -> Vec<PaintedRoute> {
+pub(in crate::canvas) fn take() -> Vec<PaintedRoute> {
     FRAME.with(|frame| std::mem::take(frame.borrow_mut().as_mut().expect("paint probe enabled")))
 }
 
-pub(crate) fn take_raster() -> Vec<(usize, usize, Vec<u8>)> {
+pub(in crate::canvas) fn take_raster() -> Vec<(usize, usize, Vec<u8>)> {
     RASTER.with(|raster| std::mem::take(&mut *raster.borrow_mut()))
 }
 

@@ -15,13 +15,13 @@ pub enum StorageKind {
     DerivedCache,
 }
 
-pub(crate) struct StorageSchema {
+pub(super) struct StorageSchema {
     kind: StorageKind,
     version: u32,
     definition: &'static str,
 }
 
-pub(crate) const WORKSPACE_SCHEMA: StorageSchema = StorageSchema {
+pub(super) const WORKSPACE_SCHEMA: StorageSchema = StorageSchema {
     kind: StorageKind::Workspace,
     version: 1,
     definition: "
@@ -32,7 +32,7 @@ CREATE TABLE workspace (
 ",
 };
 
-pub(crate) const DERIVED_SCHEMA: StorageSchema = StorageSchema {
+pub(super) const DERIVED_SCHEMA: StorageSchema = StorageSchema {
     kind: StorageKind::DerivedCache,
     version: 1,
     definition: "
@@ -49,7 +49,7 @@ CREATE TABLE generations (
 ",
 };
 
-pub(crate) fn open_with_schema(
+pub(super) fn open_with_schema(
     path: &Path,
     schema: &StorageSchema,
 ) -> Result<Connection, PersistenceError> {
@@ -90,7 +90,7 @@ fn initialize(connection: &Connection, schema: &StorageSchema) -> Result<(), Per
     Ok(())
 }
 
-pub(crate) const fn is_malformed(error: &PersistenceError) -> bool {
+pub(super) const fn is_malformed(error: &PersistenceError) -> bool {
     matches!(
         error,
         PersistenceError::Sqlite(rusqlite::Error::SqliteFailure(code, _))

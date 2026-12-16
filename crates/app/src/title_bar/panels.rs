@@ -4,12 +4,12 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Selectable as _, Sizable as _};
 use gpui_kit::{Context, IntoElement};
 
-use crate::shell::{
+use crate::app::shell::{
     CodeView, NavigationSection, ShowFindInCode, ShowLocalFiles, ShowSavedViews, ShowSymbols,
     ShowWorkspace,
 };
 
-pub(super) fn panels_menu(view: &CodeView, cx: &mut Context<'_, CodeView>) -> impl IntoElement {
+pub(super) fn panels_menu(view: &CodeView, cx: &Context<'_, CodeView>) -> impl IntoElement {
     let view_notes = view.notes.open;
     let owner = cx.weak_entity();
     let focus = view.focus_handle.clone();
@@ -55,18 +55,18 @@ pub(super) fn panels_menu(view: &CodeView, cx: &mut Context<'_, CodeView>) -> im
                 .menu_with_check(
                     "Changes",
                     navigation == NavigationSection::Changes,
-                    Box::new(crate::shell::ShowChanges),
+                    Box::new(crate::app::shell::ShowChanges),
                 )
                 .menu_with_check(
                     "History",
                     navigation == NavigationSection::History,
-                    Box::new(crate::shell::ShowHistory),
+                    Box::new(crate::app::shell::ShowHistory),
                 )
-                .menu_with_check("Notes", view_notes, Box::new(crate::shell::ShowNotes))
+                .menu_with_check("Notes", view_notes, Box::new(crate::app::shell::ShowNotes))
                 .menu_with_check(
                     "Lenses",
                     navigation == NavigationSection::Lenses,
-                    Box::new(crate::shell::ShowLenses),
+                    Box::new(crate::app::shell::ShowLenses),
                 )
                 .menu_with_check(
                     "Saved views",

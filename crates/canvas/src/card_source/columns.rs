@@ -1,7 +1,8 @@
 use super::{EDIT_ROW, EDIT_WIDTH, edit_size};
 use codeview_layout::Extent;
+use num_traits::AsPrimitive;
 
-pub(crate) struct RowBudget(usize);
+pub(in crate::canvas) struct RowBudget(usize);
 
 impl RowBudget {
     pub(crate) fn for_project(lengths: impl ExactSizeIterator<Item = usize>) -> Self {
@@ -9,8 +10,9 @@ impl RowBudget {
         let lines = lengths.fold(0_usize, usize::saturating_add);
         let typical = lines.div_ceil(files).saturating_mul(4);
         // Высота проекции без промежутков: H² = площадь карточек / целевое Ш:В.
-        let height = (lines as f64 * f64::from(EDIT_WIDTH) / (EDIT_ROW * 1.65)).sqrt();
-        Self(typical.max(height.ceil() as usize).max(1))
+        let height =
+            (AsPrimitive::<f64>::as_(lines) * f64::from(EDIT_WIDTH) / (EDIT_ROW * 1.65)).sqrt();
+        Self(typical.max(AsPrimitive::<usize>::as_(height.ceil())).max(1))
     }
 
     pub(crate) fn extent(&self, lines: usize) -> Extent {
@@ -21,17 +23,20 @@ impl RowBudget {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct EditColumns {
+pub(in crate::canvas) struct EditColumns {
     count: usize,
-    rows: usize,
+    rows: std::num::NonZeroUsize,
 }
 
 impl EditColumns {
     pub(crate) fn from_width(lines: usize, world_width: f32) -> Self {
-        let count = ((world_width / EDIT_WIDTH as f32).round() as usize).max(1);
+        let count =
+            AsPrimitive::<usize>::as_((world_width / AsPrimitive::<f32>::as_(EDIT_WIDTH)).round())
+                .max(1);
         Self {
             count,
-            rows: lines.div_ceil(count).max(1),
+            rows: std::num::NonZeroUsize::new(lines.div_ceil(count))
+                .unwrap_or(std::num::NonZeroUsize::MIN),
         }
     }
 
@@ -40,10 +45,10 @@ impl EditColumns {
     }
 
     pub(crate) const fn rows(self) -> usize {
-        self.rows
+        self.rows.get()
     }
 
-    pub(crate) const fn position(self, logical: usize) -> (usize, usize) {
+    pub(crate) fn position(self, logical: usize) -> (usize, usize) {
         (logical / self.rows, logical % self.rows)
     }
 }

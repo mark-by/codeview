@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use codeview_model::FileId;
 
-use crate::{
+use crate::canvas::{
     CanvasMode, CanvasScene, DiffMode, DiffOptions, DiffRows, SourceExcerpt,
     card_source::EDIT_WIDTH,
 };

@@ -5,27 +5,24 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
-async-trait.workspace = true
-blake3.workspace = true
 bytes.workspace = true
 codeview-model.workspace = true
-dashmap.workspace = true
-futures.workspace = true
 globset.workspace = true
 ignore.workspace = true
 notify.workspace = true
 parking_lot.workspace = true
-rayon.workspace = true
-serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
-walkdir.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
 tempfile.workspace = true
 
 [lints]

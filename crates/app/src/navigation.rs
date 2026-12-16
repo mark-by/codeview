@@ -8,13 +8,13 @@ use gpui_kit::component::{
     ActiveTheme, Disableable as _, Icon, Sizable as _, StyledExt as _, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{Context, Div, InteractiveElement, ParentElement, Styled, div, rems};
 
 use super::commands::AppCommand;
 use super::shell::{CodeView, NavigationSection};
 
 impl CodeView {
-    pub(super) fn render_navigation(&self, cx: &mut Context<'_, Self>) -> Div {
+    pub(super) fn render_navigation(&self, cx: &Context<'_, Self>) -> Div {
         let sidebar = v_flex()
             .w_full()
             .h_full()
@@ -99,12 +99,12 @@ impl CodeView {
                 .child(Icon::new(icon).small())
                 .child(label)
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    view.dispatch(command, HumanOrigin::Panel, window, cx);
+                    view.dispatch(command, (HumanOrigin::Panel, window, cx));
                 }))
         })
     }
 
-    fn local_files(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn local_files(&self, cx: &Context<'_, Self>) -> Div {
         let content = v_flex().flex_1().min_h_0().gap_2();
         if self.snapshot.is_some() {
             return content
@@ -117,7 +117,7 @@ impl CodeView {
                 .icon(IconName::FolderOpen)
                 .label("Open folder…")
                 .on_click(cx.listener(|view, _, window, cx| {
-                    view.dispatch(AppCommand::OpenFolder, HumanOrigin::Panel, window, cx);
+                    view.dispatch(AppCommand::OpenFolder, (HumanOrigin::Panel, window, cx));
                 })),
         )
     }
@@ -132,11 +132,14 @@ impl CodeView {
             )
             .disabled(self.search_index.is_none())
             .on_change(cx.listener(|view, _, window, cx| {
-                view.dispatch(AppCommand::ToggleGitignore, HumanOrigin::Panel, window, cx);
+                view.dispatch(
+                    AppCommand::ToggleGitignore,
+                    (HumanOrigin::Panel, window, cx),
+                );
             }))
     }
 
-    fn find_controls(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn find_controls(&self, cx: &Context<'_, Self>) -> Div {
         let ready = self.search_index.is_some();
         let file = self.selected_file(cx);
         let can_find_in_file = ready && file.is_some();

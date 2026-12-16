@@ -40,14 +40,14 @@ fn settings_controls_update_live_canvas_and_reset_only_connections() -> anyhow::
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    Default::default(),
+                    gpui_kit::Point::default(),
                     size(px(1280.), px(720.)),
                 ))),
                 show: false,
                 ..Default::default()
             },
             cx,
-            |window, cx| cx.new(|cx| CodeView::new(window, cx, dirs, None)),
+            |window, cx| cx.new(|cx| CodeView::new((window, cx), dirs, None)),
         )
         .expect("открыть headless CodeView")
     });

@@ -17,7 +17,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{
+use super::{
     RequestError, TransportError,
     rpc::{RpcRequest, decode_response, outgoing},
     server_io::{PendingMap, WorkspaceReady, Writer, spawn_reader, spawn_stderr},
@@ -27,7 +27,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
-pub(crate) struct Transport {
+pub(super) struct Transport {
     next_id: AtomicU64,
     pending: PendingMap,
     writer: Arc<Writer>,

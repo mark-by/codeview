@@ -4,9 +4,9 @@ use codeview_model::{ExternalLocation, FileId, Location, SourceLocation};
 use lsp_types::{Range, Uri};
 use url::Url;
 
-use crate::{LspError, position::range_to_offsets, session::Session};
+use super::{LspError, position::range_to_offsets, session::Session};
 
-pub(crate) struct LocationMapper<'a> {
+pub(super) struct LocationMapper<'a> {
     session: &'a Session,
     cache: HashMap<Url, Arc<str>>,
 }
@@ -31,10 +31,10 @@ impl<'a> LocationMapper<'a> {
         let file = self.session.root.workspace_file(&url)?;
         let text = self.text(&url, file.as_ref()).await?;
         let range = range_to_offsets(&text, range, self.session.capabilities.encoding)?;
-        match file {
-            Some(file) => Ok(SourceLocation::Workspace(Location::new(file, range))),
-            None => Ok(SourceLocation::External(ExternalLocation::new(url, range))),
-        }
+        Ok(file.map_or_else(
+            || SourceLocation::External(ExternalLocation::new(url, range)),
+            |file| SourceLocation::Workspace(Location::new(file, range)),
+        ))
     }
 
     async fn text(&mut self, url: &Url, file: Option<&FileId>) -> Result<Arc<str>, LspError> {
@@ -63,7 +63,7 @@ impl<'a> LocationMapper<'a> {
 async fn read_file(url: &Url) -> Result<Arc<str>, LspError> {
     let path = url
         .to_file_path()
-        .map_err(|_| LspError::InvalidLocationUri {
+        .map_err(|()| LspError::InvalidLocationUri {
             uri: url.to_string(),
             reason: "only local file URIs can be converted to byte offsets".to_owned(),
         })?;

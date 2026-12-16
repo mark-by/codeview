@@ -9,6 +9,7 @@ use crate::{PersistenceError, WorkspaceStore};
 
 /// Локальные настройки языкового сервера. Не входят в переносимую рабочую область.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct ServerPreference {
     /// Явно выбранный абсолютный путь к исполняемому файлу.
     pub executable: Option<PathBuf>,
@@ -16,6 +17,16 @@ pub struct ServerPreference {
     pub auto_start: bool,
     /// Идентификатор управляемой установки.
     pub managed: Option<String>,
+}
+
+impl ServerPreference {
+    /// Задаёт путь к серверу и оставляет остальные настройки по умолчанию.
+    pub fn with_executable(path: PathBuf) -> Self {
+        Self {
+            executable: Some(path),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for ServerPreference {

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use codeview_lsp::{Language, LspError, RequestError, ServerState};
 
-use crate::support::Fixture;
+use super::support::Fixture;
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
@@ -11,7 +11,7 @@ async fn rust_server_never_runs_with_cache_inside_workspace()
     use codeview_lsp::{LaunchProfile, LspClient};
     use std::path::PathBuf;
 
-    let fixture = Fixture::new("full").await;
+    let fixture = Fixture::new("full").await?;
     let marker = fixture.root.join("Cargo.lock");
     let profile = LaunchProfile::new(
         Language::Rust,
@@ -35,7 +35,7 @@ async fn rust_server_never_runs_with_cache_inside_workspace()
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn rust_sandbox_restricts_descendant_writes() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = Fixture::new("sandbox-probe").await;
+    let fixture = Fixture::new("sandbox-probe").await?;
     fixture
         .client
         .connect(fixture.root_id, Language::Rust)
@@ -57,7 +57,7 @@ async fn rust_sandbox_restricts_descendant_writes() -> Result<(), Box<dyn std::e
 
 #[tokio::test]
 async fn rust_analyzer_connects_after_quiescent_status() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = Fixture::new("ready").await;
+    let fixture = Fixture::new("ready").await?;
     tokio::time::timeout(
         Duration::from_secs(5),
         fixture.client.connect(fixture.root_id, Language::Rust),
@@ -73,7 +73,7 @@ async fn rust_analyzer_connects_after_quiescent_status() -> Result<(), Box<dyn s
 #[tokio::test]
 async fn rust_analyzer_disconnects_before_workspace_is_ready()
 -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = Fixture::new("closed-during-load").await;
+    let fixture = Fixture::new("closed-during-load").await?;
     let result = tokio::time::timeout(
         Duration::from_secs(5),
         fixture.client.connect(fixture.root_id, Language::Rust),

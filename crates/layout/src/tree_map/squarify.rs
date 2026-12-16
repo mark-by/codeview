@@ -1,4 +1,4 @@
-use crate::{Rect, geometry::Dimensions};
+use crate::{Dimensions, Rect};
 
 /// Полосы f2927 в исходном порядке положительных весов.
 pub(super) fn arrange(weights: &[f64], mut bounds: Rect) -> Vec<Rect> {

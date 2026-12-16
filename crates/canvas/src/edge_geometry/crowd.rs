@@ -1,18 +1,18 @@
 //! Метки плотности привязаны к мировой сетке, а не к положению viewport.
 
 use super::EdgeGeometry;
-use crate::{CanvasPoint, card_source::EDIT_DETAIL_ZOOM};
+use crate::canvas::{CanvasPoint, card_source::edit_detail_zoom};
 
 const QUOTA: usize = 2;
 const GRID_SCALE: f32 = 16.0;
 const CELL_PX: f32 = 20.0;
 const FADE_END: f32 = 5.0;
 const RECOVERY_START: [f32; 5] = [0.125, 0.10, 0.08, 0.065, 0.05];
-pub(crate) const MIN_COVERAGE: f32 = 0.002;
+pub(in crate::canvas) const MIN_COVERAGE: f32 = 0.002;
 
-pub(crate) type Levels = [u8; 5];
+pub(in crate::canvas) type Levels = [u8; 5];
 
-pub(crate) struct CrowdCoverage {
+pub(in crate::canvas) struct CrowdCoverage {
     density: [f32; 34],
     recovery: [f32; RECOVERY_START.len()],
 }
@@ -20,7 +20,7 @@ pub(crate) struct CrowdCoverage {
 impl CrowdCoverage {
     pub(crate) fn new(zoom: f32) -> Self {
         let mut density = [1.0; 34];
-        if zoom < EDIT_DETAIL_ZOOM {
+        if zoom < edit_detail_zoom() {
             let mut cell = zoom / GRID_SCALE;
             for value in density.iter_mut().skip(1) {
                 *value = smoothstep(CELL_PX, FADE_END * CELL_PX, cell);
@@ -29,7 +29,7 @@ impl CrowdCoverage {
         }
         // Даже совпадающие маршруты полностью видны на масштабе чтения кода.
         // Начиная этот переход раньше для сильных пар, растягиваем их затухание.
-        let recovery = RECOVERY_START.map(|start| smoothstep(start, EDIT_DETAIL_ZOOM, zoom));
+        let recovery = RECOVERY_START.map(|start| smoothstep(start, edit_detail_zoom(), zoom));
         Self { density, recovery }
     }
 
@@ -57,24 +57,24 @@ impl CrowdCoverage {
 
 fn smoothstep(start: f32, end: f32, value: f32) -> f32 {
     let t = ((value - start) / (end - start)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    t * t * t.mul_add(-2.0, 3.0)
 }
 
-pub(crate) fn mark(edges: &mut [EdgeGeometry]) {
+pub(in crate::canvas) fn mark(edges: &mut [EdgeGeometry]) {
     let marks = levels(edges, |edge| edge.pair_count, EdgeGeometry::samples);
     for (edge, levels) in edges.iter_mut().zip(marks) {
         edge.crowd = levels;
     }
 }
 
-pub(crate) fn levels<T>(
+pub(in crate::canvas) fn levels<T>(
     routes: &[T],
     strength: impl Fn(&T) -> usize,
     points: impl Fn(&T) -> [CanvasPoint; 5],
 ) -> Vec<Levels> {
     let mut ranked: Vec<_> = routes.iter().enumerate().collect();
     ranked.sort_unstable_by_key(|(i, route)| (std::cmp::Reverse(strength(route)), *i));
-    let mut samples = Vec::with_capacity(ranked.len() * 5);
+    let mut samples = Vec::with_capacity(ranked.len().saturating_mul(5));
     for (rank, (_, route)) in ranked.iter().enumerate() {
         samples.extend(
             points(route)
@@ -140,7 +140,7 @@ fn group(samples: &[Sample], levels: &mut [Levels]) -> Representatives {
     let Some((first, last)) = samples.first().zip(samples.last()) else {
         return kept;
     };
-    let bits = u64::BITS - (first.key ^ last.key).leading_zeros();
+    let bits = u64::BITS.saturating_sub((first.key ^ last.key).leading_zeros());
     let level = bits.div_ceil(2);
     if level == 0 {
         for sample in samples {
@@ -148,7 +148,7 @@ fn group(samples: &[Sample], levels: &mut [Levels]) -> Representatives {
         }
         return kept;
     }
-    let shift = 2 * (level - 1);
+    let shift = level.saturating_sub(1).saturating_mul(2);
     let mut remaining = samples;
     while let Some(first) = remaining.first() {
         let child = first.key >> shift;
@@ -158,7 +158,7 @@ fn group(samples: &[Sample], levels: &mut [Levels]) -> Representatives {
             keep(
                 &mut kept,
                 levels,
-                (member, u8::try_from(level + 1).unwrap_or(33)),
+                (member, u8::try_from(level.saturating_add(1)).unwrap_or(33)),
             );
         }
         remaining = rest;

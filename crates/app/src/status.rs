@@ -4,7 +4,10 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{
+    Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt,
+};
 
 use super::commands::AppCommand;
 use super::shell::CodeView;
@@ -85,7 +88,7 @@ impl Status {
 
 impl CodeView {
     fn workspace_status(&self) -> Option<Status> {
-        if self.opening {
+        if self.workspace_load.opening {
             return Some(Status::Opening);
         }
         let Some(snapshot) = &self.snapshot else {
@@ -144,7 +147,7 @@ impl CodeView {
                 .when_some(action, |element, (id, title, command)| {
                     element.child(Button::new(id).ghost().xsmall().label(title).on_click(
                         cx.listener(move |view, _, window, cx| {
-                            view.dispatch(command, HumanOrigin::Panel, window, cx);
+                            view.dispatch(command, (HumanOrigin::Panel, window, cx));
                         }),
                     ))
                 }),

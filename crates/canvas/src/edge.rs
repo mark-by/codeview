@@ -8,9 +8,13 @@ mod temporal;
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use gpui_kit::{component::ActiveTheme, *};
+use gpui_kit::{
+    App, Bounds, Context, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
+    IntoElement, LayoutId, Path, PathBuilder, Pixels, Render, RenderImage, Size, Style, Window,
+    component::ActiveTheme, px, relative,
+};
 
-use crate::{
+use crate::canvas::{
     CanvasPoint, CanvasRect, RenderEdge, RenderSnapshot,
     edge_geometry::{EdgeFrame, EdgePathGeometry, RouteInk, crowd::MIN_COVERAGE, padded},
     palette::dependency_edge,
@@ -74,7 +78,7 @@ impl EdgeView {
                 self.fades.cull(|id, coverage| {
                     snapshot
                         .edge_index
-                        .paint_route(id, &frame, coverage)
+                        .paint_route((id, coverage), &frame)
                         .is_some()
                 });
             }
@@ -88,7 +92,7 @@ impl EdgeView {
         cx.notify();
     }
 
-    fn schedule_frame(&mut self, window: &mut Window, cx: &Context<'_, Self>) {
+    fn schedule_frame(&mut self, window: &Window, cx: &Context<'_, Self>) {
         if self.frame_pending {
             return;
         }
@@ -144,7 +148,7 @@ impl Render for EdgeView {
                     let frame = edge_frame(snapshot);
                     routes.extend(self.fades.frame(now).filter_map(|(id, coverage, opacity)| {
                         let (endpoints, geometry) =
-                            snapshot.edge_index.paint_route(id, &frame, coverage)?;
+                            snapshot.edge_index.paint_route((id, coverage), &frame)?;
                         Some(PaintRoute {
                             #[cfg(test)]
                             id,
@@ -162,7 +166,7 @@ impl Render for EdgeView {
         }
         EdgeLayer {
             routes,
-            images: self.images.clone(),
+            images: Rc::clone(&self.images),
         }
     }
 }
@@ -251,7 +255,7 @@ impl Element for EdgeLayer {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
+        (): &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
@@ -270,7 +274,7 @@ impl Element for EdgeLayer {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
+        (): &mut Self::RequestLayoutState,
         batches: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
@@ -280,7 +284,7 @@ impl Element for EdgeLayer {
         let previous = std::mem::take(&mut *self.images.borrow_mut());
         match batches {
             EdgePaint::Raster(grid, tiles) => {
-                let images = raster::paint(*grid, std::mem::take(tiles), color, window);
+                let images = raster::paint((*grid, std::mem::take(tiles)), color, window);
                 *self.images.borrow_mut() = images;
             }
             EdgePaint::Paths(batches) => {
@@ -322,7 +326,7 @@ impl<'a> EdgeInk<'a> {
         };
         match fade {
             Some(fade) => paths.extend(self.faded(curve, fade)),
-            None if coverage == [coverage[0]; 5] => {
+            None if uniform_coverage(coverage) => {
                 if coverage[0] >= MIN_COVERAGE {
                     let mut solid = self.stroke();
                     curve.stroke(&mut solid);
@@ -371,7 +375,7 @@ impl<'a> EdgeInk<'a> {
         }
         let part = curve.portion(span);
         // Запас покрывает половину ширины штриха и сглаживание GPUI.
-        let pad = self.edge.geometry.width() * 0.5 + 1.0;
+        let pad = self.edge.geometry.width().mul_add(0.5, 1.0);
         let viewport = padded(
             CanvasRect::new(
                 CanvasPoint::default(),
@@ -404,13 +408,25 @@ impl<'a> EdgeInk<'a> {
     }
 }
 
+fn uniform_coverage(values: [f32; 5]) -> bool {
+    let [first, ..] = values;
+    values
+        .iter()
+        .all(|value| value.partial_cmp(&first) == Some(std::cmp::Ordering::Equal))
+}
+
 fn covered_spans(
     span: std::ops::Range<f32>,
-    [a, b, c, d, e]: [f32; 5],
+    [first, quarter, middle, three_quarters, last]: [f32; 5],
 ) -> impl Iterator<Item = (std::ops::Range<f32>, f32)> {
-    let pairs: [(f32, f32, f32); 4] = [(0.0, a, b), (0.25, b, c), (0.5, c, d), (0.75, d, e)];
-    let constant = [a, b, c, d, e] == [a; 5];
-    let whole = constant.then(|| (span.clone(), a));
+    let pairs: [(f32, f32, f32); 4] = [
+        (0.0, first, quarter),
+        (0.25, quarter, middle),
+        (0.5, middle, three_quarters),
+        (0.75, three_quarters, last),
+    ];
+    let constant = uniform_coverage([first, quarter, middle, three_quarters, last]);
+    let whole = constant.then(|| (span.clone(), first));
     whole
         .into_iter()
         .chain(
@@ -450,18 +466,20 @@ mod tests {
 
     use codeview_graph::{ByteSize, FileGraph, FolderId, GraphDelta, NodeId, StaticGraph};
     use codeview_model::{
-        ByteOffset, DependencyRecord, DependencyTarget, FileId, GraphRevision, RootId, TextRange,
+        ByteOffset, DependencyRecord, DependencyTarget, FileId, GraphRevision, TextRange,
     };
     use gpui_kit::{AppContext as _, Bounds, HeadlessAppContext, NoopTextSystem, point, px, size};
 
     use super::{CanvasPoint, EdgeView};
-    use crate::{CanvasScene, CanvasState, RenderEdge, Viewport, edge_geometry::EdgePathGeometry};
+    use crate::canvas::{
+        CanvasScene, CanvasState, RenderEdge, Viewport, edge_geometry::EdgePathGeometry,
+    };
 
     #[test]
     fn gpui_frame_chain_settles_after_repeated_retargeting() {
         let mut app = HeadlessAppContext::new(Arc::new(NoopTextSystem));
         let viewport = Viewport::new(1024.0, 768.0);
-        let root = RootId::from_uuid(Default::default());
+        let root = crate::canvas::test_root();
         let [a, b, target] = ["a.rs", "b.rs", "target.rs"]
             .map(|path| FileId::new(root, path.parse().expect("путь")));
         let mut delta = GraphDelta::default();
@@ -544,11 +562,11 @@ mod tests {
         RenderEdge {
             route: 0,
             source: NodeId::Folder(FolderId::new(
-                codeview_model::RootId::from_uuid(Default::default()),
+                crate::canvas::test_root(),
                 "source".parse().expect("папка source"),
             )),
             target: NodeId::Folder(FolderId::new(
-                codeview_model::RootId::from_uuid(Default::default()),
+                crate::canvas::test_root(),
                 "target".parse().expect("папка target"),
             )),
             geometry: EdgePathGeometry::new(endpoints, zoom, [1.0; 5]),
@@ -592,7 +610,7 @@ mod tests {
             let grid = super::raster::Grid::new(bounds, 2.).expect("raster viewport");
             let tiles = grid.draw(&[super::PaintRoute::canonical(&edge)], 1.);
             let alpha = |x, y| super::raster::test_alpha(&tiles, x, y);
-            let base = (wing_x * 2.) as usize;
+            let base = num_traits::AsPrimitive::<usize>::as_(wing_x * 2.);
             assert!(alpha(base - 2, 34) > 200, "нет заливки верхнего крыла");
             assert!(alpha(base - 2, 45) > 200, "нет заливки нижнего крыла");
             assert_eq!(alpha(base + 1, 34), 0, "заливка за основанием стрелки");

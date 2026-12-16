@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use codeview_graph::NodeId;
 
-use crate::geometry::Dimensions;
+use crate::Dimensions;
 
 pub(super) fn sibling_spacing(children: &BTreeMap<NodeId, Dimensions>, base: f64) -> Dimensions {
     if base == 0.0 {
@@ -11,9 +11,9 @@ pub(super) fn sibling_spacing(children: &BTreeMap<NodeId, Dimensions>, base: f64
     let (cards, folders) = children.iter().fold(
         (TwoLargest::default(), TwoLargest::default()),
         |(mut cards, mut folders), (node, size)| {
-            match node {
-                NodeId::File(_) => cards.include(*size),
-                NodeId::Folder(_) => folders.include(*size),
+            match node.try_file() {
+                Ok(_) => cards.include(*size),
+                Err(_) => folders.include(*size),
             }
             (cards, folders)
         },

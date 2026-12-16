@@ -2,7 +2,7 @@ use std::fmt;
 
 use tree_sitter::Parser;
 
-use crate::{AnalysisDelta, AnalysisError, AnalysisInput, Language, extract, jsonc, markdown};
+use super::{AnalysisDelta, AnalysisError, AnalysisInput, Language, extract, jsonc, markdown};
 
 /// Анализатор одного языка, переиспользующий Tree-sitter parser, если он нужен.
 pub struct Analyzer {

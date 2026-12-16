@@ -99,10 +99,7 @@ fn server_preferences_reject_relative_executable_path() {
     let fixture = Fixture::new();
     let store = WorkspaceStore::open(&fixture.directories).unwrap();
     let project = fixture.root();
-    let preference = ServerPreference {
-        executable: Some("bin/rust-analyzer".into()),
-        ..ServerPreference::default()
-    };
+    let preference = ServerPreference::with_executable("bin/rust-analyzer".into());
 
     assert!(
         store

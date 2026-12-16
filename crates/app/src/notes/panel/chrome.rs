@@ -5,7 +5,7 @@ use gpui_kit::component::{
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
 };
-use gpui_kit::*;
+use gpui_kit::{Context, IntoElement, ParentElement, Styled, div};
 
 use super::{CodeView, NoteAction, NoteFilter, dispatch_note, menu::note_menu_action};
 
@@ -88,8 +88,8 @@ impl CodeView {
                     .icon(IconName::Plus)
                     .accessibility_label("Add note…")
                     .tooltip("Add note…")
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.new_note_dialog(String::new(), (window, cx));
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        Self::new_note_dialog(String::new(), (window, cx));
                     })),
             )
             .child(self.notes_filter(cx))
@@ -200,7 +200,7 @@ impl CodeView {
                     .tooltip("Move all notes to Trash…")
                     .disabled(!has_notes || self.notes.filter == NoteFilter::Trash)
                     .on_click(cx.listener(|_, _, window, cx| {
-                        CodeView::confirm_trash_all((window, cx));
+                        Self::confirm_trash_all((window, cx));
                     })),
             )
     }

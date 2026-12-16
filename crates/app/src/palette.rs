@@ -4,13 +4,22 @@ use gpui_kit::component::{
     command::{Command, CommandItem, CommandState},
     h_flex,
 };
-use gpui_kit::*;
+use gpui_kit::{
+    App, AppContext, Context, Entity, InteractiveElement, KeyBinding, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt, WeakEntity, Window, actions, div,
+};
 
 use super::shell::CodeView;
 
 const ORIGIN: HumanOrigin = HumanOrigin::Palette;
 
-actions!(codeview, [DismissCommandPalette]);
+actions!(
+    codeview,
+    [
+        #[derive(Eq)]
+        DismissCommandPalette
+    ]
+);
 
 pub(super) fn bind_keys(cx: &mut App) {
     // У обычного Command Escape сначала очищает запрос; палитра сразу закрывается.
@@ -89,9 +98,9 @@ impl CodeView {
             .on_confirm(move |index, window, cx| {
                 let Some(id) = ids.get(index.row) else { return };
                 if let Err(error) = owner.update(cx, |view, cx| {
-                    if view.command_enabled(id, &view.command_context(ORIGIN), cx) {
+                    if view.command_enabled(id, (&view.command_context(ORIGIN), cx)) {
                         window.close_dialog(cx);
-                        view.dispatch_id(id, ORIGIN, window, cx);
+                        view.dispatch_id(id, (ORIGIN, window, cx));
                     }
                 }) {
                     tracing::debug!(%error, "Палитра закрыта до подтверждения команды");

@@ -62,7 +62,7 @@ impl Release {
         let mut file = tempfile::tempfile()?;
         let mut verifier = self.key.verify_stream(&self.signature)?;
         let mut received = 0u64;
-        let mut buffer = vec![0; 65536];
+        let mut buffer = vec![0; 65_536];
         loop {
             let count = reader.read(&mut buffer)?;
             if count == 0 {
@@ -167,7 +167,7 @@ impl Client {
         let json = response
             .body_mut()
             .with_config()
-            .limit(65536)
+            .limit(65_536)
             .read_to_vec()?;
         self.parse(&json)
     }

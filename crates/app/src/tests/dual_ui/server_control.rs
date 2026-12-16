@@ -5,7 +5,7 @@ use codeview_persistence::AppDirectories;
 use gpui_kit::test::TestWindowExt as _;
 
 use super::Ui;
-use crate::{
+use crate::app::{
     lsp_workspace::LspWorkspace, server_control::ServerAction, tests::lsp_workflow::fake_client,
 };
 
@@ -36,7 +36,7 @@ fn retry_keeps_the_selected_project_and_server_after_installation_failure() -> a
         ui.click(button);
         ui.wait_for(|view, _| {
             let info = view.server_info(root, Language::Python);
-            !info.busy && info.generation == generation
+            !info.operation.busy && info.operation.generation == generation
         });
         ui.frame(|view, window, _| {
             let info = view.server_info(root, Language::Python);
@@ -91,7 +91,7 @@ fn server_editor_preserves_input_and_running_session_on_cancel() -> anyhow::Resu
             .unwrap();
         ui.cx.run_until_parked();
         ui.click("language-server-verify");
-        ui.wait_for(|view, _| !view.server_info(root, Language::Python).busy);
+        ui.wait_for(|view, _| !view.server_info(root, Language::Python).operation.busy);
     };
     verify(&mut ui, "codeview-missing-test-server");
     ui.frame(|_, window, _| {
@@ -163,7 +163,7 @@ fn failed_server_change_keeps_running_process_and_stop_preserves_policy() -> any
                 view.server_action(((root, Language::Rust), action), cx);
             });
         });
-        ui.wait_for(|view, _| !view.server_info(root, Language::Rust).busy);
+        ui.wait_for(|view, _| !view.server_info(root, Language::Rust).operation.busy);
         ui.frame(|view, _, _| view.server_info(root, Language::Rust))
     };
     assert!(!run(&mut ui, ServerAction::AutoStart(false)).auto_start);
@@ -188,11 +188,12 @@ fn failed_server_change_keeps_running_process_and_stop_preserves_policy() -> any
         let block = source
             .declaration(codeview_model::ByteOffset::new(3))
             .unwrap();
-        crate::symbol_targets::SymbolTarget::declaration((file, document), source, block).unwrap()
+        crate::app::symbol_targets::SymbolTarget::declaration((file, document), source, block)
+            .unwrap()
     });
     ui.cx.update(|cx| {
         ui.view.update(cx, |view, cx| {
-            view.select_symbol(target.clone(), false, cx);
+            view.select_symbol((target.clone(), false), cx);
             assert!(
                 view.symbol_error
                     .as_ref()

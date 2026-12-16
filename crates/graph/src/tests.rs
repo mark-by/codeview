@@ -9,7 +9,8 @@ use crate::{
 };
 
 fn file(path: &str) -> FileId {
-    FileId::new(RootId::from_uuid(Default::default()), path.parse().unwrap())
+    let root = RootId::from_uuid("00000000-0000-0000-0000-000000000000".parse().unwrap());
+    FileId::new(root, path.parse().unwrap())
 }
 
 fn dependency(source: &FileId, target: &FileId) -> DependencyRecord {
@@ -174,6 +175,25 @@ fn collapsed_ancestors_aggregate_external_edges_without_losing_provenance() {
     options.set_file_in_layout(b, true);
     assert_eq!(graph.project(&options), projected);
     assert!(graph.edge(&EdgeId::new(a, 9)).is_some());
+}
+
+#[test]
+fn external_dependency_is_stored_but_not_scheduled_for_resolution() -> Result<(), GraphError> {
+    let source = file("main.rs");
+    let target = file("dep.rs");
+    let id = EdgeId::new(source.clone(), 4);
+    let external = dependency(&source, &target).with_target(DependencyTarget::External);
+    let mut graph = StaticGraph::default();
+    let mut delta = GraphDelta::default();
+    delta.set_file(
+        source,
+        FileGraph::new(ByteSize::new(4), [(4, external.clone())].into()),
+    );
+    graph.apply(GraphRevision::INITIAL, delta)?;
+    assert_eq!(graph.edge(&id), Some(&external));
+    assert_eq!(graph.unresolved(external.specifier()).count(), 0);
+    assert_eq!(graph.dependents(&target).count(), 0);
+    Ok(())
 }
 
 #[test]

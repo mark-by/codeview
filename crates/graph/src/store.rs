@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use codeview_model::{DependencyRecord, DependencyTarget, FileId, GraphRevision};
+use codeview_model::{DependencyRecord, FileId, GraphRevision};
 use thiserror::Error;
 
 use crate::{ByteSize, EdgeId};
@@ -140,21 +140,18 @@ impl StaticGraph {
     }
 
     fn remove_index(&mut self, id: &EdgeId, record: &DependencyRecord) {
-        match record.target() {
-            DependencyTarget::Resolved(target) => unindex(&mut self.incoming, target, id),
-            DependencyTarget::Unresolved => unindex(&mut self.unresolved, record.specifier(), id),
-            DependencyTarget::External => {}
+        match record.workspace_target() {
+            Some(Ok(target)) => unindex(&mut self.incoming, target, id),
+            Some(Err(specifier)) => unindex(&mut self.unresolved, specifier, id),
+            None => {}
         }
     }
 
     fn insert_index(&mut self, id: EdgeId, record: &DependencyRecord) {
-        match record.target() {
-            DependencyTarget::Resolved(target) => self.incoming.entry(target.clone()).or_default(),
-            DependencyTarget::Unresolved => self
-                .unresolved
-                .entry(record.specifier().to_owned())
-                .or_default(),
-            DependencyTarget::External => return,
+        match record.workspace_target() {
+            Some(Ok(target)) => self.incoming.entry(target.clone()).or_default(),
+            Some(Err(specifier)) => self.unresolved.entry(specifier.to_owned()).or_default(),
+            None => return,
         }
         .insert(id);
     }

@@ -1,4 +1,5 @@
 use std::{
+    fmt::Write as _,
     fs,
     path::Path,
     sync::Arc,
@@ -42,7 +43,7 @@ impl Ui {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        Default::default(),
+                        gpui_kit::Point::default(),
                         size(px(1280.), px(900.)),
                     ))),
                     show: false,
@@ -50,7 +51,7 @@ impl Ui {
                 },
                 cx,
                 |window, cx| {
-                    cx.new(|cx| CodeView::new(window, cx, directories, Some(root.to_path_buf())))
+                    cx.new(|cx| CodeView::new((window, cx), directories, Some(root.to_path_buf())))
                 },
             )
             .expect("headless CodeView")
@@ -82,13 +83,16 @@ impl Ui {
     }
 
     fn wait_for(&mut self, ready: impl Fn(&CodeView, &App) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let start = Instant::now();
         loop {
             self.cx.run_until_parked();
             if self.frame(|view, _, cx| ready(view, cx)) {
                 return;
             }
-            assert!(Instant::now() < deadline, "workspace did not become ready");
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "workspace did not become ready"
+            );
             thread::yield_now();
         }
     }
@@ -104,7 +108,7 @@ impl Ui {
                         .expect("файл контекстного меню")
                         .clone();
                     view.open_file_outline((&file, window), cx);
-                })
+                });
             })
             .expect("открытие File Outline");
         self.cx.run_until_parked();
@@ -183,8 +187,8 @@ fn selected_file_symbol_navigation_keeps_outline_and_marks_row() -> anyhow::Resu
                 .find(|file| file.path().as_str() == "main.rs")
                 .expect("выбранный файл")
                 .clone();
-            view.navigate_node(NodeId::File(file), cx);
-        })
+            view.navigate_node(&NodeId::File(file), cx);
+        });
     })?;
     let symbol = ui.symbol_id("main.rs", 0);
 
@@ -227,8 +231,8 @@ fn context_file_import_navigation_ignores_previous_file_selection() -> anyhow::R
                 .find(|file| file.path().as_str() == "util.rs")
                 .expect("другой файл")
                 .clone();
-            view.navigate_node(NodeId::File(file), cx);
-        })
+            view.navigate_node(&NodeId::File(file), cx);
+        });
     })?;
     let import = ui.import_id("main.rs");
 
@@ -256,9 +260,10 @@ fn context_file_import_navigation_ignores_previous_file_selection() -> anyhow::R
 fn large_outline_renders_only_visible_symbol_rows() -> anyhow::Result<()> {
     // Arrange: один файл содержит 128 функций.
     let project = tempfile::tempdir()?;
-    let source = (0..128)
-        .map(|ix| format!("fn function_{ix:03}() {{}}\n"))
-        .collect::<String>();
+    let mut source = String::new();
+    for ix in 0..128 {
+        writeln!(source, "fn function_{ix:03}() {{}}")?;
+    }
     fs::write(project.path().join("large.rs"), source)?;
     let mut ui = Ui::start(project.path(), 1)?;
 

@@ -1,6 +1,6 @@
 use gpui_kit::{Bounds, Modifiers, ScrollDelta, ScrollEvent, point, px, size};
 
-use crate::{
+use crate::canvas::{
     Camera, CanvasDelta, CanvasPoint, CanvasRect,
     interaction::{apply_pinch, apply_scroll},
     surface::local,
@@ -21,10 +21,8 @@ fn shift_scroll_preserves_an_already_horizontal_delta() {
 
     assert!(apply_scroll(
         &mut camera,
-        CanvasPoint::default(),
-        &event,
-        px(16.0),
-        false
+        (CanvasPoint::default(), &event),
+        (px(16.0), false)
     ));
 
     assert_eq!(camera.offset(), CanvasDelta::new(24.0, 0.0));
@@ -43,7 +41,11 @@ fn wheel_and_pinch_zoom_hold_the_point_under_an_inset_pointer_after_pan() {
         delta: ScrollDelta::Pixels(point(px(20.0), px(-12.0))),
         ..Default::default()
     };
-    assert!(apply_scroll(&mut camera, pointer, &pan, px(16.0), false));
+    assert!(apply_scroll(
+        &mut camera,
+        (pointer, &pan),
+        (px(16.0), false)
+    ));
     assert_eq!(camera.offset(), CanvasDelta::new(20.0, -12.0));
     let world = CanvasRect::new(CanvasPoint::new(70.0, 56.0), 0.0, 0.0);
     let wheel = ScrollEvent {
@@ -51,12 +53,16 @@ fn wheel_and_pinch_zoom_hold_the_point_under_an_inset_pointer_after_pan() {
         delta: ScrollDelta::Lines(point(0.0, -1.0)),
         ..Default::default()
     };
-    assert!(apply_scroll(&mut camera, pointer, &wheel, px(16.0), true));
+    assert!(apply_scroll(
+        &mut camera,
+        (pointer, &wheel),
+        (px(16.0), true)
+    ));
     assert!((camera.zoom() - 2.347_021_8).abs() < 0.000_1);
     assert_at_anchor(world, &camera);
 
     assert!(apply_pinch(&mut camera, pointer, 0.25));
-    assert!((camera.zoom() - 2.933_777_2).abs() < 0.000_1);
+    assert!((camera.zoom() - 2.933_777).abs() < 0.000_1);
     assert_at_anchor(world, &camera);
 }
 

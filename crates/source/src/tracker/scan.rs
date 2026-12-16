@@ -4,7 +4,7 @@ use bytes::Bytes;
 use codeview_model::{FileId, RelativePath, RootId};
 use ignore::{IncrementalIgnore, WalkBuilder};
 
-use crate::{FileMetadata, ScanGeneration, SourceError, SourceFile, file::is_code_member};
+use crate::{FileMetadata, ScanGeneration, SourceError, SourceFile};
 
 pub(super) struct ScanContext<'a> {
     root_id: RootId,
@@ -182,7 +182,7 @@ fn read_with_metadata(
         path: absolute.to_path_buf(),
         source,
     })?;
-    if !is_code_member(id.path(), &content) {
+    if !SourceFile::is_code_member(id.path(), &content) {
         return Ok(None);
     }
     let modified = match metadata.modified() {

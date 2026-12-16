@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::{Choice, Detail, Page, ServerEditor, list::text_label};
-use crate::managed_server::Dotnet;
+use crate::app::managed_server::Dotnet;
 
 impl ServerEditor {
     pub(super) fn discover(&mut self, selected: Option<PathBuf>, cx: &Context<'_, Self>) {

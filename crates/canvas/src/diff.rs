@@ -8,6 +8,7 @@ mod tests;
 
 /// Способ показа изменений во всех карточках.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DiffMode {
     /// Рабочая версия с отметками у изменённых строк.
     #[default]
@@ -18,8 +19,21 @@ pub enum DiffMode {
     Split,
 }
 
+impl DiffMode {
+    /// Возвращает соседний режим в цикле переключения версий.
+    #[must_use]
+    pub const fn cycle(self, reverse: bool) -> Self {
+        match (self, reverse) {
+            (Self::Changes, false) | (Self::Split, true) => Self::Unified,
+            (Self::Unified, false) | (Self::Changes, true) => Self::Split,
+            (Self::Split, false) | (Self::Unified, true) => Self::Changes,
+        }
+    }
+}
+
 /// Общие настройки сравнения и локально раскрытые промежутки.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DiffOptions {
     /// Расположение версий в карточке.
     pub mode: DiffMode,
@@ -47,11 +61,19 @@ impl Default for DiffOptions {
 
 /// Блок изменений. Индексы строк начинаются с нуля, конец диапазона не входит в блок.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DiffHunk {
     /// Диапазон базовой версии. Пуст при вставке.
     pub old: Range<usize>,
     /// Диапазон рабочей версии. Пуст при удалении.
     pub new: Range<usize>,
+}
+
+impl DiffHunk {
+    /// Связывает диапазоны строк базовой и рабочей версий.
+    pub const fn from_ranges(old: Range<usize>, new: Range<usize>) -> Self {
+        Self { old, new }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +93,7 @@ impl Comparison {
 
 /// Отметка фрагмента строки.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DiffKind {
     /// Строка одинакова в обеих версиях.
     Equal,
@@ -84,6 +107,7 @@ pub enum DiffKind {
 
 /// Видимая часть логической строки в одной колонке.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DiffCell {
     /// Индекс строки базовой версии с нуля.
     pub old: Option<usize>,
@@ -101,6 +125,7 @@ pub struct DiffCell {
 
 /// Одна экранная строка карточки.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DiffRow {
     /// Заголовок колонок Split.
     Heading,

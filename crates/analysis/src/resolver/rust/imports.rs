@@ -7,6 +7,7 @@ use super::{
     target, use_path,
 };
 
+#[derive(Clone, Copy)]
 pub(super) struct ImportContext<'a> {
     pub(super) source: &'a FileId,
     pub(super) kind: DependencyKind,
@@ -63,7 +64,7 @@ pub(super) fn resolve_import(
                 file_dir: &file_dir,
                 local_dir: &local_dir,
             };
-            within_parent(lookup, scope, &specifier)
+            within_parent(lookup, &scope, &specifier)
         }
         _ => {
             let Some(first_file) = module_file(lookup, crate_dir, first) else {
@@ -114,7 +115,7 @@ struct Scope<'a> {
     local_dir: &'a str,
 }
 
-fn within_parent(lookup: &mut Lookup<'_>, scope: Scope<'_>, specifier: &str) -> Option<FileId> {
+fn within_parent(lookup: &mut Lookup<'_>, scope: &Scope<'_>, specifier: &str) -> Option<FileId> {
     let segments = specifier.split("::");
     let levels = segments.clone().take_while(|part| *part == "super").count();
     let parent = path::ancestors(scope.local_dir).nth(levels)?;

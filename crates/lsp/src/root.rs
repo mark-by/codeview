@@ -10,7 +10,7 @@ use url::Url;
 use crate::LspError;
 
 #[derive(Debug)]
-pub(crate) struct RootEntry {
+pub(super) struct RootEntry {
     id: RootId,
     path: PathBuf,
     uri: Uri,
@@ -27,7 +27,7 @@ impl RootEntry {
             return Err(LspError::InvalidRoot);
         }
         let path = tokio::fs::canonicalize(path).await?;
-        let url = Url::from_directory_path(&path).map_err(|_| LspError::InvalidRoot)?;
+        let url = Url::from_directory_path(&path).map_err(|()| LspError::InvalidRoot)?;
         let uri = parse_uri(&url)?;
         Ok(Self {
             id,
@@ -45,7 +45,7 @@ impl RootEntry {
         &self.path
     }
 
-    pub(crate) fn uri(&self) -> &Uri {
+    pub(crate) const fn uri(&self) -> &Uri {
         &self.uri
     }
 
@@ -67,7 +67,7 @@ impl RootEntry {
         }
         let path = file.path().resolve(&self.path);
         let url = Url::from_file_path(&path)
-            .map_err(|_| LspError::InvalidWorkspacePath(path.display().to_string()))?;
+            .map_err(|()| LspError::InvalidWorkspacePath(path.display().to_string()))?;
         parse_uri(&url)
     }
 
@@ -77,10 +77,9 @@ impl RootEntry {
         }
         let path = url
             .to_file_path()
-            .map_err(|_| invalid_uri(url, "file URL cannot be converted to a path"))?;
-        let relative = match path.strip_prefix(&self.path) {
-            Ok(relative) => relative,
-            Err(_) => return Ok(None),
+            .map_err(|()| invalid_uri(url, "file URL cannot be converted to a path"))?;
+        let Ok(relative) = path.strip_prefix(&self.path) else {
+            return Ok(None);
         };
         let relative = relative
             .to_str()
@@ -91,7 +90,7 @@ impl RootEntry {
     }
 }
 
-pub(crate) fn parse_uri(url: &Url) -> Result<Uri, LspError> {
+pub(super) fn parse_uri(url: &Url) -> Result<Uri, LspError> {
     url.as_str()
         .parse::<Uri>()
         .map_err(|error| invalid_uri(url, &error.to_string()))

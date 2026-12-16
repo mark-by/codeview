@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use std::path::Path;
 
-use crate::indexing::Rules;
+use crate::app::indexing::Rules;
 
 use super::super::shell::CodeView;
 

@@ -18,7 +18,10 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenuItem},
     switch::Switch,
 };
-use gpui_kit::*;
+use gpui_kit::{
+    App, AppContext, Context, Div, Entity, IntoElement, ParentElement, Styled, Window, div, px,
+    rems,
+};
 
 use super::shell::CodeView;
 
@@ -47,6 +50,7 @@ fn setting_row(label: &'static str, control: impl IntoElement, cx: &App) -> Div 
         .child(div().flex_shrink_0().child(control))
 }
 
+#[derive(Clone, Copy)]
 struct DisplayFilterControl {
     id: &'static str,
     label: &'static str,
@@ -81,7 +85,7 @@ impl CodeView {
         (root, window): (codeview_model::RootId, &mut Window),
         cx: &mut Context<'_, Self>,
     ) {
-        self.root_action((root, crate::roots::RootAction::Servers), cx);
+        self.root_action((root, crate::app::roots::RootAction::Servers), cx);
         self.show_settings(Some(SettingsTarget::Servers), (window, cx));
     }
 
@@ -113,9 +117,8 @@ impl CodeView {
             self.focus_handle.focus(window, cx);
         }
         let owner = cx.entity();
-        let canvas = self.canvas.clone();
         let settings = cx.new(|cx| {
-            let mut view = view::SettingsView::new(owner, canvas, cx);
+            let mut view = view::SettingsView::new(&owner, &self.canvas, cx);
             match target {
                 Some(SettingsTarget::Servers) => view.show_servers(),
                 Some(SettingsTarget::Indexing) => view.show_indexing(None),
@@ -130,10 +133,9 @@ impl CodeView {
         let panel_width = rems(46.)
             .to_pixels(rem_size)
             .min(window.viewport_size().width);
-        let panel_height = rems(39.).to_pixels(rem_size).min(
-            (window.viewport_size().height - rems(4.).to_pixels(rem_size))
-                .max(rems(1.).to_pixels(rem_size)),
-        );
+        let available =
+            f32::from(window.viewport_size().height) - f32::from(rems(4.).to_pixels(rem_size));
+        let panel_height = px(available).clamp(rem_size, rems(39.).to_pixels(rem_size));
         window.open_dialog(cx, move |dialog, _, cx| {
             let settings = settings.clone();
             dialog
@@ -157,7 +159,7 @@ impl CodeView {
             .disabled(!ready)
             .on_change(move |visible, _, cx| {
                 canvas.update(cx, |canvas, cx| {
-                    canvas.set_dependencies_visible(*visible, cx)
+                    canvas.set_dependencies_visible(*visible, cx);
                 });
             })
     }

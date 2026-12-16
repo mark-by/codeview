@@ -8,7 +8,7 @@ use codeview_model::FileId;
 use super::VisibleRoute;
 use crate::CanvasRect;
 
-fn strength_order(route: &VisibleRoute<'_>) -> (Reverse<(usize, usize)>, usize) {
+const fn strength_order(route: &VisibleRoute<'_>) -> (Reverse<(usize, usize)>, usize) {
     (Reverse(route.strength), route.position)
 }
 

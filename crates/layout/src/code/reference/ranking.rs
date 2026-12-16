@@ -2,7 +2,7 @@ use std::{borrow::Cow, cmp::Reverse, collections::BTreeMap};
 
 use codeview_graph::NodeId;
 
-use crate::geometry::Dimensions;
+use crate::Dimensions;
 
 use super::super::{
     dependency_groups::ExternalLinks,
@@ -61,11 +61,11 @@ impl<'a> Siblings<'a> {
         for (&(source, target), &weight) in &links {
             if let Some(card) = nodes.get_mut(source) {
                 card.outgoing.push(target);
-                card.incidence += 7 * weight;
+                card.incidence = card.incidence.saturating_add(weight.saturating_mul(7));
             }
             if let Some(card) = nodes.get_mut(target) {
                 card.incoming.push(source);
-                card.incidence += 3 * weight;
+                card.incidence = card.incidence.saturating_add(weight.saturating_mul(3));
                 if weight > links.get(&(target, source)).copied().unwrap_or_default() {
                     card.predecessors.push(source);
                 }

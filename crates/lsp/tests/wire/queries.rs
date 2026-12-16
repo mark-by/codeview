@@ -1,4 +1,4 @@
-use crate::support::{Fixture, assert_success_locations};
+use super::support::{Fixture, success_locations};
 use codeview_lsp::{Language, LspError, OpenDocument, PositionEncoding, QueryKind, QueryStatus};
 use codeview_model::{
     ByteOffset, ExternalLocation, FileId, Location, RelativePath, RootRevision, SourceLocation,
@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 async fn navigation_and_hierarchy_methods_map_to_locations() {
-    let fixture = Fixture::new("full").await;
+    let fixture = Fixture::new("full").await.expect("сервер");
     let session = fixture
         .client
         .connect(fixture.root_id, Language::Rust)
@@ -39,7 +39,7 @@ async fn navigation_and_hierarchy_methods_map_to_locations() {
             .query(query.clone(), &CancellationToken::new())
             .await;
         assert_eq!(outcome.context().query_id(), query.query_id());
-        let locations = assert_success_locations(&outcome);
+        let locations = success_locations(&outcome).expect("ответ");
         assert!(outcome.call_sites().iter().all(Vec::is_empty));
         assert_eq!(locations.len(), expected_len, "query kind {kind:?}");
         let target = if external {
@@ -68,25 +68,27 @@ async fn navigation_and_hierarchy_methods_map_to_locations() {
 
 #[tokio::test]
 async fn incoming_call_sites_use_the_callers_external_document() {
-    let fixture = Fixture::new("utf16").await;
+    let fixture = Fixture::new("utf16").await.expect("сервер");
     let external = fixture.external_url.to_file_path().unwrap();
     tokio::fs::write(external, CALLER).await.unwrap();
 
-    let outcome = call_query(&fixture, QueryKind::Callers).await;
+    let outcome = call_query(&fixture, QueryKind::Callers)
+        .await
+        .expect("запрос");
 
     let location = |start| {
         SourceLocation::External(ExternalLocation::new(
             fixture.external_url.clone(),
-            name(start),
+            name(start).expect("диапазон"),
         ))
     };
-    assert_eq!(assert_success_locations(&outcome), &[location(3)]);
+    assert_eq!(success_locations(&outcome).expect("ответ"), &[location(3)]);
     assert_eq!(outcome.call_sites(), &[vec![location(15), location(22)]]);
 }
 
 #[tokio::test]
 async fn outgoing_call_sites_use_the_prepared_item_not_the_query_or_callee() {
-    let fixture = Fixture::new("utf16").await;
+    let fixture = Fixture::new("utf16").await.expect("сервер");
     let caller_path = "src/lib.rs.caller";
     let caller = FileId::new(fixture.root_id, RelativePath::new(caller_path).unwrap());
     tokio::fs::create_dir(fixture.root.join("src"))
@@ -96,59 +98,70 @@ async fn outgoing_call_sites_use_the_prepared_item_not_the_query_or_callee() {
         .await
         .unwrap();
 
-    let outcome = call_query(&fixture, QueryKind::Callees).await;
+    let outcome = call_query(&fixture, QueryKind::Callees)
+        .await
+        .expect("запрос");
 
-    let destination = SourceLocation::Workspace(Location::new(fixture.file, name(3)));
-    let site = |start| SourceLocation::Workspace(Location::new(caller.clone(), name(start)));
-    assert_eq!(assert_success_locations(&outcome), &[destination]);
+    let destination =
+        SourceLocation::Workspace(Location::new(fixture.file, name(3).expect("диапазон")));
+    let site = |start| {
+        SourceLocation::Workspace(Location::new(
+            caller.clone(),
+            name(start).expect("диапазон"),
+        ))
+    };
+    assert_eq!(success_locations(&outcome).expect("ответ"), &[destination]);
     assert_eq!(outcome.call_sites(), &[vec![site(15), site(22)]]);
 }
 
 const CALLER: &str = "fn two() {😀 one(); one(); }";
 
-fn name(start: u32) -> TextRange {
-    TextRange::new(ByteOffset::new(start), ByteOffset::new(start + 3)).unwrap()
+fn name(start: u32) -> Option<TextRange> {
+    let end = start.checked_add(3)?;
+    TextRange::new(ByteOffset::new(start), ByteOffset::new(end)).ok()
 }
 
 #[tokio::test]
 async fn invalid_incoming_call_site_fails_instead_of_returning_partial_success() {
-    let fixture = Fixture::new("utf16").await;
-    let outcome = call_query(&fixture, QueryKind::Callers).await;
+    let fixture = Fixture::new("utf16").await.expect("сервер");
+    let outcome = call_query(&fixture, QueryKind::Callers)
+        .await
+        .expect("запрос");
     assert!(
         matches!(outcome.status(), QueryStatus::Failed(LspError::Position(_))),
         "{outcome:?}"
     );
 }
 
-async fn call_query(fixture: &Fixture, kind: QueryKind) -> codeview_lsp::QueryOutcome {
+async fn call_query(
+    fixture: &Fixture,
+    kind: QueryKind,
+) -> Result<codeview_lsp::QueryOutcome, LspError> {
     let session = fixture
         .client
         .connect(fixture.root_id, Language::Rust)
-        .await
-        .expect("connect");
+        .await?;
     session
         .open(OpenDocument::new(
             fixture.file.clone(),
             "fn one() {}\n".into(),
             RootRevision::new(1),
         ))
-        .await
-        .expect("didOpen");
+        .await?;
     let outcome = session
         .query(fixture.query(kind, 1), &CancellationToken::new())
         .await;
-    session.close(&fixture.file).await.expect("didClose");
+    session.close(&fixture.file).await?;
     fixture
         .client
         .shutdown(fixture.root_id, Language::Rust)
-        .await
-        .expect("shutdown");
-    outcome
+        .await?;
+    Ok(outcome)
 }
 
 #[tokio::test]
 async fn negotiated_utf16_round_trips_emoji_position() {
-    let fixture = Fixture::new("utf16").await;
+    let fixture = Fixture::new("utf16").await.expect("сервер");
     let session = fixture
         .client
         .connect(fixture.root_id, Language::Rust)
@@ -170,14 +183,12 @@ async fn negotiated_utf16_round_trips_emoji_position() {
         .query(QueryKind::Definition, 1)
         .with_offset(codeview_model::ByteOffset::new(7));
     let outcome = session.query(query, &CancellationToken::new()).await;
-    let locations = assert_success_locations(&outcome);
-    match &locations[0] {
-        SourceLocation::Workspace(location) => {
-            assert_eq!(location.range().start().get(), 7);
-            assert_eq!(location.range().end().get(), 7);
-        }
-        other => panic!("expected workspace location, got {other:?}"),
-    }
+    let locations = success_locations(&outcome).expect("ответ");
+    let Some(SourceLocation::Workspace(location)) = locations.first() else {
+        panic!("Ожидалась локальная позиция, получены {locations:?}");
+    };
+    assert_eq!(location.range().start().get(), 7);
+    assert_eq!(location.range().end().get(), 7);
     session.close(&fixture.file).await.expect("didClose");
     fixture
         .client
@@ -188,7 +199,7 @@ async fn negotiated_utf16_round_trips_emoji_position() {
 
 #[tokio::test]
 async fn already_cancelled_query_does_not_emit_request() {
-    let fixture = Fixture::new("full").await;
+    let fixture = Fixture::new("full").await.expect("сервер");
     let session = fixture
         .client
         .connect(fixture.root_id, Language::Rust)
@@ -218,7 +229,7 @@ async fn already_cancelled_query_does_not_emit_request() {
 
 #[tokio::test]
 async fn unopened_document_returns_failed_outcome() {
-    let fixture = Fixture::new("full").await;
+    let fixture = Fixture::new("full").await.expect("сервер");
     let session = fixture
         .client
         .connect(fixture.root_id, Language::Rust)

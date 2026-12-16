@@ -1,10 +1,14 @@
 use std::cmp::Reverse;
 
 use codeview_graph::{FolderId, NodeId};
-use gpui_kit::{component::ActiveTheme, *};
+use gpui_kit::{
+    Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Role, SharedString, Size, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+    component::ActiveTheme, div, px, rems, size,
+};
 use rstar::{RTree, primitives::Rectangle};
 
-use crate::{
+use crate::canvas::{
     CanvasPoint, CanvasRect, CanvasTool, CanvasView, RenderNode,
     index::envelope,
     node::{HEADER_REMS, label_size, label_width, render_label},
@@ -47,12 +51,16 @@ pub(super) fn render(view: &CanvasView, window: &Window, cx: &Context<'_, Canvas
                 .left(px(bounds.origin().x()))
                 .top(px(bounds.origin().y()))
                 .w(px(bounds.width()));
-            match node.id() {
-                NodeId::Folder(folder) => {
+            match node.id().try_file() {
+                Err(folder) => {
                     let parts = title.split_inclusive('/');
                     let count = parts.clone().count();
                     let text = div().flex().children(parts.enumerate().map(|(i, part)| {
-                        folder_target(div().child(part.to_owned()), (folder, count - i - 1), cx)
+                        folder_target(
+                            div().child(part.to_owned()),
+                            (folder, count.saturating_sub(i).saturating_sub(1)),
+                            cx,
+                        )
                     }));
                     let header = label.bg(theme.secondary).child(render_label(
                         node,
@@ -61,7 +69,7 @@ pub(super) fn render(view: &CanvasView, window: &Window, cx: &Context<'_, Canvas
                     ));
                     header.child(folder_toggle(folder, node.is_collapsed(), cx))
                 }
-                NodeId::File(_) => label
+                Ok(_) => label
                     .h(px(bounds.height()))
                     .flex()
                     .items_center()
@@ -127,7 +135,10 @@ fn folder_target(
                 .as_ref()
                 .map(|scene| scene.label_target(&folder, from_end))
             {
-                canvas.press_node(crate::interaction::NodePress::new(target, event, cx), cx);
+                canvas.press_node(
+                    crate::canvas::interaction::NodePress::new(target, event, cx),
+                    cx,
+                );
                 window.prevent_default();
             }
         }),
@@ -143,15 +154,13 @@ fn label_title(node: &RenderNode) -> SharedString {
 }
 
 fn label_opacity(node: &RenderNode, rem: Pixels) -> f32 {
-    match node.id() {
-        NodeId::Folder(_) => 1.0,
-        NodeId::File(_) => {
-            // Ширина на экране важнее масштаба камеры и длины имени.
-            let width_rems = node.bounds().width() / f32::from(rem);
-            let fade_rems = if node.is_selected() { 1.0 } else { 2.0 };
-            ((width_rems - 0.5) / fade_rems).clamp(0.0, 1.0)
-        }
+    if node.id().folder().is_some() {
+        return 1.0;
     }
+    // Ширина на экране важнее масштаба камеры и длины имени.
+    let width_rems = node.bounds().width() / f32::from(rem);
+    let fade_rems = if node.is_selected() { 1.0 } else { 2.0 };
+    ((width_rems - 0.5) / fade_rems).clamp(0.0, 1.0)
 }
 
 fn label_bounds(node: &RenderNode, viewport: CanvasRect, extent: Size<f32>) -> Option<CanvasRect> {
@@ -164,22 +173,21 @@ fn label_bounds(node: &RenderNode, viewport: CanvasRect, extent: Size<f32>) -> O
     let x = frame.origin().x() + inset;
     let y = frame.origin().y() + inset;
     let above = frame.origin().y() - height;
-    let anchor = match node.id() {
-        NodeId::Folder(_) => CanvasPoint::new(x, above),
-        NodeId::File(_) => {
-            let inside_x = x.max(viewport.origin().x());
-            if inside_x + width <= (frame.right() - inset).min(viewport.right())
-                && y + height <= frame.bottom() - inset
-            {
-                CanvasPoint::new(inside_x, y)
-            } else {
-                let center_x = frame.center().x() - width * 0.5;
-                let left = viewport.origin().x();
-                CanvasPoint::new(
-                    center_x.clamp(left, left + (viewport.width() - width)),
-                    above,
-                )
-            }
+    let anchor = if node.id().folder().is_some() {
+        CanvasPoint::new(x, above)
+    } else {
+        let inside_x = x.max(viewport.origin().x());
+        if inside_x + width <= (frame.right() - inset).min(viewport.right())
+            && y + height <= frame.bottom() - inset
+        {
+            CanvasPoint::new(inside_x, y)
+        } else {
+            let center_x = width.mul_add(-0.5, frame.center().x());
+            let left = viewport.origin().x();
+            CanvasPoint::new(
+                center_x.clamp(left, left + (viewport.width() - width)),
+                above,
+            )
         }
     };
     let bounds = CanvasRect::new(anchor, width, height);
@@ -193,7 +201,7 @@ fn resolve<T>(
     (viewport, rem, show_file_names): (CanvasRect, Pixels, bool),
     measure: impl Fn(&RenderNode) -> (T, Pixels),
 ) -> Vec<Label<'_, T>> {
-    let height = f32::from(rem * HEADER_REMS);
+    let height = f32::from(rem) * HEADER_REMS;
     let mut candidates: Vec<_> = nodes
         .iter()
         .filter_map(|node| {
@@ -246,14 +254,14 @@ mod tests {
     use super::{Label, resolve};
     use crate::{CanvasPoint, CanvasRect, NodeDetail, RenderNode, Viewport};
     use codeview_graph::{FolderId, NodeId};
-    use codeview_model::{FileId, RootId};
+    use codeview_model::FileId;
     use gpui_kit::px;
     use std::sync::Arc;
 
     fn node(path: &str, x: f32, zoom: f32) -> RenderNode {
-        let root = RootId::from_uuid(Default::default());
+        let root = crate::canvas::test_root();
         let path_id = path.parse().expect("valid fixture path");
-        let id = if path.ends_with(".rs") {
+        let id = if path.rsplit_once('.').is_some_and(|(_, ext)| ext == "rs") {
             NodeId::File(FileId::new(root, path_id))
         } else {
             NodeId::Folder(FolderId::new(root, path_id))

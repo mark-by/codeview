@@ -33,11 +33,11 @@ impl Profile {
 pub(super) fn lex(source: &str, path: Option<&str>, classes: &mut [SyntaxClass]) {
     let profile = Profile::for_path(path);
     let bytes = source.as_bytes();
-    let mut index = 0;
+    let mut index = 0_usize;
     while let Some(&byte) = bytes.get(index) {
         let start = index;
         let class = if matches!(byte, b'\n' | b'\r') {
-            index += 1;
+            index = index.saturating_add(1);
             SyntaxClass::PLAIN
         } else if let Some((end, class)) = comment_end(bytes, index, profile) {
             index = end;
@@ -52,10 +52,12 @@ pub(super) fn lex(source: &str, path: Option<&str>, classes: &mut [SyntaxClass])
             index = identifier_end(source, index);
             identifier_class(source.get(start..index).unwrap_or_default(), source, index)
         } else {
-            index += source
-                .get(index..)
-                .and_then(|tail| tail.chars().next())
-                .map_or(1, char::len_utf8);
+            index = index.saturating_add(
+                source
+                    .get(index..)
+                    .and_then(|tail| tail.chars().next())
+                    .map_or(1, char::len_utf8),
+            );
             SyntaxClass::PLAIN
         };
         if let Some(range) = classes.get_mut(start..index) {
@@ -88,12 +90,12 @@ fn comment_end(bytes: &[u8], index: usize, profile: Profile) -> Option<(usize, S
 }
 
 fn number_end(bytes: &[u8], start: usize) -> usize {
-    let mut end = start + 1;
+    let mut end = start.saturating_add(1);
     while bytes
         .get(end)
         .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_'))
     {
-        end += 1;
+        end = end.saturating_add(1);
     }
     end
 }
@@ -132,37 +134,37 @@ fn string_end(bytes: &[u8], start: usize, delimiter: StringDelimiter) -> usize {
 }
 
 fn triple_string_end(bytes: &[u8], start: usize, quote: u8) -> usize {
-    let mut index = start + 3;
+    let mut index = start.saturating_add(3);
     while bytes.get(index).is_some() {
         if starts_with(bytes, index, &[quote, quote, quote]) {
-            return index + 3;
+            return index.saturating_add(3);
         }
-        index += 1;
+        index = index.saturating_add(1);
     }
     bytes.len()
 }
 
 fn single_string_end(bytes: &[u8], start: usize, quote: u8) -> usize {
     let multiline = quote == b'`';
-    let mut index = start + 1;
+    let mut index = start.saturating_add(1);
     while let Some(&byte) = bytes.get(index) {
         match byte {
             b'\n' if !multiline => return index,
-            b'\\' if !multiline => index = (index + 2).min(bytes.len()),
-            byte if byte == quote => return index + 1,
-            _ => index += 1,
+            b'\\' if !multiline => index = index.saturating_add(2).min(bytes.len()),
+            byte if byte == quote => return index.saturating_add(1),
+            _ => index = index.saturating_add(1),
         }
     }
     bytes.len()
 }
 
 fn block_comment_end(bytes: &[u8], start: usize) -> usize {
-    let mut index = start + 2;
+    let mut index = start.saturating_add(2);
     while bytes.get(index).is_some() {
         if starts_with(bytes, index, b"*/") {
-            return index + 2;
+            return index.saturating_add(2);
         }
-        index += 1;
+        index = index.saturating_add(1);
     }
     bytes.len()
 }
@@ -173,7 +175,7 @@ fn line_end(bytes: &[u8], start: usize) -> usize {
         .unwrap_or_default()
         .iter()
         .position(|byte| *byte == b'\n')
-        .map_or(bytes.len(), |offset| start + offset)
+        .map_or(bytes.len(), |offset| start.saturating_add(offset))
 }
 
 fn is_identifier_start(source: &str, index: usize) -> bool {
@@ -192,7 +194,7 @@ fn identifier_end(source: &str, start: usize) -> usize {
         if !(character == '_' || character == '$' || character.is_alphanumeric()) {
             break;
         }
-        end = start + offset + character.len_utf8();
+        end = start.saturating_add(offset.saturating_add(character.len_utf8()));
     }
     end
 }
@@ -208,7 +210,9 @@ fn identifier_class(identifier: &str, source: &str, end: usize) -> SyntaxClass {
     let next = rest.iter().enumerate().find(|(_, byte)| **byte != b' ');
     match next {
         Some((_, b'(')) => SyntaxClass::FUNCTION,
-        Some((offset, b'!')) if rest.get(offset + 1) != Some(&b'=') => SyntaxClass::MACRO,
+        Some((offset, b'!')) if rest.get(offset.saturating_add(1)) != Some(&b'=') => {
+            SyntaxClass::MACRO
+        }
         _ => SyntaxClass::PLAIN,
     }
 }

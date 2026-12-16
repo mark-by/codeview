@@ -57,7 +57,7 @@ impl CanvasView {
         };
         let visibility = note.visibility.clone();
         self.state.expansion_mut().clear();
-        for folder in note.files.iter().flat_map(crate::scene::folders) {
+        for folder in note.files.iter().flat_map(crate::canvas::scene::folders) {
             self.state.expansion_mut().expand(folder);
         }
         self.state

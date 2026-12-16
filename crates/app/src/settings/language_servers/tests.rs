@@ -100,7 +100,7 @@ fn with_server_settings(
             cx,
             |window, cx| {
                 cx.new(|cx| {
-                    let mut view = CodeView::new(window, cx, dirs, None);
+                    let mut view = CodeView::new((window, cx), dirs, None);
                     view.settings = Some(WorkspaceSettings::new(root));
                     view.servers.insert(Language::CSharp, state.clone());
                     view.servers.insert(Language::Python, state);

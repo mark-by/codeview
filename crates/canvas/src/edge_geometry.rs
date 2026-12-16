@@ -1,17 +1,18 @@
+use num_traits::AsPrimitive;
 use std::{collections::BTreeMap, sync::Arc};
 
 use codeview_graph::{NodeId, Projection};
 use codeview_layout::LayoutSnapshot;
 use codeview_model::{FileId, TextRange};
 
-use crate::{
+use crate::canvas::{
     Camera, CanvasPoint, CanvasRect, RenderEdge, SourceExcerpt,
     card_source::{EditColumns, edit_row_center},
 };
 
 #[cfg(test)]
 mod column_tests;
-pub(crate) mod crowd;
+pub(super) mod crowd;
 #[cfg(test)]
 mod diff_tests;
 mod lanes;
@@ -55,21 +56,22 @@ impl Anchor {
         let Some(anchor) = anchor else {
             return CanvasPoint::new(edge, card.center().y());
         };
-        let (x, row) = if let Some(columns) = columns {
+        let (x, row) = columns.map_or((edge, anchor.display), |columns| {
             let (column, row) = columns.position(anchor.logical);
-            let width = card.width() / columns.count() as f32;
-            let boundary = column + usize::from(outgoing);
-            (card.origin().x() + boundary as f32 * width, row)
-        } else {
-            (edge, anchor.display)
-        };
+            let width = card.width() / AsPrimitive::<f32>::as_(columns.count());
+            let boundary = column.saturating_add(usize::from(outgoing));
+            (
+                width.mul_add(AsPrimitive::<f32>::as_(boundary), card.origin().x()),
+                row,
+            )
+        });
         CanvasPoint::new(x, card.origin().y() + edit_row_center(row))
     }
 }
 
 /// Мировая геометрия связей, общая для всех положений камеры одной раскладки.
 #[derive(Debug)]
-pub(crate) struct EdgeGeometry {
+pub(super) struct EdgeGeometry {
     source: NodeId,
     target: NodeId,
     world: EdgeCurve,
@@ -98,12 +100,10 @@ impl EdgeGeometry {
     ) -> Vec<Self> {
         let mut edges = Vec::new();
         let anchors = |node: &NodeId, card: CanvasRect| {
-            let data = match node {
-                NodeId::File(file) => sources
-                    .and_then(|sources| sources.get(file))
-                    .map(|source| (source, diff.get(file).map(AsRef::as_ref))),
-                NodeId::Folder(_) => None,
-            };
+            let data = node.file().and_then(|file| {
+                let source = sources?.get(file)?;
+                Some((source, diff.get(file).map(AsRef::as_ref)))
+            });
             let columns = match data {
                 Some((source, None)) => {
                     Some(EditColumns::from_width(source.lines().len(), card.width()))
@@ -131,7 +131,8 @@ impl EdgeGeometry {
                     source_anchor(source_range),
                     target_range.and_then(target_anchor),
                 );
-                *rows.entry(key).or_insert(0) += 1;
+                let count = rows.entry(key).or_insert(0_usize);
+                *count = count.saturating_add(1);
             }
             for ((source_row, target_row), count) in rows {
                 let endpoints = [
@@ -174,7 +175,7 @@ impl EdgeGeometry {
         ]
     }
 
-    pub(super) fn polygon(&self) -> [CanvasPoint; 4] {
+    pub(super) const fn polygon(&self) -> [CanvasPoint; 4] {
         let [a, d] = self.world.endpoints();
         let [b, c] = self.world.controls;
         [a, b, c, d]
@@ -201,10 +202,8 @@ impl EdgeGeometry {
         [&self.source, &self.target]
             .into_iter()
             .zip(self.cards)
-            .filter_map(move |(node, card)| match node {
-                NodeId::File(file) if card.intersects(viewport) => Some(file),
-                NodeId::File(_) | NodeId::Folder(_) => None,
-            })
+            .filter(move |(_, card)| card.intersects(viewport))
+            .filter_map(|(node, _)| node.file())
     }
 
     pub(super) fn touches_file(&self, file: &FileId) -> bool {
@@ -278,7 +277,7 @@ impl EdgeGeometry {
     }
 }
 
-pub(crate) struct EdgeFrame<'a> {
+pub(super) struct EdgeFrame<'a> {
     pub(super) camera: &'a Camera,
     pub(super) viewport: CanvasRect,
     pub(super) ordinary_limit: usize,
@@ -309,10 +308,10 @@ const ARROW_LENGTH: f32 = 8.0;
 // Минимальная длина читаемой стрелки.
 const MIN_ARROW_LENGTH: f32 = 5.0;
 const MAX_MITER: f32 = 4.0;
-pub(crate) const EDGE_SCREEN_MARGIN: f32 = ARROW_LENGTH + MAX_MITER * MAX_STROKE * 0.5;
+pub(super) const EDGE_SCREEN_MARGIN: f32 = ARROW_LENGTH + MAX_MITER * MAX_STROKE * 0.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum EdgeCoverage {
+pub(super) enum EdgeCoverage {
     Sampled([f32; 5]),
     SelectedFile,
 }
@@ -446,17 +445,21 @@ impl EdgeCurve {
     }
 
     fn samples(&self) -> [CanvasPoint; 5] {
-        let [a, d] = self.endpoints;
-        let [b, c] = self.controls;
+        let [start, end] = self.endpoints;
+        let [first, last] = self.controls;
         let between = |t: f32| {
             let u = 1.0 - t;
             let [wa, wb, wc, wd] = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+            let coordinate = |a, b, c, d| {
+                let head = wb.mul_add(b, wa * a);
+                wd.mul_add(d, wc.mul_add(c, head))
+            };
             CanvasPoint::new(
-                wa * a.x() + wb * b.x() + wc * c.x() + wd * d.x(),
-                wa * a.y() + wb * b.y() + wc * c.y() + wd * d.y(),
+                coordinate(start.x(), first.x(), last.x(), end.x()),
+                coordinate(start.y(), first.y(), last.y(), end.y()),
             )
         };
-        [a, between(0.25), between(0.5), between(0.75), d]
+        [start, between(0.25), between(0.5), between(0.75), end]
     }
 
     fn hull(&self) -> CanvasRect {
@@ -490,30 +493,26 @@ fn controls([start, end]: [CanvasPoint; 2], bend: f32, back_cap: f32) -> [Canvas
     ]
 }
 
-pub(crate) fn padded(bounds: CanvasRect, amount: f32) -> CanvasRect {
+pub(super) fn padded(bounds: CanvasRect, amount: f32) -> CanvasRect {
     CanvasRect::new(
         CanvasPoint::new(bounds.origin().x() - amount, bounds.origin().y() - amount),
-        bounds.width() + 2.0 * amount,
-        bounds.height() + 2.0 * amount,
+        amount.mul_add(2.0, bounds.width()),
+        amount.mul_add(2.0, bounds.height()),
     )
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub(super) mod tests {
     mod fairness;
 
     use codeview_graph::{FolderId, NodeId};
-    use codeview_model::{FileId, RootId, SymbolId};
+    use codeview_model::{FileId, SymbolId};
 
     use super::{
         BACK_HANDLE, Camera, CanvasPoint, CanvasRect, EdgeCurve, EdgeFrame, EdgeGeometry, controls,
         stroke_width,
     };
-    use crate::{CanvasDelta, Selection, index::IndexedEdges};
-
-    fn test_root() -> RootId {
-        RootId::from_uuid(Default::default())
-    }
+    use crate::canvas::{CanvasDelta, Selection, index::IndexedEdges, test_root};
 
     fn backwards_edge(start: CanvasPoint, end: CanvasPoint, count: usize) -> EdgeGeometry {
         let root = test_root();
@@ -531,11 +530,11 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn focused_long_edge() -> crate::RenderEdge {
+    pub(in crate::canvas) fn focused_long_edge() -> crate::RenderEdge {
         focused_long_edge_with_display(&crate::DisplayFilters::default())
     }
 
-    pub(crate) fn focused_long_edge_with_display(
+    pub(in crate::canvas) fn focused_long_edge_with_display(
         display: &crate::DisplayFilters,
     ) -> crate::RenderEdge {
         let mut edge = backwards_edge(
@@ -677,7 +676,7 @@ pub(crate) mod tests {
         let moved = EdgeFrame::new(&camera, viewport, 0);
         assert_eq!(edges.visible(&moved, &Selection::default()), []);
         let (_, outgoing) = edges
-            .paint_route(route.route, &moved, route.geometry.route_ink())
+            .paint_route((route.route, route.geometry.route_ink()), &moved)
             .expect("уходящий маршрут всё ещё пересекает viewport");
         assert_eq!(
             outgoing.endpoints(),
@@ -895,7 +894,7 @@ pub(crate) mod tests {
     #[test]
     fn file_focus_restores_a_thinned_incoming_dependency_and_hides_other_routes() {
         let file = FileId::new(
-            RootId::from_uuid(Default::default()),
+            test_root(),
             "target.rs".parse().expect("путь выбранного файла"),
         );
         let target = NodeId::File(file.clone());
@@ -927,7 +926,7 @@ pub(crate) mod tests {
     }
 
     fn dense_overview() -> (IndexedEdges, Camera, CanvasRect, [NodeId; 10]) {
-        let root = RootId::from_uuid(Default::default());
+        let root = test_root();
         dense_overview_with_target(NodeId::Folder(FolderId::new(
             root,
             "target".parse().expect("папка target"),
@@ -940,7 +939,7 @@ pub(crate) mod tests {
         let edge = |source: &str, y| {
             let mut edge = backwards_edge(CanvasPoint::new(0.0, y), CanvasPoint::new(1000.0, y), 1);
             edge.source = NodeId::Folder(FolderId::new(
-                RootId::from_uuid(Default::default()),
+                test_root(),
                 source.parse().expect("имя папки"),
             ));
             edge
@@ -950,7 +949,8 @@ pub(crate) mod tests {
             .zip(dense)
             .map(|(y, name)| {
                 let mut route = edge(name, f32::from(y) * 8.0);
-                route.world.controls[0].x += f32::from(y - 10) * 600.0;
+                let control = &mut route.world.controls[0];
+                control.x = (f32::from(y) - 10.0).mul_add(600.0, control.x);
                 route
             })
             .chain([edge("isolated", 30_000.0)])

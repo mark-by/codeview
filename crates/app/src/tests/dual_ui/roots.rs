@@ -33,8 +33,10 @@ fn applying_exclusions_to_one_root_keeps_the_other_root_and_its_index() -> anyho
     });
     ui.cx.update(|cx| {
         ui.view.update(cx, |view, cx| {
-            let mut draft =
-                crate::indexing::Rules::from_settings(view.settings.as_ref().unwrap(), first_id);
+            let mut draft = crate::app::indexing::Rules::from_settings(
+                view.settings.as_ref().unwrap(),
+                first_id,
+            );
             draft.patterns.push("generated/**".into());
             view.apply_indexing((first_id, draft), cx)
                 .expect("запустить анализ первой папки");
@@ -50,19 +52,18 @@ fn applying_exclusions_to_one_root_keeps_the_other_root_and_its_index() -> anyho
         })
     });
     ui.frame(|view, _, _| {
-        assert!(
-            view.settings
-                .as_ref()
-                .unwrap()
-                .excluded_patterns(first_id)
-                .is_empty()
+        assert_eq!(
+            view.settings.as_ref().unwrap().excluded_patterns(first_id),
+            [] as [&str; 0]
         );
         assert_eq!(view.documents.len(), 4);
     });
     ui.cx.update(|cx| {
         ui.view.update(cx, |view, cx| {
-            let mut rules =
-                crate::indexing::Rules::from_settings(view.settings.as_ref().unwrap(), second_id);
+            let mut rules = crate::app::indexing::Rules::from_settings(
+                view.settings.as_ref().unwrap(),
+                second_id,
+            );
             rules.patterns.push("generated/**".into());
             view.apply_indexing((second_id, rules), cx)
                 .expect("применить маску");
@@ -85,7 +86,7 @@ fn applying_exclusions_to_one_root_keeps_the_other_root_and_its_index() -> anyho
     restored.wait_for(matches);
     restored.frame(|view, _, _| {
         let settings = view.settings.as_ref().unwrap();
-        assert!(settings.excluded_patterns(first_id).is_empty());
+        assert_eq!(settings.excluded_patterns(first_id), [] as [&str; 0]);
         assert_eq!(settings.excluded_patterns(second_id), ["generated/**"]);
     });
     Ok(())
@@ -113,8 +114,8 @@ fn root_code_switch_keeps_documents_and_other_cards_available() -> anyhow::Resul
         (view.settings.as_ref().unwrap().root().id(), frame.content())
     });
     for action in [
-        crate::roots::RootAction::Code,
-        crate::roots::RootAction::Dependencies,
+        crate::app::roots::RootAction::Code,
+        crate::app::roots::RootAction::Dependencies,
     ] {
         ui.cx.update(|cx| {
             ui.view
@@ -155,22 +156,7 @@ fn two_roots_keep_distinct_files_through_restart_and_removal() -> anyhow::Result
             .update(cx, |view, cx| view.add_folder(second.clone(), cx));
     });
     ui.wait_for(|view, _| view.documents.len() == 2);
-    let first_id = ui.frame(|view, _, _| {
-        let files = &view.documents;
-        assert!(files.keys().all(|id| id.path().as_str() == "src/lib.rs"));
-        let first = view.settings.as_ref().unwrap().root().id();
-        assert!(
-            files
-                .iter()
-                .any(|(id, text)| id.root() == first && &**text == "fn one() {}")
-        );
-        assert!(
-            files
-                .iter()
-                .any(|(id, text)| id.root() != first && &**text == "fn two() {}")
-        );
-        first
-    });
+    let first_id = check_distinct_documents(&mut ui);
     ui.cx.update(|cx| {
         ui.view.update(cx, |view, cx| {
             view.hide_root_tree_path((first_id, "src/lib.rs"), cx);
@@ -188,7 +174,7 @@ fn two_roots_keep_distinct_files_through_restart_and_removal() -> anyhow::Result
     let workspace = storage.path().join("two.codeview");
     ui.cx.update(|cx| {
         ui.view.update(cx, |view, cx| {
-            view.save_workspace_file(workspace.clone(), cx)
+            view.save_workspace_file(workspace.clone(), cx);
         });
     });
     ui.wait_for(|view, _| {
@@ -230,7 +216,7 @@ fn two_roots_keep_distinct_files_through_restart_and_removal() -> anyhow::Result
     });
     restored.cx.update(|cx| {
         restored.view.update(cx, |view, cx| {
-            view.root_action((first_id, crate::roots::RootAction::Remove), cx);
+            view.root_action((first_id, crate::app::roots::RootAction::Remove), cx);
         });
     });
     restored.wait_for(|view, _| view.documents.len() == 1);
@@ -249,4 +235,23 @@ fn two_roots_keep_distinct_files_through_restart_and_removal() -> anyhow::Result
     });
     restored.wait_for(only_second_visible);
     Ok(())
+}
+
+fn check_distinct_documents(ui: &mut Ui) -> codeview_model::RootId {
+    ui.frame(|view, _, _| {
+        let files = &view.documents;
+        assert!(files.keys().all(|id| id.path().as_str() == "src/lib.rs"));
+        let first = view.settings.as_ref().unwrap().root().id();
+        assert!(
+            files
+                .iter()
+                .any(|(id, text)| id.root() == first && &**text == "fn one() {}")
+        );
+        assert!(
+            files
+                .iter()
+                .any(|(id, text)| id.root() != first && &**text == "fn two() {}")
+        );
+        first
+    })
 }

@@ -2,7 +2,7 @@ use super::{FileId, Link, Target, encoding};
 
 const SCHEME: &str = "codeview://";
 
-pub(crate) fn markdown_link(label: &str, file: &FileId, fragment: Option<&str>) -> String {
+pub(in crate::app) fn markdown_link(label: &str, file: &FileId, fragment: Option<&str>) -> String {
     let mut result = String::from("[");
     for ch in label.chars() {
         if matches!(ch, '[' | ']' | '\\') {

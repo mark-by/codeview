@@ -1,6 +1,6 @@
 //! Регрессии нативных лексических классов на границе `SourceExcerpt`.
 
-use codeview_canvas::{SourceExcerpt, SourceLine, SyntaxRole};
+use codeview_canvas::{SourceExcerpt, SourceLine, SourceSpan, SyntaxRole};
 
 fn spans(line: &SourceLine) -> Vec<(&str, u8)> {
     line.spans()
@@ -57,24 +57,40 @@ fn confirmed_native_classes_reach_source_spans() {
 fn declaration_words_and_line_directives_use_distinct_classes() {
     let source = SourceExcerpt::new("struct Item {}\n#![warn(dead_code)]");
 
-    assert_eq!(source.lines()[0].spans()[0].class_index(), 5);
-    assert_eq!(spans(&source.lines()[1]), [("#![warn(dead_code)]", 8)]);
+    let [declaration, directive] = source.lines() else {
+        panic!("Ожидались объявление и директива");
+    };
+    assert_eq!(
+        declaration
+            .spans()
+            .first()
+            .expect("объявление")
+            .class_index(),
+        5
+    );
+    assert_eq!(spans(directive), [("#![warn(dead_code)]", 8)]);
 }
 
 #[test]
 fn python_profile_is_ascii_case_insensitive_and_preserves_multiline_strings() {
     let source = SourceExcerpt::for_path("# привет\n\"\"\"мир🦀\nещё\"\"\"", "src/ПРИМЕР.PY");
 
-    assert_eq!(spans(&source.lines()[0]), [("# привет", 3)]);
-    assert_eq!(spans(&source.lines()[1]), [("\"\"\"мир🦀", 2)]);
-    assert_eq!(spans(&source.lines()[2]), [("ещё\"\"\"", 2)]);
+    let [comment, start, end] = source.lines() else {
+        panic!("Ожидались комментарий и две строки текста");
+    };
+    assert_eq!(spans(comment), [("# привет", 3)]);
+    assert_eq!(spans(start), [("\"\"\"мир🦀", 2)]);
+    assert_eq!(spans(end), [("ещё\"\"\"", 2)]);
 }
 
 #[test]
 fn filename_without_extension_does_not_select_python_profile() {
     let source = SourceExcerpt::for_path("# note", "py");
 
-    assert_eq!(spans(&source.lines()[0]), [("# note", 8)]);
+    assert_eq!(
+        spans(source.lines().first().expect("строка")),
+        [("# note", 8)]
+    );
 }
 
 #[test]
@@ -86,13 +102,13 @@ fn unicode_identifiers_and_text_survive_lexing_without_byte_boundary_changes() {
         assert_eq!(
             line.spans()
                 .iter()
-                .map(|span| span.text())
+                .map(SourceSpan::text)
                 .collect::<String>(),
             expected
         );
     }
     assert_eq!(
-        spans(&source.lines()[1]),
+        spans(source.lines().get(1).expect("вторая строка")),
         [("функция", 6), (" (", 0), ("\"да\"", 2), (")", 0)]
     );
 }

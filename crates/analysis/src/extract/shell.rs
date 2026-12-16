@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use codeview_model::DependencyKind;
 use tree_sitter::Node;
 
-use crate::{AnalysisInput, output::Extraction, syntax::text_range};
+use crate::pipeline::{AnalysisInput, output::Extraction, syntax::text_range};
 
 pub(super) fn extract(input: &AnalysisInput, root: Node<'_>) -> Extraction {
     let source = input.source();
@@ -57,11 +57,12 @@ impl<'a> Bindings<'a> {
             return;
         };
         let value_text = &source[value.byte_range()];
+        let end = node.end_byte();
         let anchor = (node
             .parent()
             .is_some_and(|parent| parent.kind() == "program")
             && script_directory(value_text))
-        .then_some(node.end_byte());
+        .then_some(end);
         self.anchors
             .entry(name)
             .and_modify(|previous| *previous = None)
@@ -77,8 +78,8 @@ impl<'a> Bindings<'a> {
         {
             self.python
                 .entry(name)
-                .and_modify(|offset| *offset = (*offset).min(node.end_byte()))
-                .or_insert(node.end_byte());
+                .and_modify(|offset| *offset = (*offset).min(end))
+                .or_insert(end);
         } else if quote == Some('\'') || !literal.contains(['$', '`']) {
             self.other_commands.insert(name);
         }
@@ -153,9 +154,8 @@ fn command_path<'a, 'tree>(
         {
             let word = argument()?;
             let path = bindings.local_path(word, source)?;
-            return path
-                .ends_with(".py")
-                .then_some((word, path, DependencyKind::Reference));
+            path.strip_suffix(".py")?;
+            return Some((word, path, DependencyKind::Reference));
         }
         _ if text.contains('/') => (name, DependencyKind::Reference),
         _ => return None,

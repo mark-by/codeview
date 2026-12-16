@@ -15,7 +15,7 @@ use codeview_model::{
     DependencyRecord, DependencyTarget, DocumentRevision, FileId, RootId, TextRange,
 };
 
-use crate::{
+use super::{
     AnalysisDelta, Language, UnresolvedReference,
     languages::rust::{Item, Surface},
 };
@@ -175,7 +175,7 @@ impl<'a> Lookup<'a> {
         self.root.rust_item(path, name)
     }
 
-    fn rust_surface(&mut self, file: &FileId) -> Option<&'a crate::languages::rust::Surface> {
+    fn rust_surface(&mut self, file: &FileId) -> Option<&'a Surface> {
         let path = file.path().as_str();
         self.observed.insert(Key::RustOutline(path.to_owned()));
         self.root.rust_surface(path)

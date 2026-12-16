@@ -4,7 +4,7 @@ use codeview_lsp::{Language, LaunchProfile, LspClient, QueryKind, QueryOutcome, 
 use codeview_model::{ByteOffset, DocumentRevision, FileId, RootId, RootRevision, SymbolId};
 use codeview_symbols::{AnswerReceipt, AnswerState, QueryRevisions, SelectedSymbol, SelectionMode};
 
-use crate::{
+use crate::app::{
     lsp_workspace::LspWorkspace,
     symbols::{QUERY_KINDS, SymbolClass, SymbolController},
 };
@@ -38,8 +38,7 @@ impl FakeWorkspace {
     async fn prepare(&self, text: &str, revision: u64) -> codeview_lsp::ServerSession {
         self.lsp
             .prepare_document(
-                self.file.clone(),
-                Arc::from(text),
+                (self.file.clone(), Arc::from(text)),
                 RootRevision::new(revision),
             )
             .await
@@ -60,18 +59,25 @@ async fn all_query_kinds_produce_independent_newest_first_answers() {
     let selected = fixture.selected();
     let mut controller = SymbolController::default();
     controller.select(
-        selected.clone(),
-        SymbolClass::Function,
+        (selected.clone(), SymbolClass::Function),
         SelectionMode::Replace,
     );
 
     for kind in QUERY_KINDS {
-        run_query(&mut controller, &session, &selected, kind).await;
+        run_query(
+            &mut controller,
+            &session,
+            (&selected, kind, revisions("fn one() {}\n", 1)),
+        )
+        .await;
     }
 
     let answers = controller.state().overlay().answers();
     assert_eq!(answers.len(), QUERY_KINDS.len());
-    let actual: Vec<_> = answers.iter().map(|answer| answer.kind()).collect();
+    let actual: Vec<_> = answers
+        .iter()
+        .map(codeview_symbols::SymbolAnswer::kind)
+        .collect();
     let expected: Vec<_> = QUERY_KINDS.into_iter().rev().collect();
     assert_eq!(actual, expected);
     assert!(
@@ -89,16 +95,23 @@ async fn unsupported_cancelled_and_failed_answers_remain_independent() {
     let selected = fixture.selected();
     let mut controller = SymbolController::default();
     controller.select(
-        selected.clone(),
-        SymbolClass::Function,
+        (selected.clone(), SymbolClass::Function),
         SelectionMode::Replace,
     );
-    run_query(&mut controller, &session, &selected, QueryKind::References).await;
+    run_query(
+        &mut controller,
+        &session,
+        (
+            &selected,
+            QueryKind::References,
+            revisions("fn one() {}\n", 1),
+        ),
+    )
+    .await;
 
     let cancelled = controller
         .begin_query(
-            &selected,
-            QueryKind::Definition,
+            (&selected, QueryKind::Definition),
             revisions("fn one() {}\n", 1),
         )
         .expect("cancelled query");
@@ -117,36 +130,43 @@ async fn unsupported_cancelled_and_failed_answers_remain_independent() {
         ByteOffset::new(3),
     );
     controller.select(
-        missing.clone(),
-        SymbolClass::Function,
+        (missing.clone(), SymbolClass::Function),
         SelectionMode::Additive,
     );
-    run_query(&mut controller, &session, &missing, QueryKind::Definition).await;
+    run_query(
+        &mut controller,
+        &session,
+        (
+            &missing,
+            QueryKind::Definition,
+            revisions("fn one() {}\n", 1),
+        ),
+    )
+    .await;
 
     let answers = controller.state().overlay().answers();
     assert_eq!(answers.len(), 3);
     assert!(matches!(
-        answers.first().map(|answer| answer.state()),
+        answers.first().map(codeview_symbols::SymbolAnswer::state),
         Some(AnswerState::Failed { .. })
     ));
     assert_eq!(
-        answers.get(1).map(|answer| answer.state()),
+        answers.get(1).map(codeview_symbols::SymbolAnswer::state),
         Some(&AnswerState::Cancelled)
     );
     assert!(matches!(
-        answers.get(2).map(|answer| answer.state()),
+        answers.get(2).map(codeview_symbols::SymbolAnswer::state),
         Some(AnswerState::Unsupported(_))
     ));
 }
 
-async fn run_query(
+pub(super) async fn run_query(
     controller: &mut SymbolController,
     session: &ServerSession,
-    selected: &SelectedSymbol,
-    kind: QueryKind,
+    (selected, kind, revisions): (&SelectedSymbol, QueryKind, QueryRevisions),
 ) -> QueryOutcome {
     let started = controller
-        .begin_query(selected, kind, revisions("fn one() {}\n", 1))
+        .begin_query((selected, kind), revisions)
         .expect("start query");
     let outcome = session
         .query(started.query, started.cancellation.as_ref())

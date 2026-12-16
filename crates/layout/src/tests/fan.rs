@@ -48,7 +48,7 @@ fn module_declarations_form_one_column_despite_a_cycle_between_targets() {
     }
     let [first, _, last] = targets;
     let target_center = (first.y() + last.y() + last.height()) * 0.5;
-    assert!((hub.y() + hub.height() * 0.5 - target_center).abs() < 1e-8);
+    assert!((hub.height().mul_add(0.5, hub.y()) - target_center).abs() < 1e-8);
 
     let mut change = GraphDelta::default();
     change.set_file(entry, imports);

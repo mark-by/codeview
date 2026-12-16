@@ -3,7 +3,7 @@ use codeview_graph::{ByteSize, FileGraph, FolderId, GraphDelta, StaticGraph};
 use codeview_model::{FileId, GraphRevision, RootId};
 use codeview_persistence::{WorkspaceRoot, WorkspaceSettings};
 
-use crate::view_state::{SnapshotExpansion, apply_snapshot_expansion};
+use crate::app::view_state::{SnapshotExpansion, apply_snapshot_expansion};
 
 #[test]
 fn expand_all_and_saved_view_include_explicitly_opened_dependencies() {
@@ -128,10 +128,13 @@ fn later_snapshots_keep_manual_collapse_and_expansion() {
 }
 
 fn fixture() -> (StaticGraph, [FolderId; 4]) {
-    let root = RootId::from_uuid(Default::default());
+    let root = RootId::from_uuid(uuid::Uuid::nil());
     let file = FileId::new(root, "crates/canvas/src/tests/render.rs".parse().unwrap());
     let mut delta = GraphDelta::default();
-    delta.set_file(file, FileGraph::new(ByteSize::new(1), Default::default()));
+    delta.set_file(
+        file,
+        FileGraph::new(ByteSize::new(1), std::collections::BTreeMap::default()),
+    );
     let mut graph = StaticGraph::default();
     graph.apply(GraphRevision::INITIAL, delta).unwrap();
     let folders = [

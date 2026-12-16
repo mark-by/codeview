@@ -133,7 +133,7 @@ fn overview_balances_real_heights_without_splitting_a_mutual_pair() {
     let mut sizes = CodeMeasurements::reference(Extent::new(650, 2000), 650);
     sizes.set_size(NodeId::File(d.clone()), Extent::new(650, 9000));
 
-    let layout = measured(delta, sizes);
+    let layout = measured(delta, &sizes);
     let [a, b, c, d] = [a, b, c, d].map(|id| file_rect(&layout, id));
 
     assert_eq!(a.x(), b.x());
@@ -157,7 +157,7 @@ fn masonry_breaks_equal_size_ties_by_natural_path_like_the_original() {
     for id in &ids {
         delta.set_file(id.clone(), content(id, &[], 1));
     }
-    let layout = measured(delta, CodeMeasurements::new(Extent::new(40, 40), 500));
+    let layout = measured(delta, &CodeMeasurements::new(Extent::new(40, 40), 500));
     let [img10, img2] = ids.map(|id| file_rect(&layout, id));
     assert_origin(img2, 0.0, 0.0);
     assert_origin(img10, 0.0, 540.0);
@@ -380,7 +380,7 @@ fn hybrid_breaks_tall_disconnected_ranks_at_default_threshold() {
     for id in [&a, &b, &c] {
         delta.set_file(id.clone(), content(id, &[], 1));
     }
-    let layout = measured(delta, CodeMeasurements::reference(Extent::new(4, 4), 1300));
+    let layout = measured(delta, &CodeMeasurements::reference(Extent::new(4, 4), 1300));
     for (id, [x, y]) in [a, b, c]
         .into_iter()
         .zip([[0.0, 0.0], [0.0, 1004.0], [1004.0, 502.0]])
@@ -398,7 +398,7 @@ fn singleton_file_keeps_packing_margins_but_shares_its_visible_frame() {
     delta.set_file(source.clone(), content(&source, &[], 1));
     let layout = measured(
         delta,
-        CodeMeasurements::reference(Extent::new(600, 400), 650).with_folder_header(26),
+        &CodeMeasurements::reference(Extent::new(600, 400), 650).with_folder_header(26),
     );
     let folder_rect = |folder| layout.snapshot().rect(&NodeId::Folder(folder)).unwrap();
     let inner = folder_rect(inner);
@@ -451,13 +451,16 @@ fn recursive_footprint_positions_the_next_rank_independently_of_the_frame() {
         assert_origin(second, x, y + first.height() + gap);
         let bounds = layout.snapshot().rect(&outer).unwrap();
         assert_origin(bounds, x - frame, y - frame);
-        assert_eq!(bounds.width(), 650. + 2. * frame);
-        assert_eq!(bounds.height(), 6214. + gap + 2. * frame);
+        assert_eq!(bounds.width(), frame.mul_add(2., 650.));
+        assert_eq!(bounds.height(), frame.mul_add(2., 6214. + gap));
         assert_eq!(
             layout.snapshot().rect(&NodeId::Folder(inner.clone())),
             Some(bounds)
         );
-        assert_eq!(file_rect(&layout, next.clone()).x(), 650. + 2. * x + gap);
+        assert_eq!(
+            file_rect(&layout, next.clone()).x(),
+            x.mul_add(2., 650.) + gap
+        );
         assert!(
             layout
                 .update(&projection, &measure.with_folder_header(1234))
@@ -476,7 +479,7 @@ fn masonry_orders_by_height_then_width_before_testing_packings() {
         delta.set_file(id.clone(), content(id, &[], 1));
         sizes.set_size(NodeId::File(id.clone()), Extent::new(w, h));
     }
-    let layout = measured(delta, sizes);
+    let layout = measured(delta, &sizes);
     for (id, [x, y]) in ids.into_iter().zip([[0.0, 3.0], [4.0, 0.0], [0.0, 0.0]]) {
         assert_origin(file_rect(&layout, id), x, y);
     }
@@ -506,15 +509,15 @@ fn edit_layout(ids: &[FileId], extents: &[(u32, u32)], edges: &[(usize, usize)])
         delta.set_file(id.clone(), content(id, &targets, 1));
         sizes.set_size(NodeId::File(id.clone()), Extent::new(w, h));
     }
-    measured(delta, sizes)
+    measured(delta, &sizes)
 }
 
-fn measured(delta: GraphDelta, sizes: CodeMeasurements) -> CodeLayout {
+fn measured(delta: GraphDelta, sizes: &CodeMeasurements) -> CodeLayout {
     let mut graph = StaticGraph::default();
     graph.apply(GraphRevision::INITIAL, delta).unwrap();
     let mut layout = CodeLayout::default();
     layout
-        .update(&graph.project(&ProjectionOptions::default()), &sizes)
+        .update(&graph.project(&ProjectionOptions::default()), sizes)
         .unwrap();
     layout
 }

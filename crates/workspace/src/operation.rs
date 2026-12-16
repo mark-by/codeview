@@ -25,7 +25,7 @@ pub enum OperationStage {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ProgressCount {
+pub(super) struct ProgressCount {
     completed: usize,
     total: usize,
 }
@@ -46,7 +46,7 @@ pub struct OperationProgress {
 }
 
 impl OperationProgress {
-    pub(crate) const fn new(
+    pub(super) const fn new(
         operation: OperationId,
         stage: OperationStage,
         count: ProgressCount,
@@ -132,7 +132,7 @@ impl WorkspaceFailure {
 }
 
 #[derive(Debug)]
-pub(crate) struct OperationControl {
+pub(super) struct OperationControl {
     id: OperationId,
     user_cancel: CancellationToken,
     work: CancellationToken,
@@ -172,7 +172,7 @@ struct Publication {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct CurrentOperation(Arc<Mutex<Publication>>);
+pub(super) struct CurrentOperation(Arc<Mutex<Publication>>);
 
 impl CurrentOperation {
     pub(crate) fn new(active: Arc<OperationControl>, committed: Arc<RevisionSnapshot>) -> Self {
@@ -191,7 +191,7 @@ impl CurrentOperation {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct SnapshotPublisher {
+pub(super) struct SnapshotPublisher {
     snapshots: watch::Sender<Arc<RevisionSnapshot>>,
     current: CurrentOperation,
     operation: Arc<OperationControl>,
@@ -265,7 +265,7 @@ impl SnapshotPublisher {
 }
 
 #[derive(Debug)]
-pub(crate) enum PipelineKind {
+pub(super) enum PipelineKind {
     Scan,
     SetSkipGitignore(bool),
     SetIndexing(IndexingRules),
@@ -274,7 +274,7 @@ pub(crate) enum PipelineKind {
 }
 
 #[derive(Debug)]
-pub(crate) struct PipelineRequest {
+pub(super) struct PipelineRequest {
     pub(crate) kind: PipelineKind,
     pub(crate) control: Arc<OperationControl>,
     pub(crate) publisher: SnapshotPublisher,

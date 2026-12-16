@@ -5,12 +5,13 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 codeview-lsp.workspace = true
 codeview-model.workspace = true
-futures.workspace = true
-gpui-kit.workspace = true
 tracing.workspace = true
 
 [lints]

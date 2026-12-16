@@ -5,7 +5,7 @@ use codeview_graph::{FolderId, NodeId};
 use codeview_persistence::AppDirectories;
 use codeview_workspace::WorkspaceCoordinator;
 
-use crate::runtime::prepare_snapshot;
+use crate::app::runtime::prepare_snapshot;
 
 // Привязан к конкретной внешней ревизии. Обычный набор тестов не требует её.
 #[tokio::test]
@@ -33,41 +33,7 @@ async fn actual_lockfile_metrics() {
         ("web/package-lock.json", 531_137, 14_677, 999., 303_838.74),
         ("web/src-tauri/Cargo.lock", 134_551, 5_541, 999., 114_723.54),
     ];
-    let lock_paths: Vec<_> = prepared
-        .sources
-        .keys()
-        .map(|file| file.path().as_str())
-        .filter(|path| {
-            matches!(
-                path.rsplit('/').next(),
-                Some("Cargo.lock" | "package-lock.json" | ".package-lock.json")
-            )
-        })
-        .collect();
-    assert_eq!(lock_paths, locks.map(|(path, ..)| path));
-    for (path, bytes, rows, ..) in locks {
-        let (file, source) = prepared
-            .sources
-            .iter()
-            .find(|(file, _)| file.path().as_str() == path)
-            .unwrap();
-        let document = prepared
-            .documents
-            .get(file)
-            .expect("prepared full document");
-        assert_eq!(document.len(), bytes);
-        assert_eq!(source.lines().len(), rows);
-        for (line, expected) in source.lines().iter().zip(document.lines()) {
-            assert_eq!(
-                line.spans()
-                    .iter()
-                    .map(|span| span.text())
-                    .collect::<String>(),
-                expected
-            );
-        }
-    }
-
+    check_documents(&prepared, &locks);
     // Viewport вмещает весь набор прямоугольников, без создания GPUI-элементов.
     let viewport = Viewport::new(1_000_000., 1_000_000.);
     let mut scene = CanvasScene::new(prepared.graph, prepared.sources, viewport).unwrap();
@@ -121,4 +87,44 @@ async fn actual_lockfile_metrics() {
         assert_eq!((bounds.width(), bounds.height()), (width, height));
     }
     workspace.shutdown().await.unwrap();
+}
+
+fn check_documents(
+    prepared: &crate::app::runtime::PreparedSnapshot,
+    locks: &[(&str, usize, usize, f32, f32); 3],
+) {
+    let lock_paths: Vec<_> = prepared
+        .sources
+        .keys()
+        .map(|file| file.path().as_str())
+        .filter(|path| {
+            matches!(
+                path.rsplit('/').next(),
+                Some("Cargo.lock" | "package-lock.json" | ".package-lock.json")
+            )
+        })
+        .collect();
+    assert_eq!(lock_paths, locks.map(|(path, ..)| path));
+    for (path, bytes, rows, ..) in *locks {
+        let (file, source) = prepared
+            .sources
+            .iter()
+            .find(|(file, _)| file.path().as_str() == path)
+            .unwrap();
+        let document = prepared
+            .documents
+            .get(file)
+            .expect("prepared full document");
+        assert_eq!(document.len(), bytes);
+        assert_eq!(source.lines().len(), rows);
+        for (line, expected) in source.lines().iter().zip(document.lines()) {
+            assert_eq!(
+                line.spans()
+                    .iter()
+                    .map(codeview_canvas::SourceSpan::text)
+                    .collect::<String>(),
+                expected
+            );
+        }
+    }
 }

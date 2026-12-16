@@ -3,7 +3,7 @@ use lsp_types::error_codes;
 use crate::{LspError, QueryStatus, RequestError};
 
 #[derive(Debug)]
-pub(crate) enum Failure {
+pub(super) enum Failure {
     Request(RequestError),
     Other(LspError),
 }
@@ -20,7 +20,7 @@ impl From<LspError> for Failure {
     }
 }
 
-pub(crate) fn failure_status(failure: Failure) -> QueryStatus {
+pub(super) fn failure_status(failure: Failure) -> QueryStatus {
     match failure {
         Failure::Request(RequestError::Cancelled) => QueryStatus::Cancelled,
         Failure::Request(RequestError::Remote { code, message }) => remote_failure(code, message),

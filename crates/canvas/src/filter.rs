@@ -47,7 +47,7 @@ impl DisplayFilters {
     }
 
     /// Меняет только видимость связей без инвалидации layout.
-    pub fn set_dependencies_visible(&mut self, visible: bool) {
+    pub const fn set_dependencies_visible(&mut self, visible: bool) {
         self.dependencies_visible = visible;
     }
 
@@ -67,7 +67,7 @@ impl DisplayFilters {
     }
 
     /// Включает или скрывает входящие связи.
-    pub fn set_incoming(&mut self, enabled: bool) {
+    pub const fn set_incoming(&mut self, enabled: bool) {
         self.connections.incoming = enabled;
     }
 
@@ -77,7 +77,7 @@ impl DisplayFilters {
     }
 
     /// Включает или скрывает исходящие связи.
-    pub fn set_outgoing(&mut self, enabled: bool) {
+    pub const fn set_outgoing(&mut self, enabled: bool) {
         self.connections.outgoing = enabled;
     }
 
@@ -98,7 +98,7 @@ impl DisplayFilters {
     }
 
     /// Скрывает статические маршруты, не меняя ответы LSP.
-    pub fn set_only_selected_paths(&mut self, enabled: bool) {
+    pub const fn set_only_selected_paths(&mut self, enabled: bool) {
         self.connections.only_selected_paths = enabled;
     }
 
@@ -113,7 +113,7 @@ impl DisplayFilters {
     }
 
     /// Меняет видимость имён без изменения размеров файлов.
-    pub fn set_show_file_names(&mut self, enabled: bool) {
+    pub const fn set_show_file_names(&mut self, enabled: bool) {
         self.show_file_names = enabled;
     }
 
@@ -123,7 +123,7 @@ impl DisplayFilters {
     }
 
     /// Меняет выделение без изменения состава линий.
-    pub fn set_highlight_selected_connections(&mut self, enabled: bool) {
+    pub const fn set_highlight_selected_connections(&mut self, enabled: bool) {
         self.highlight_selected_connections = enabled;
     }
 }
@@ -153,7 +153,7 @@ impl LayoutFilters {
     }
 
     /// Задаёт ограничение projection на файлы кода.
-    pub fn set_code_files_only(&mut self, enabled: bool) {
+    pub const fn set_code_files_only(&mut self, enabled: bool) {
         self.code_files_only = enabled;
     }
 }

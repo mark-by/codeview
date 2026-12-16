@@ -6,7 +6,7 @@ use gpui_kit::component::{
     input::{Input, InputState},
     v_flex,
 };
-use gpui_kit::*;
+use gpui_kit::{AppContext, Context, Focusable, ParentElement, SharedString, Styled, Window};
 
 use super::{CodeView, ViewAction};
 

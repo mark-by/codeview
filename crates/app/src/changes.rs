@@ -5,7 +5,7 @@ use codeview_model::{ByteOffset, FileId, Location, RootId, TextRange};
 use codeview_search::PathId;
 use gpui_kit::Context;
 
-use crate::{CodeView, git_lines::WorkingChanges, shell::NavigationSection};
+use crate::app::{CodeView, git_lines::WorkingChanges, shell::NavigationSection};
 
 mod panel;
 
@@ -15,7 +15,7 @@ enum ChangePanelRow {
 }
 
 #[derive(Default)]
-pub(crate) struct Changes {
+pub(super) struct Changes {
     pub(crate) data: Arc<WorkingChanges>,
     pub(crate) changed_files: Arc<BTreeSet<FileId>>,
     pub(crate) only_changed: bool,
@@ -33,7 +33,7 @@ impl Changes {
             .copied()
             .collect();
         let mut files = data.files.keys().peekable();
-        let mut panel_rows = Vec::with_capacity(roots.len() + data.files.len());
+        let mut panel_rows = Vec::with_capacity(roots.len().saturating_add(data.files.len()));
         for root in roots {
             panel_rows.push(ChangePanelRow::Root(root));
             while let Some(file) = files.next_if(|file| file.root() == root) {
@@ -72,7 +72,7 @@ impl Changes {
     }
 }
 
-pub(crate) enum ChangeAction {
+pub(super) enum ChangeAction {
     Mode(DiffMode),
     Highlight(bool),
     Collapse(bool),
@@ -87,15 +87,11 @@ pub(crate) enum ChangeAction {
 impl CodeView {
     pub(crate) fn cycle_diff(&mut self, reverse: bool, cx: &mut Context<'_, Self>) {
         let current = self.canvas.read(cx).diff_options().mode;
-        let mode = match (current, reverse) {
-            (DiffMode::Changes, false) | (DiffMode::Split, true) => DiffMode::Unified,
-            (DiffMode::Unified, false) | (DiffMode::Changes, true) => DiffMode::Split,
-            (DiffMode::Split, false) | (DiffMode::Unified, true) => DiffMode::Changes,
-        };
+        let mode = current.cycle(reverse);
         self.change_action(ChangeAction::Mode(mode), cx);
     }
 
-    pub(crate) fn change_action(&mut self, action: ChangeAction, cx: &mut Context<'_, Self>) {
+    pub(super) fn change_action(&mut self, action: ChangeAction, cx: &mut Context<'_, Self>) {
         let changes = &mut self.changes;
         match action {
             ChangeAction::Mode(mode) => self.canvas.update(cx, |canvas, cx| {
@@ -149,12 +145,18 @@ impl CodeView {
             }
             ChangeAction::Next | ChangeAction::Previous => {
                 let count = changes.blocks.len();
-                if count == 0 {
+                let Some(last) = count.checked_sub(1) else {
                     return;
-                }
+                };
                 changes.active = match action {
-                    ChangeAction::Next => (changes.active + 1) % count,
-                    _ => changes.active.checked_sub(1).unwrap_or(count - 1),
+                    ChangeAction::Next => {
+                        if changes.active < last {
+                            changes.active.saturating_add(1)
+                        } else {
+                            0
+                        }
+                    }
+                    _ => changes.active.checked_sub(1).unwrap_or(last),
                 };
                 self.reveal_change(cx);
             }

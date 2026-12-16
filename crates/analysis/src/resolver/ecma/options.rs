@@ -2,16 +2,16 @@ use std::collections::BTreeMap;
 
 use tree_sitter::Parser;
 
-use crate::jsonc::{pairs, property, string, with_object};
+use crate::pipeline::jsonc::{pairs, property, string, with_object};
 
 #[derive(Debug, Default)]
-pub(in crate::resolver) struct EcmaConfig {
+pub(in crate::pipeline::resolver) struct EcmaConfig {
     pub(super) base_url: Option<String>,
     paths: BTreeMap<String, Vec<String>>,
 }
 
 impl EcmaConfig {
-    pub(in crate::resolver) fn parse(text: &str) -> Self {
+    pub(in crate::pipeline::resolver) fn parse(text: &str) -> Self {
         parse(text).unwrap_or_default()
     }
 

@@ -1,93 +1,104 @@
+use num_traits::AsPrimitive;
 use std::{iter::StepBy, ops::Range};
 
-use gpui_kit::*;
+use gpui_kit::{Bounds, Pixels, Point, point, px, size};
 
-pub(crate) const TAB_COLUMNS: usize = 4;
+const TAB_COLUMNS: usize = 4;
 const INSET_REMS: f32 = 0.5;
 const ROW_REMS: f32 = 1.125;
 const MARKER_LANE_REMS: f32 = 0.75;
 const NUMBER_GAP_REMS: f32 = 0.5;
-const BASE_REM: f32 = 16.0;
 
-pub(crate) const BODY_INSETS: u32 = (BASE_REM * INSET_REMS * 2.0) as u32;
+pub(in crate::canvas) const BODY_INSETS: u32 = 16;
 const EDIT_SCALE: u32 = 9;
-pub(crate) const EDIT_WIDTH: u32 = 111 * EDIT_SCALE;
-pub(crate) const EDIT_ROW: f64 = 2.3 * EDIT_SCALE as f64;
+pub(in crate::canvas) const EDIT_WIDTH: u32 = 111 * EDIT_SCALE;
+pub(in crate::canvas) const EDIT_ROW: f64 = 2.3 * EDIT_SCALE as f64;
 const EXTRA_ROWS: f64 = 1.2;
-pub(crate) const EDIT_TOP: f32 = (EXTRA_ROWS * EDIT_ROW) as f32;
-pub(crate) const EDIT_DETAIL_ZOOM: f32 = 8.0 / EDIT_ROW as f32;
 
-pub(crate) fn edit_row_center(index: usize) -> f32 {
-    (EDIT_ROW as f32).mul_add(index as f32 + 0.5, EDIT_TOP - 1.0)
+fn edit_top() -> f32 {
+    AsPrimitive::<f32>::as_(EXTRA_ROWS * EDIT_ROW)
 }
 
-pub(crate) fn edit_size(lines: usize, width: u32) -> codeview_layout::Extent {
-    codeview_layout::Extent::measured(f64::from(width), (lines as f64 + EXTRA_ROWS) * EDIT_ROW)
+pub(in crate::canvas) fn edit_detail_zoom() -> f32 {
+    8.0 / AsPrimitive::<f32>::as_(EDIT_ROW)
 }
 
-pub(crate) const fn column_advance(ch: char, column: usize) -> usize {
+pub(in crate::canvas) fn edit_row_center(index: usize) -> f32 {
+    AsPrimitive::<f32>::as_(EDIT_ROW)
+        .mul_add(AsPrimitive::<f32>::as_(index) + 0.5, edit_top() - 1.0)
+}
+
+pub(in crate::canvas) fn edit_size(lines: usize, width: u32) -> codeview_layout::Extent {
+    codeview_layout::Extent::measured(
+        f64::from(width),
+        (AsPrimitive::<f64>::as_(lines) + EXTRA_ROWS) * EDIT_ROW,
+    )
+}
+
+pub(in crate::canvas) const fn column_advance(ch: char, column: usize) -> usize {
     if ch == '\t' {
-        TAB_COLUMNS - column % TAB_COLUMNS
+        TAB_COLUMNS.saturating_sub(column % TAB_COLUMNS)
     } else {
         1
     }
 }
 
 fn digits(row_count: usize) -> u32 {
-    row_count.max(1).ilog10() + 1
+    row_count.max(1).ilog10().saturating_add(1)
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum SourceRows {
     Edit { count: usize, zoom: f32 },
     Dynamic(usize),
 }
 
 pub(super) struct SourceGeometry {
-    content: Bounds<Pixels>,
-    clip: Bounds<Pixels>,
-    card_left: Pixels,
-    card_right: Pixels,
-    row: Pixels,
+    content: Bounds<f32>,
+    clip: Bounds<f32>,
+    card_left: f32,
+    card_right: f32,
+    row: f32,
     first_row: usize,
     row_limit: usize,
-    marker_lane: Pixels,
-    number_right: Pixels,
-    code_x: Pixels,
+    marker_lane: f32,
+    number_right: f32,
+    code_x: f32,
 }
 
 impl SourceGeometry {
     pub(super) fn new(
-        bounds: Bounds<Pixels>,
-        clip: Bounds<Pixels>,
-        rem: Pixels,
-        column: Pixels,
+        (bounds, clip): (Bounds<Pixels>, Bounds<Pixels>),
+        (rem, column): (Pixels, Pixels),
         rows: SourceRows,
     ) -> Self {
-        let inset = rem * INSET_REMS;
-        let mut content = Bounds::from_corners(
-            bounds.origin + point(inset, inset),
-            bounds.bottom_right() - point(inset, inset),
-        );
+        let bounds = bounds.map(f32::from);
+        let rem = f32::from(rem);
+        let mut content = bounds.inset(rem * INSET_REMS);
         let marker_lane = rem * MARKER_LANE_REMS;
         let (row, row_limit, count) = match rows {
             SourceRows::Edit { count, zoom } => {
                 // Layout уже выделил место каждой строке. Округление экрана
                 // может обрезать край последней строки, но не убрать её целиком.
-                content.origin.y = bounds.top() + px((EDIT_TOP - 1.0) * zoom - zoom.min(1.0));
-                content.size.height = (bounds.bottom() - content.top()).max(px(0.0));
-                (px(EDIT_ROW as f32 * zoom), count, count)
+                content.origin.y = bounds.top() + (edit_top() - 1.0).mul_add(zoom, -zoom.min(1.0));
+                content.size.height = (bounds.bottom() - content.top()).max(0.0);
+                (AsPrimitive::<f32>::as_(EDIT_ROW) * zoom, count, count)
             }
             SourceRows::Dynamic(count) => {
                 let row = rem * ROW_REMS;
                 // Один пиксель компенсирует округление границ flex-области в GPUI.
-                let capacity = ((content.size.height + px(1.0)) / row).floor() as usize;
+                let capacity =
+                    AsPrimitive::<usize>::as_(((content.size.height + 1.0) / row).floor());
                 (row, count.min(capacity), count)
             }
         };
-        let number_right = content.left() + marker_lane + column * digits(count) as f32;
+        let number_right = f32::from(column).mul_add(
+            AsPrimitive::<f32>::as_(digits(count)),
+            content.left() + marker_lane,
+        );
         Self {
             content,
-            clip,
+            clip: clip.map(f32::from),
             card_left: bounds.left(),
             card_right: bounds.right(),
             row,
@@ -95,7 +106,7 @@ impl SourceGeometry {
             row_limit,
             marker_lane,
             number_right,
-            code_x: number_right + rem * NUMBER_GAP_REMS,
+            code_x: rem.mul_add(NUMBER_GAP_REMS, number_right),
         }
     }
 
@@ -106,12 +117,13 @@ impl SourceGeometry {
     }
 
     pub(super) fn visible_rows(&self) -> Range<usize> {
-        if self.row <= px(0.0) || !self.content.intersects(&self.clip) {
+        if self.row <= 0.0 || !self.content.intersects(&self.clip) {
             return 0..0;
         }
         let bottom = self.clip.bottom().min(self.content.bottom());
-        let first = ((self.clip.top() - self.content.top()) / self.row).floor() as usize;
-        let end = ((bottom - self.content.top()) / self.row).ceil() as usize;
+        let first =
+            AsPrimitive::<usize>::as_(((self.clip.top() - self.content.top()) / self.row).floor());
+        let end = AsPrimitive::<usize>::as_(((bottom - self.content.top()) / self.row).ceil());
         self.first_row.saturating_add(first.min(self.row_limit))
             ..self.first_row.saturating_add(end.min(self.row_limit))
     }
@@ -119,7 +131,7 @@ impl SourceGeometry {
     pub(super) fn strip_rows(&self, rows: Range<usize>, scale: f32) -> StepBy<Range<usize>> {
         // На один физический пиксель достаточно одной полосы. Привязка к
         // строкам файла, а не к краю экрана, сохраняет выбор строк при панорамировании.
-        let step = (1.0 / (f32::from(self.row) * scale)).ceil() as usize;
+        let step = AsPrimitive::<usize>::as_((1.0 / (self.row * scale)).ceil());
         let step = step.max(1);
         let first = rows.start.next_multiple_of(step).min(rows.end);
         (first..rows.end).step_by(step)
@@ -130,15 +142,17 @@ impl SourceGeometry {
             && self.clip.right() > self.content.left() + self.marker_lane
     }
 
-    fn y(&self, index: usize) -> Pixels {
-        self.content.top() + self.row * index.saturating_sub(self.first_row) as f32
+    fn y(&self, index: usize) -> f32 {
+        let local = AsPrimitive::<f32>::as_(index.saturating_sub(self.first_row));
+        self.row.mul_add(local, self.content.top())
     }
 
     pub(super) fn code_row(&self, index: usize) -> Bounds<Pixels> {
         Bounds::new(
             point(self.code_x, self.y(index)),
-            size((self.content.right() - self.code_x).max(px(0.0)), self.row),
+            size((self.content.right() - self.code_x).max(0.0), self.row),
         )
+        .map(px)
     }
 
     pub(super) fn code_clip(&self) -> Bounds<Pixels> {
@@ -147,6 +161,7 @@ impl SourceGeometry {
             self.content.bottom_right(),
         )
         .intersect(&self.clip)
+        .map(px)
     }
 
     pub(super) fn dependency_marks<'a>(
@@ -172,7 +187,7 @@ impl SourceGeometry {
             ),
         )
         .intersect(&self.clip);
-        (bounds.size.width > px(0.0) && bounds.size.height > px(0.0)).then_some(bounds)
+        (bounds.size.width > 0.0 && bounds.size.height > 0.0).then(|| bounds.map(px))
     }
 
     pub(super) fn marker(&self, rows: Range<usize>) -> Bounds<Pixels> {
@@ -184,6 +199,7 @@ impl SourceGeometry {
             ),
         )
         .intersect(&self.clip)
+        .map(px)
     }
 
     pub(super) fn change_mark(&self, rows: Range<usize>) -> Bounds<Pixels> {
@@ -192,18 +208,19 @@ impl SourceGeometry {
             point(self.card_right, self.y(rows.end).min(self.content.bottom())),
         )
         .intersect(&self.clip)
+        .map(px)
     }
 
     pub(super) fn change_marker_origin(&self, index: usize) -> Point<Pixels> {
-        point(self.number_right, self.y(index))
+        point(px(self.number_right), px(self.y(index)))
     }
 
     pub(super) fn number_origin(&self, index: usize, width: Pixels) -> Point<Pixels> {
-        point(self.number_right - width, self.y(index))
+        point(px(self.number_right - f32::from(width)), px(self.y(index)))
     }
 
-    pub(super) fn row_height(&self) -> Pixels {
-        self.row
+    pub(super) const fn row_height(&self) -> Pixels {
+        px(self.row)
     }
 }
 
@@ -213,13 +230,39 @@ mod tests {
     use gpui_kit::{Bounds, point, px, size};
 
     #[test]
+    fn zoomed_card_keeps_the_code_edge_aligned_with_the_body_inset() {
+        use crate::{Camera, CanvasPoint, CanvasRect, Viewport};
+        for factor in [0.123, 0.875, 1.0, 1.117, 3.91, 8.0] {
+            let rect = CanvasRect::new(CanvasPoint::new(-101.37, 73.11), 999., 2200.7);
+            let mut camera = Camera::default();
+            assert!(camera.fit_to(rect, Viewport::new(1677., 905.)));
+            assert!(camera.zoom_at(CanvasPoint::new(733.37, 313.79), factor));
+            let screen = rect.to_screen(&camera);
+            let zoom = camera.zoom();
+            let bounds = Bounds::new(
+                point(px(screen.origin.x), px(screen.origin.y)),
+                size(px(screen.width), px(screen.height)),
+            );
+            for rows in [
+                SourceRows::Edit { count: 100, zoom },
+                SourceRows::Dynamic(100),
+            ] {
+                let geo =
+                    SourceGeometry::new((bounds, bounds), (px(16. * zoom), px(7.7 * zoom)), rows);
+                let row = geo.code_row(81);
+                let expected_right = zoom.mul_add(-8., screen.right());
+                assert_eq!(geo.visible_rows(), 0..100);
+                assert!((f32::from(row.right()) - expected_right).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
     fn changes_background_and_gutter_glyph_share_the_logical_code_row() {
         let body = Bounds::new(point(px(10.), px(20.)), size(px(400.), px(150.)));
         let geometry = SourceGeometry::new(
-            body,
-            body,
-            px(16.),
-            px(8.),
+            (body, body),
+            (px(16.), px(8.)),
             SourceRows::Edit {
                 count: 6,
                 zoom: 1.0,
@@ -250,10 +293,8 @@ mod tests {
         let body = Bounds::new(point(px(100.), px(10.)), size(px(200.), px(150.)));
         let clip = Bounds::new(point(px(100.), px(65.)), size(px(160.), px(31.)));
         let geometry = SourceGeometry::new(
-            body,
-            clip,
-            px(16.),
-            px(8.),
+            (body, clip),
+            (px(16.), px(8.)),
             SourceRows::Edit {
                 count: 6,
                 zoom: 1.0,
@@ -281,7 +322,8 @@ mod tests {
     fn gutter_runs_touch_at_row_boundaries_and_keep_clean_rows_empty() {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(300.)));
         for rem in [7.25, 16., 21.5] {
-            let g = SourceGeometry::new(bounds, bounds, px(rem), px(7.), SourceRows::Dynamic(9));
+            let g =
+                SourceGeometry::new((bounds, bounds), (px(rem), px(7.)), SourceRows::Dynamic(9));
             let first = g.marker(1..3);
             assert!(first.size.width > px(0.) && first.right() < g.code_row(1).left());
             assert_eq!(first.top(), g.code_row(1).top());
@@ -292,13 +334,17 @@ mod tests {
 
     #[test]
     fn panning_to_the_end_of_a_lockfile_visits_only_the_last_viewport_rows() {
-        let rows = 14_677;
+        let rows = 14_677_u16;
         let viewport = Bounds::new(point(px(0.), px(0.)), size(px(500.), px(90.)));
         let body = Bounds::new(
-            point(px(0.), px(90. - 8. - 18. * rows as f32)),
-            size(px(2_400.), px(16. + 18. * rows as f32)),
+            point(px(0.), px(f32::from(rows).mul_add(-18., 82.))),
+            size(px(2_400.), px(f32::from(rows).mul_add(18., 16.))),
         );
-        let g = SourceGeometry::new(body, viewport, px(16.), px(8.), SourceRows::Dynamic(rows));
+        let g = SourceGeometry::new(
+            (body, viewport),
+            (px(16.), px(8.)),
+            SourceRows::Dynamic(usize::from(rows)),
+        );
         assert_eq!(g.visible_rows(), 14_672..14_677);
         assert_eq!(g.marker(14_676..14_677).bottom(), viewport.bottom());
     }
@@ -315,10 +361,8 @@ mod tests {
             point(px(14_142.), px(129.)),
         );
         let g = SourceGeometry::new(
-            body,
-            clip,
-            px(16.) * zoom,
-            px(8.) * zoom,
+            (body, clip),
+            (px(16.) * zoom, px(8.) * zoom),
             SourceRows::Edit { count: rows, zoom },
         );
         assert_eq!(g.visible_rows(), 14_676..14_677);
@@ -328,10 +372,8 @@ mod tests {
     fn subpixel_strips_sample_at_the_physical_pixel_rate() {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(500.), px(90.)));
         let g = SourceGeometry::new(
-            bounds,
-            bounds,
-            px(0.125),
-            px(0.0625),
+            (bounds, bounds),
+            (px(0.125), px(0.0625)),
             SourceRows::Dynamic(14_677),
         );
         let rows = g.visible_rows();

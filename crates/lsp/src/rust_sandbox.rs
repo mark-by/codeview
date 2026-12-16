@@ -2,9 +2,9 @@ use std::path::Path;
 
 use tokio::process::Command;
 
-use crate::{LaunchProfile, LspError, root::RootEntry};
+use super::{LaunchProfile, LspError, root::RootEntry};
 
-pub(crate) async fn command(
+pub(super) async fn command(
     profile: &LaunchProfile,
     root: &RootEntry,
     cache: Option<&Path>,
@@ -74,7 +74,7 @@ pub(crate) async fn command(
     }
 }
 
-pub(crate) fn unavailable(reason: impl std::fmt::Display) -> LspError {
+pub(super) fn unavailable(reason: impl std::fmt::Display) -> LspError {
     LspError::RustSandboxUnavailable {
         reason: reason.to_string(),
     }

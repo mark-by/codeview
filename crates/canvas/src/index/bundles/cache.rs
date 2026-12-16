@@ -5,7 +5,7 @@ use parking_lot::Mutex;
 use smallvec::SmallVec;
 
 use super::{Bundles, EdgeGeometry};
-use crate::index::PendingBand;
+use crate::canvas::index::PendingBand;
 
 const FAR_ZOOM: f32 = 0.125;
 const CELL_PX: f64 = 2.0;
@@ -18,7 +18,7 @@ static WORKER: LazyLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> 
             .build()
     });
 
-pub(in crate::index) enum Band {
+pub(in crate::canvas::index) enum Band {
     Plain,
     Ready(Arc<Bundles>),
     Pending(PendingBand),
@@ -63,14 +63,14 @@ impl State {
 }
 
 #[derive(Debug, Default)]
-pub(in crate::index) struct Cache(Arc<Mutex<State>>);
+pub(in crate::canvas::index) struct Cache(Arc<Mutex<State>>);
 
 impl Cache {
-    pub(in crate::index) fn cancel(&self) {
+    pub(in crate::canvas::index) fn cancel(&self) {
         self.0.lock().wanted = None;
     }
 
-    pub(in crate::index) fn at(&self, zoom: f32, edges: &Arc<Vec<EdgeGeometry>>) -> Band {
+    pub(in crate::canvas::index) fn at(&self, zoom: f32, edges: &Arc<[EdgeGeometry]>) -> Band {
         if zoom >= FAR_ZOOM || edges.len() < 2 {
             self.cancel();
             return Band::Plain;
@@ -113,7 +113,7 @@ fn scale(band: u32) -> f64 {
     f64::from(f32::from_bits(band)).exp2() / CELL_PX
 }
 
-fn build_latest(cache: &Weak<Mutex<State>>, edges: &Weak<Vec<EdgeGeometry>>) {
+fn build_latest(cache: &Weak<Mutex<State>>, edges: &Weak<[EdgeGeometry]>) {
     while let (Some(state), Some(edges)) = (cache.upgrade(), edges.upgrade()) {
         let (band, receipt) = {
             let mut state = state.lock();
@@ -121,7 +121,9 @@ fn build_latest(cache: &Weak<Mutex<State>>, edges: &Weak<Vec<EdgeGeometry>>) {
                 state.scheduled = false;
                 return;
             };
-            (request.band, request.receipt.clone())
+            let pending = (request.band, request.receipt.clone());
+            drop(state);
+            pending
         };
         drop(state);
         let matches = |s: &State| {

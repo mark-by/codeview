@@ -33,7 +33,7 @@ impl Field {
     fn schema(self) -> Value {
         match self {
             Self::Title => string_schema(256),
-            Self::Body => string_schema(65536),
+            Self::Body => string_schema(65_536),
             Self::Note => string_schema(64),
             Self::Files => json!({
                 "type":"array",
@@ -61,7 +61,7 @@ impl Field {
                 .is_some_and(|files| files.iter().all(valid_file)),
             Self::Body => value
                 .as_str()
-                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 65536 && !s.contains('\0')),
+                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 65_536 && !s.contains('\0')),
             Self::Offset => value.is_u64(),
             Self::Limit(max) => value.as_u64().is_some_and(|n| n <= max),
             Self::Root => text(Some(value), ROOT_LENGTH).is_some_and(segment),
@@ -131,7 +131,7 @@ impl Tool {
 // Регистрация команд, список MCP и проверка вызовов используют один набор имён.
 macro_rules! tools {
     ($($name:literal => ($description:literal, $required:expr, $optional:expr)),+ $(,)?) => {
-        pub(crate) const TOOLS: &[&str] = &[$($name),+];
+        pub(in crate::app::mcp) const TOOLS: &[&str] = &[$($name),+];
         const CATALOG: &[Tool] = &[$(Tool {
             name: $name,
             description: $description,

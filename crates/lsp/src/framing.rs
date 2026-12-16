@@ -5,7 +5,7 @@ use crate::TransportError;
 
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
-pub(crate) async fn read_frame<R>(reader: &mut R) -> Result<Option<Value>, TransportError>
+pub(super) async fn read_frame<R>(reader: &mut R) -> Result<Option<Value>, TransportError>
 where
     R: AsyncBufRead + Unpin,
 {
@@ -66,7 +66,7 @@ fn parse_content_length(line: &str) -> Result<Option<usize>, TransportError> {
         .map_err(|_| TransportError::InvalidContentLength)
 }
 
-pub(crate) async fn write_frame<W>(writer: &mut W, value: &Value) -> Result<(), TransportError>
+pub(super) async fn write_frame<W>(writer: &mut W, value: &Value) -> Result<(), TransportError>
 where
     W: AsyncWrite + Unpin,
 {

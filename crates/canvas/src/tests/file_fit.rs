@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use codeview_graph::{ByteSize, FileGraph, GraphDelta, NodeId, StaticGraph};
 use codeview_model::{ByteOffset, GraphRevision, Location, TextRange};
@@ -27,6 +30,7 @@ impl Render for Workspace {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Action {
     Reveal,
     FocusSelection,
@@ -70,23 +74,40 @@ fn double_click_centers_the_file_without_filling_the_extra_space() {
     check_fit((1536.0, 1256.0), 896.0, Action::DoubleClick);
 }
 
-fn check_fit((window_width, canvas_width): (f32, f32), expected_width: f32, action: Action) {
+fn file_content(file: &codeview_model::FileId) -> CanvasContent {
     // Arrange: короткий файл, размер которого ограничивает ширина, а не высота.
-    let file = super::file("main.rs");
     let mut delta = GraphDelta::default();
     delta.set_file(
         file.clone(),
-        FileGraph::new(ByteSize::new(12), Default::default()),
+        FileGraph::new(ByteSize::new(12), BTreeMap::new()),
     );
     let mut graph = StaticGraph::default();
     graph.apply(GraphRevision::INITIAL, delta).expect("граф");
     let sources = [(file.clone(), Arc::new(SourceExcerpt::new("fn main() {}")))].into();
-    let content = CanvasContent::new(Arc::new(graph), sources, Default::default());
+    CanvasContent::new(Arc::new(graph), sources, BTreeSet::new())
+}
+
+fn file_bounds(view: &CanvasView, node: &NodeId) -> CanvasRect {
+    view.snapshot()
+        .expect("кадр")
+        .nodes()
+        .iter()
+        .find(|item| item.id() == node)
+        .expect("файл")
+        .bounds()
+}
+
+fn check_fit((window_width, canvas_width): (f32, f32), expected_width: f32, action: Action) {
+    let file = super::file("main.rs");
+    let content = file_content(&file);
     let node = NodeId::File(file.clone());
     let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem), Arc::new(Assets));
     let (handle, workspace) = cx.update(|cx| {
         gpui_kit::init(cx);
-        let bounds = Bounds::new(Default::default(), size(px(window_width), px(768.0)));
+        let bounds = Bounds::new(
+            gpui_kit::Point::default(),
+            size(px(window_width), px(768.0)),
+        );
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             show: false,
@@ -114,19 +135,10 @@ fn check_fit((window_width, canvas_width): (f32, f32), expected_width: f32, acti
         let canvas = workspace.read(cx).canvas.clone();
         canvas.update(cx, |view, cx| view.set_content(content, cx));
         window.render_frame(cx);
-        let card = |view: &CanvasView| -> CanvasRect {
-            view.snapshot()
-                .expect("кадр")
-                .nodes()
-                .iter()
-                .find(|item| item.id() == &node)
-                .expect("файл")
-                .bounds()
-        };
 
         // Act: переходим к файлу через обычный обработчик холста.
         if matches!(action, Action::DoubleClick) {
-            let center = card(canvas.read(cx)).center();
+            let center = file_bounds(canvas.read(cx), &node).center();
             let position = point(px(center.x()), px(center.y()));
             window.dispatch_event(
                 MouseMoveEvent {
@@ -167,15 +179,15 @@ fn check_fit((window_width, canvas_width): (f32, f32), expected_width: f32, acti
         window.render_frame(cx);
 
         // Assert: свободное место остаётся поровну с обеих сторон карточки.
-        let bounds = card(canvas.read(cx));
+        let bounds = file_bounds(canvas.read(cx), &node);
         assert!((bounds.width() - expected_width).abs() < 0.01, "{bounds:?}");
         assert!(
-            (bounds.center().x() - canvas_width * 0.5).abs() < 0.01,
+            canvas_width.mul_add(-0.5, bounds.center().x()).abs() < 0.01,
             "{bounds:?}"
         );
         let center_y = if matches!(action, Action::RevealLocation) {
-            bounds.origin().y()
-                + crate::card_source::edit_row_center(0) * canvas.read(cx).state().camera().zoom()
+            let zoom = canvas.read(cx).state().camera().zoom();
+            crate::canvas::card_source::edit_row_center(0).mul_add(zoom, bounds.origin().y())
         } else {
             bounds.center().y()
         };

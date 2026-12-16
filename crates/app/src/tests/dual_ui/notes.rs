@@ -4,7 +4,7 @@ use codeview_persistence::{AppDirectories, NoteSource};
 use serde_json::json;
 
 use super::Ui;
-use crate::notes::{NoteAction, markdown_link};
+use crate::app::notes::{NoteAction, markdown_link};
 
 #[test]
 fn escape_after_switching_notes_restores_the_first_view() -> anyhow::Result<()> {
@@ -109,7 +109,7 @@ fn agent_notes_keep_their_owner_and_resolve_again_after_restart() -> anyhow::Res
             let offset = resolved.location().unwrap().range().start().get();
             assert_eq!(offset as usize, source.rfind("run").unwrap());
             view.note_action(NoteAction::Trash(id), cx).unwrap();
-            assert!(view.note_links(id).is_empty());
+            assert_eq!(view.note_links(id), []);
             view.note_action(NoteAction::Restore(id), cx).unwrap();
             id
         })

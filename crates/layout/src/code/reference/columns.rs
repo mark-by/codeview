@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use codeview_graph::NodeId;
 
-use crate::{Rect, geometry::Dimensions};
+use crate::{Dimensions, Rect};
 
 use super::ranking::Siblings;
 
@@ -29,7 +29,7 @@ pub(super) fn split_tall(
     if graph.nodes.len() > 2 && variable_height {
         return cuts.balance(columns, graph);
     }
-    while rank_ratio(&columns) > BREAK_RANKS {
+    while needs_split(&columns) {
         let mut best = None;
         let mut longest = 1;
         for (rank, column) in columns.iter().enumerate() {
@@ -49,7 +49,7 @@ pub(super) fn split_tall(
             break;
         };
         let right = column.split_off(cut);
-        columns.insert(rank + 1, right);
+        columns.insert(rank.saturating_add(1), right);
     }
     columns
 }
@@ -58,10 +58,11 @@ pub(super) fn split_tall(
     clippy::cast_precision_loss,
     reason = "Число узлов и колонок переводится в геометрический порог"
 )]
-fn rank_ratio(columns: &[Vec<usize>]) -> f64 {
+fn needs_split(columns: &[Vec<usize>]) -> bool {
     let longest = columns.iter().map(Vec::len).max().unwrap_or_default();
     (longest as f64 * RANK_SLOT_HEIGHT)
         / (columns.len() as f64 * super::REFERENCE_CARD_WIDTH).max(1.0)
+        > BREAK_RANKS
 }
 
 struct Cuts {
@@ -174,10 +175,10 @@ impl Cuts {
                 .filter_map(|&node| self.positions.get(node).copied().flatten())
             {
                 if let Some(start) = self.crossings.get_mut(i.min(j)) {
-                    *start += 1;
+                    *start = start.saturating_add(1);
                 }
                 if let Some(end) = self.crossings.get_mut(i.max(j)) {
-                    *end -= 1;
+                    *end = end.saturating_sub(1);
                 }
             }
         }
@@ -186,15 +187,15 @@ impl Cuts {
                 *position = None;
             }
         }
-        let mut active = 0;
+        let mut active = 0_isize;
         self.crossings
             .split_last()
             .map_or(&[][..], |(_, rest)| rest)
             .iter()
             .enumerate()
             .filter_map(move |(i, delta)| {
-                active += delta;
-                (active == 0).then_some(i + 1)
+                active = active.saturating_add(*delta);
+                (active == 0).then_some(i.saturating_add(1))
             })
     }
 }

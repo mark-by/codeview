@@ -5,10 +5,13 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, h_flex, menu::ContextMenuExt as _, switch::Switch, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt, div, px,
+};
 
 use super::{CodeView, NoteAction, dispatch_note, menu::note_context_menu};
-use crate::notes::Link;
+use crate::app::notes::Link;
 
 const COLLAPSED_CARD_HEIGHT: f32 = 110.;
 const CARD_HEADER_HEIGHT: f32 = 68.;
@@ -17,7 +20,7 @@ const CARD_FOOTER_HEIGHT: f32 = 48.;
 const CARD_CHARS_PER_LINE: usize = 42;
 
 impl CodeView {
-    pub(super) fn note_card(&self, note: &Note, cx: &mut Context<'_, Self>) -> AnyElement {
+    pub(super) fn note_card(&self, note: &Note, cx: &Context<'_, Self>) -> AnyElement {
         let id = note.id();
         let collapsed = self.notes.collapsed.contains(&id);
         let pinned = self.notes.pinned.range((id, 0)..=(id, usize::MAX)).count();
@@ -31,7 +34,7 @@ impl CodeView {
         let highlighted = self.notes.highlighted == Some(id) || selected;
         let height = self.card_height(note);
         let border = if highlighted {
-            crate::notes::connector::note_ink(cx)
+            crate::app::notes::connector::note_ink(cx)
         } else if self.notes.active == Some(id) {
             cx.theme().primary
         } else {
@@ -80,7 +83,7 @@ impl CodeView {
                                     row.child(
                                         div()
                                             .text_xs()
-                                            .text_color(crate::notes::connector::note_ink(cx))
+                                            .text_color(crate::app::notes::connector::note_ink(cx))
                                             .child(format!("{pinned} pinned ·")),
                                     )
                                     .child(
@@ -184,7 +187,7 @@ impl CodeView {
     }
 }
 
-pub(in crate::notes) fn visible_rows(body: &str, links: &[Link]) -> usize {
+pub(in crate::app::notes) fn visible_rows(body: &str, links: &[Link]) -> usize {
     let mut start = 0;
     let mut rows = 0_usize;
     let mut width = 0_usize;
@@ -211,7 +214,7 @@ pub(in crate::notes) fn visible_rows(body: &str, links: &[Link]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::visible_rows;
-    use crate::notes::Link;
+    use crate::app::notes::Link;
 
     #[test]
     fn markdown_destinations_do_not_make_short_notes_taller() {

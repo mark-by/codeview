@@ -32,6 +32,7 @@ impl CodeView {
             ContextTarget::Symbol { file, offset } => {
                 self.symbol_reason((file, *offset), (operation, cx))
             }
+            _ => Some("Unsupported canvas command target"),
         }
     }
 
@@ -101,15 +102,15 @@ impl CodeView {
         let operation = command.operation;
         match target {
             Some(ContextTarget::File(file)) if operation == Operation::NoteFile => {
-                let body = crate::notes::markdown_link(file.path().as_str(), file, None);
-                self.new_note_dialog(body, (window, cx));
+                let body = crate::app::notes::markdown_link(file.path().as_str(), file, None);
+                Self::new_note_dialog(body, (window, cx));
             }
             Some(ContextTarget::Symbol { file, offset }) if operation == Operation::NoteSymbol => {
                 if let Some(target) = self.resolve_symbol((file, *offset), cx) {
                     let name = target.id().path().join(".");
                     let fragment = format!("symbol={name}");
-                    let body = crate::notes::markdown_link(&name, file, Some(&fragment));
-                    self.new_note_dialog(body, (window, cx));
+                    let body = crate::app::notes::markdown_link(&name, file, Some(&fragment));
+                    Self::new_note_dialog(body, (window, cx));
                 }
             }
             Some(ContextTarget::File(file)) => self.execute_file((file, operation), (window, cx)),
@@ -127,6 +128,7 @@ impl CodeView {
                     self.symbols.focus_answer((file, *offset), kind);
                 }
             }
+            Some(_) => self.error = Some("Unsupported canvas command target".into()),
             None => self.error = Some("Missing command target".into()),
         }
     }
@@ -137,7 +139,7 @@ impl CodeView {
         (window, cx): (&mut Window, &mut Context<'_, Self>),
     ) {
         match operation {
-            Operation::Fit => self.canvas.update(cx, |canvas, cx| canvas.fit_all(cx)),
+            Operation::Fit => self.canvas.update(cx, codeview_canvas::CanvasView::fit_all),
             Operation::ShowAll => self.show_all_tree_paths(cx),
             Operation::SaveView => self.prompt_save_view(window, cx),
             Operation::GraphSettings => self.open_settings(window, cx),
@@ -155,7 +157,7 @@ impl CodeView {
             Operation::FocusFile => self.navigate_path(&PathId::File(file.clone()), cx),
             Operation::FileOutline => self.open_file_outline((file, window), cx),
             Operation::CopyPath => {
-                cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()))
+                cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
             }
             Operation::HideFile => self.hide_root_tree_path((file.root(), path), cx),
             Operation::OpenEditor => self.open_editor(file, cx),
@@ -174,13 +176,13 @@ impl CodeView {
                 .canvas
                 .update(cx, |canvas, cx| canvas.toggle_folder(folder.clone(), cx)),
             Operation::HideFolder => {
-                self.hide_root_tree_path((folder.root(), folder.path().as_str()), cx)
+                self.hide_root_tree_path((folder.root(), folder.path().as_str()), cx);
             }
             _ => self.error = Some("Expected a folder command".into()),
         }
     }
 
-    fn open_editor(&mut self, file: &FileId, cx: &mut Context<'_, Self>) {
+    fn open_editor(&self, file: &FileId, cx: &Context<'_, Self>) {
         let Some(snapshot) = self.snapshot_for(file.root()) else {
             return;
         };

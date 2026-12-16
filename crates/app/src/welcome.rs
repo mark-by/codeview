@@ -17,14 +17,14 @@ use super::commands::AppCommand;
 use super::shell::CodeView;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RecentProject {
+pub(super) struct RecentProject {
     pub path: PathBuf,
     pub title: String,
     pub folder_count: Option<usize>,
 }
 
 impl CodeView {
-    pub(crate) fn render_welcome(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    pub(crate) fn render_welcome(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let recent_projects = self
             .recent_projects
             .iter()
@@ -93,9 +93,7 @@ impl CodeView {
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.dispatch(
                                     AppCommand::OpenFolder,
-                                    HumanOrigin::Panel,
-                                    window,
-                                    cx,
+                                    (HumanOrigin::Panel, window, cx),
                                 );
                             })),
                     )
@@ -107,9 +105,7 @@ impl CodeView {
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.dispatch(
                                     AppCommand::OpenWorkspace,
-                                    HumanOrigin::Panel,
-                                    window,
-                                    cx,
+                                    (HumanOrigin::Panel, window, cx),
                                 );
                             })),
                     ),
@@ -122,7 +118,7 @@ impl CodeView {
                     .icon(IconName::Settings)
                     .label("Settings…")
                     .on_click(cx.listener(|view, _, window, cx| {
-                        view.dispatch(AppCommand::Settings, HumanOrigin::Panel, window, cx);
+                        view.dispatch(AppCommand::Settings, (HumanOrigin::Panel, window, cx));
                     })),
             )
     }

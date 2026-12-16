@@ -13,7 +13,7 @@ struct Projection<'a> {
 }
 
 impl DiffRows {
-    pub(crate) fn project(
+    pub(in crate::canvas) fn project(
         source: &SourceExcerpt,
         comparison: Option<&Comparison>,
         (file, options): (&FileId, &DiffOptions),

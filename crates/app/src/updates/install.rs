@@ -60,7 +60,7 @@ mod mac {
         let mut remaining = 2_u64 * 1024 * 1024 * 1024;
         for (index, entry) in tar.entries()?.enumerate() {
             let mut entry = entry?;
-            ensure!(index < 16384);
+            ensure!(index < 16_384);
             let kind = entry.header().entry_type();
             ensure!(kind.is_file() || kind.is_dir());
             ensure!(entry.path()?.starts_with("CodeView.app"));

@@ -4,7 +4,7 @@ use codeview_canvas::CanvasDelta;
 use codeview_persistence::AppDirectories;
 
 use super::Ui;
-use crate::saved_views::ViewAction;
+use crate::app::saved_views::ViewAction;
 
 #[test]
 fn opening_a_copy_restores_selection_and_visibility_without_reverting_the_updated_view()

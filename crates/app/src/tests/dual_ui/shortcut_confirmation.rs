@@ -13,7 +13,7 @@ fn enter_records_and_confirmed_conflict_reassigns_shortcut() -> anyhow::Result<(
         &storage.path().join("cache"),
     );
     let mut ui = Ui::start(dirs, None);
-    ui.wait_for(|view, _| view.preferences_ready && !view.opening);
+    ui.wait_for(|view, _| view.preferences_ready && !view.workspace_load.opening);
     ui.click("open-settings");
     ui.click("settings-nav-shortcuts");
     ui.click("shortcut-search");

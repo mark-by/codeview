@@ -5,7 +5,7 @@ use codeview_model::{
 };
 
 use super::*;
-use crate::card_source::EDIT_WIDTH;
+use crate::canvas::card_source::EDIT_WIDTH;
 
 #[test]
 fn column_route_keeps_logical_rows() -> Result<(), Box<dyn std::error::Error>> {

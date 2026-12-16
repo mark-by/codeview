@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 
 use codeview_graph::{NodeId, Projection};
 
-use crate::geometry::Dimensions;
-use crate::groups::{GroupId, Groups, group_nodes};
-use crate::{DirtyLayout, Extent, LayoutError, LayoutSnapshot, Rect};
+use crate::{
+    Dimensions, DirtyLayout, Extent, GroupId, Groups, LayoutError, LayoutSnapshot, Rect,
+    group_nodes,
+};
 
 mod dependency_groups;
 mod path_order;
@@ -55,6 +56,7 @@ impl CodeMeasurements {
     }
 
     /// Резервирует полосу подписи в обычной раскладке. Эталонная её не использует.
+    #[must_use]
     pub const fn with_folder_header(mut self, height: u32) -> Self {
         self.folder_header = height;
         self
@@ -65,7 +67,7 @@ impl CodeMeasurements {
         self.sizes.insert(node, size);
     }
 
-    fn header(&self, in_folder: bool) -> u32 {
+    const fn header(&self, in_folder: bool) -> u32 {
         if in_folder && self.reference.is_none() {
             self.folder_header
         } else {
@@ -231,13 +233,13 @@ impl CodeLayout {
 }
 
 fn place_group(input: RankInput, at_root: bool) -> PlacedGroup {
-    let (main, alternatives) = match input.reference {
-        Some(spacing) => reference::place(&input, spacing),
-        None => {
+    let (main, alternatives) = input.reference.map_or_else(
+        || {
             let (rects, footprint) = place(&input, at_root);
             (Arrangement { rects, footprint }, Vec::new())
-        }
-    };
+        },
+        |spacing| reference::place(&input, spacing),
+    );
     PlacedGroup {
         input,
         main,

@@ -1,6 +1,9 @@
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
-use gpui_kit::*;
+use gpui_kit::{
+    AppContext, Axis, Context, Div, DragMoveEvent, Empty, IntoElement, ParentElement, Pixels,
+    Render, Styled, Window, div, px, rems,
+};
 
 use super::CodeView;
 
@@ -66,7 +69,7 @@ impl Side {
 pub(super) struct Layout {
     pub(super) left: Pixels,
     pub(super) right: Pixels,
-    available: Pixels,
+    available: f32,
 }
 
 impl CodeView {
@@ -78,8 +81,9 @@ impl CodeView {
     }
 
     pub(super) fn panel_layout(&self, window: &Window) -> Layout {
-        let width = window.viewport_size().width;
-        let available = width - (width / 3.).min(rems(20.).to_pixels(window.rem_size()));
+        let width = f32::from(window.viewport_size().width);
+        let canvas_min = f32::from(rems(20.).to_pixels(window.rem_size()));
+        let available = width - (width / 3.).min(canvas_min);
         let left = if self.left_visible {
             px(f32::from(self.preferences.navigation_width.unwrap_or(280)))
                 .max(rems(15.).to_pixels(window.rem_size()))
@@ -98,6 +102,8 @@ impl CodeView {
             px(0.)
         };
         // При сужении окна не теряем размеры, выбранные пользователем.
+        let left = f32::from(left);
+        let right = f32::from(right);
         let total = left + right;
         let scale = if total > available {
             available / total
@@ -105,8 +111,8 @@ impl CodeView {
             1.
         };
         Layout {
-            left: left * scale,
-            right: right * scale,
+            left: px(left * scale),
+            right: px(right * scale),
             available,
         }
     }
@@ -120,15 +126,16 @@ impl CodeView {
     ) {
         let side = *event.drag(cx);
         let layout = self.panel_layout(window);
-        let x = event.event.position.x;
+        let x = f32::from(event.event.position.x);
+        let bounds = event.bounds.map(f32::from);
         let (desired, opposite, minimum) = match side {
-            Side::Files => (x - event.bounds.left(), layout.right, rems(15.)),
-            Side::Notes => (event.bounds.right() - x, layout.left, rems(21.)),
+            Side::Files => (x - bounds.left(), layout.right, rems(15.)),
+            Side::Notes => (bounds.right() - x, layout.left, rems(21.)),
         };
         let width = desired
-            .max(minimum.to_pixels(window.rem_size()))
-            .min(layout.available - opposite);
-        let width = u16::try_from(u32::from(width.round())).unwrap_or(u16::MAX);
+            .max(f32::from(minimum.to_pixels(window.rem_size())))
+            .min(layout.available - f32::from(opposite));
+        let width = u16::try_from(u32::from(px(width.round()))).unwrap_or(u16::MAX);
         let preference = self.panel_width(side);
         if *preference != Some(width) {
             *preference = Some(width);

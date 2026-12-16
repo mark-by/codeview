@@ -9,7 +9,10 @@ use codeview_persistence::{AppDirectories, AppPreferences, WorkspaceSettings};
 use codeview_search::{CodeMatch, SearchIndex};
 use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::*;
+use gpui_kit::{
+    App, AppContext, Context, Entity, FocusHandle, SharedString, Subscription, Task, Window,
+    actions,
+};
 
 use super::commands::{AppCommand, registry};
 use super::lsp_workspace::LspWorkspace;
@@ -21,19 +24,33 @@ pub(super) const SHELL_KEY_CONTEXT: &str = "CodeViewShell";
 actions!(
     codeview,
     [
+        #[derive(Eq)]
         FocusSearch,
+        #[derive(Eq)]
         OpenCommandPalette,
+        #[derive(Eq)]
         OpenSettings,
+        #[derive(Eq)]
         TogglePanels,
+        #[derive(Eq)]
         ShowLocalFiles,
+        #[derive(Eq)]
         ShowWorkspace,
+        #[derive(Eq)]
         ShowSavedViews,
+        #[derive(Eq)]
         ShowLenses,
+        #[derive(Eq)]
         ShowChanges,
+        #[derive(Eq)]
         ShowHistory,
+        #[derive(Eq)]
         ShowNotes,
+        #[derive(Eq)]
         ShowSymbols,
+        #[derive(Eq)]
         ShowFindInCode,
+        #[derive(Eq)]
         ShowFindInFile
     ]
 );
@@ -51,6 +68,12 @@ pub(super) enum NavigationSection {
     Symbols,
 }
 
+#[derive(Default)]
+pub(super) struct WorkspaceLoad {
+    pub(super) opening: bool,
+    pub(super) restore_view: bool,
+}
+
 /// Главное окно локального workspace и владелец прикладных подписок.
 pub struct CodeView {
     pub(super) search: Entity<InputState>,
@@ -59,17 +82,17 @@ pub struct CodeView {
     pub(super) file_query: Entity<InputState>,
     pub(super) tree_query: Entity<InputState>,
     pub(super) files: super::file_tree::FileTree,
-    pub(crate) outline: Option<Entity<crate::file_outline::FileOutlineView>>,
+    pub(super) outline: Option<Entity<crate::app::file_outline::FileOutlineView>>,
     pub(super) canvas: Entity<CanvasView>,
-    pub(super) canvas_menu: Option<crate::context_menu::CanvasMenu>,
+    pub(super) canvas_menu: Option<crate::app::context_menu::CanvasMenu>,
     pub(super) runtime: WorkspaceRuntime,
     pub(crate) preferences: AppPreferences,
     pub(crate) preferences_ready: bool,
-    pub(super) updates: crate::updates::Updates,
-    pub(crate) shortcuts: crate::shortcuts::Shortcuts,
+    pub(super) updates: crate::app::updates::Updates,
+    pub(super) shortcuts: crate::app::shortcuts::Shortcuts,
     pub(super) coordinator: Option<Arc<WorkspaceCoordinator>>,
-    pub(crate) roots: crate::roots::RootSessions,
-    pub(crate) recent_projects: Vec<crate::welcome::RecentProject>,
+    pub(super) roots: crate::app::roots::RootSessions,
+    pub(super) recent_projects: Vec<crate::app::welcome::RecentProject>,
     pub(crate) server_selection: Option<codeview_model::RootId>,
     pub(crate) active_view: Option<codeview_persistence::SavedViewId>,
     pub(super) snapshot: Option<Arc<RevisionSnapshot>>,
@@ -81,31 +104,30 @@ pub struct CodeView {
     pub(super) servers: BTreeMap<Language, ServerState>,
     pub(super) lsp: Option<Arc<LspWorkspace>>,
     pub(super) source_graph: Arc<codeview_graph::StaticGraph>,
-    pub(super) lenses: crate::lenses::Lenses,
-    pub(crate) changes: crate::changes::Changes,
-    pub(crate) history: crate::history::History,
+    pub(super) lenses: crate::app::lenses::Lenses,
+    pub(super) changes: crate::app::changes::Changes,
+    pub(super) history: crate::app::history::History,
     pub(super) documents: BTreeMap<codeview_model::FileId, Arc<str>>,
     pub(super) symbols: SymbolController,
     pub(super) symbol_anchors: super::symbol_layer::Anchors,
     pub(super) symbol_error: Option<SharedString>,
     pub(super) error: Option<SharedString>,
-    pub(super) opening: bool,
-    pub(super) restore_view: bool,
-    pub(crate) quick: crate::searching::quick::QuickOpen,
-    pub(super) code_search: crate::searching::code::CodeSearch,
+    pub(super) workspace_load: WorkspaceLoad,
+    pub(super) quick: crate::app::searching::quick::QuickOpen,
+    pub(super) code_search: crate::app::searching::code::CodeSearch,
     pub(super) searched_file: Option<codeview_model::FileId>,
     pub(super) file_results: Vec<CodeMatch>,
     pub(super) search_message: Option<SharedString>,
     pub(super) commands: Option<CommandRegistry>,
-    pub(crate) mcp: crate::mcp::Mcp,
-    pub(crate) notes: crate::notes::Notes,
+    pub(super) mcp: crate::app::mcp::Mcp,
+    pub(super) notes: crate::app::notes::Notes,
     pub(super) command_receiver: std::sync::mpsc::Receiver<AppCommand>,
     pub(super) navigation: NavigationSection,
     pub(super) left_visible: bool,
     pub(super) focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
-    pub(super) _open_task: Option<Task<()>>,
-    pub(super) _snapshot_task: Option<Task<()>>,
+    pub(super) open_task: Option<Task<()>>,
+    pub(super) snapshot_task: Option<Task<()>>,
 }
 
 impl std::fmt::Debug for CodeView {
@@ -113,7 +135,7 @@ impl std::fmt::Debug for CodeView {
         formatter
             .debug_struct("CodeView")
             .field("navigation", &self.navigation)
-            .field("opening", &self.opening)
+            .field("opening", &self.workspace_load.opening)
             .finish_non_exhaustive()
     }
 }
@@ -121,8 +143,7 @@ impl std::fmt::Debug for CodeView {
 impl CodeView {
     /// Создаёт приложение с изолированными каталогами и необязательным CLI-корнем.
     pub fn new(
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        (window, cx): (&mut Window, &mut Context<'_, Self>),
         directories: AppDirectories,
         startup_root: Option<PathBuf>,
     ) -> Self {
@@ -138,7 +159,7 @@ impl CodeView {
             CanvasView::new(window, cx)
                 .with_workspace_file_fit(window)
                 .with_code_targets(move |file, row, cx| {
-                    super::symbol_overlay::graph_symbol_targets(&owner, file, row, cx)
+                    super::symbol_overlay::graph_symbol_targets(&owner, (file, row), cx)
                 })
         });
         let (commands, command_receiver, command_error) = match registry() {
@@ -148,57 +169,14 @@ impl CodeView {
                 (None, receiver, Some(error.to_string().into()))
             }
         };
-        let subscriptions = vec![
-            cx.subscribe_in(&canvas, window, |view, _, event, window, cx| {
-                view.open_canvas_menu(event, (window, cx));
-            }),
-            cx.subscribe(&tree_query, |view, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.filter_tree(cx);
-                }
-            }),
-            cx.subscribe_in(
-                &search,
-                window,
-                |view, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::Focus => view.open_paths(window, cx),
-                    InputEvent::Blur => view.close_quick(cx),
-                    InputEvent::Change => view.refresh_quick(cx),
-                    InputEvent::PressEnter { .. } => {
-                        view.accept_quick(window, cx);
-                    }
-                },
+        let subscriptions = Self::subscriptions(
+            (
+                &canvas,
+                [&tree_query, &search, &code_query, &code_mask, &file_query],
             ),
-            cx.subscribe(&code_query, |view, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.refresh_code(cx);
-                }
-            }),
-            cx.subscribe(&code_mask, |view, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.refresh_code(cx);
-                }
-            }),
-            cx.subscribe(&file_query, |view, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.refresh_file(cx);
-                }
-            }),
-            cx.subscribe(&canvas, |view, _, event: &BlockPressed, cx| {
-                view.select_block(event, cx);
-            }),
-            cx.observe(&canvas, |view, _, cx| {
-                view.sync_tree_focus(cx);
-                view.sync_lens(cx);
-                view.synchronize_symbol_selection(cx);
-                if !view.file_query.read(cx).value().is_empty()
-                    && view.searched_file != view.selected_file(cx)
-                {
-                    view.refresh_file(cx);
-                }
-                view.view_state_changed(cx);
-            }),
-        ];
+            window,
+            cx,
+        );
         let mut view = Self {
             search,
             code_query,
@@ -212,10 +190,10 @@ impl CodeView {
             runtime: WorkspaceRuntime::new(directories),
             preferences: AppPreferences::default(),
             preferences_ready: false,
-            updates: Default::default(),
-            shortcuts: Default::default(),
+            updates: crate::app::updates::Updates::default(),
+            shortcuts: crate::app::shortcuts::Shortcuts::default(),
             coordinator: None,
-            roots: Default::default(),
+            roots: crate::app::roots::RootSessions::default(),
             recent_projects: Vec::new(),
             server_selection: None,
             active_view: None,
@@ -227,31 +205,30 @@ impl CodeView {
             servers: BTreeMap::new(),
             lsp: None,
             source_graph: Arc::default(),
-            lenses: Default::default(),
-            changes: Default::default(),
-            history: Default::default(),
+            lenses: crate::app::lenses::Lenses::default(),
+            changes: crate::app::changes::Changes::default(),
+            history: crate::app::history::History::default(),
             documents: BTreeMap::new(),
             symbols: SymbolController::default(),
             symbol_anchors: super::symbol_layer::Anchors::default(),
             symbol_error: None,
             error: command_error,
-            opening: false,
-            restore_view: false,
-            quick: Default::default(),
-            code_search: Default::default(),
+            workspace_load: WorkspaceLoad::default(),
+            quick: crate::app::searching::quick::QuickOpen::default(),
+            code_search: crate::app::searching::code::CodeSearch::default(),
             searched_file: None,
             file_results: Vec::new(),
             search_message: None,
             commands,
-            mcp: Default::default(),
-            notes: Default::default(),
+            mcp: crate::app::mcp::Mcp::default(),
+            notes: crate::app::notes::Notes::default(),
             command_receiver,
             navigation: NavigationSection::LocalFiles,
             left_visible: true,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
-            _open_task: None,
-            _snapshot_task: None,
+            open_task: None,
+            snapshot_task: None,
         };
         view.apply_shortcuts(window, cx);
         view.focus_handle.focus(window, cx);
@@ -259,17 +236,76 @@ impl CodeView {
         view.open_root(startup_root, cx);
         view.refresh_recent(cx);
         match preferences {
-            Ok(loaded) => view.restore_preferences(loaded, window, cx),
+            Ok(loaded) => Self::restore_preferences(loaded, window, cx),
             Err(error) => view.error = Some(error.into()),
         }
         view
     }
 
-    fn restore_preferences(
-        &mut self,
-        loaded: tokio::sync::oneshot::Receiver<anyhow::Result<AppPreferences>>,
-        window: &mut Window,
+    fn subscriptions(
+        (canvas, [tree_query, search, code_query, code_mask, file_query]): (
+            &Entity<CanvasView>,
+            [&Entity<InputState>; 5],
+        ),
+        window: &Window,
         cx: &mut Context<'_, Self>,
+    ) -> Vec<Subscription> {
+        vec![
+            cx.subscribe_in(canvas, window, |view, _, event, window, cx| {
+                view.open_canvas_menu(event, (window, cx));
+            }),
+            cx.subscribe(tree_query, |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.filter_tree(cx);
+                }
+            }),
+            cx.subscribe_in(
+                search,
+                window,
+                |view, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Focus => view.open_paths(window, cx),
+                    InputEvent::Blur => view.close_quick(cx),
+                    InputEvent::Change => view.refresh_quick(cx),
+                    InputEvent::PressEnter { .. } => {
+                        view.accept_quick(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe(code_query, |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.refresh_code(cx);
+                }
+            }),
+            cx.subscribe(code_mask, |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.refresh_code(cx);
+                }
+            }),
+            cx.subscribe(file_query, |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.refresh_file(cx);
+                }
+            }),
+            cx.subscribe(canvas, |view, _, event: &BlockPressed, cx| {
+                view.select_block(event, cx);
+            }),
+            cx.observe(canvas, |view, _, cx| {
+                view.sync_tree_focus(cx);
+                view.sync_lens(cx);
+                view.synchronize_symbol_selection(cx);
+                if !view.file_query.read(cx).value().is_empty()
+                    && view.searched_file != view.selected_file(cx)
+                {
+                    view.refresh_file(cx);
+                }
+                view.view_state_changed(cx);
+            }),
+        ]
+    }
+    fn restore_preferences(
+        loaded: tokio::sync::oneshot::Receiver<anyhow::Result<AppPreferences>>,
+        window: &Window,
+        cx: &Context<'_, Self>,
     ) {
         cx.spawn_in(window, async move |view, cx| {
             let loaded = loaded

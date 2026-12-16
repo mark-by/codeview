@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result, ensure};
 use tokio::process::Command;
 
 #[derive(Clone, Debug)]
-pub(crate) struct Dotnet {
+pub(in crate::app) struct Dotnet {
     pub(crate) path: PathBuf,
     pub(crate) version: String,
 }

@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::{Capability, LspError, NegotiatedCapabilities, PositionEncoding, TextSync};
 
-pub(crate) fn negotiated(value: Value) -> Result<NegotiatedCapabilities, LspError> {
+pub(super) fn negotiated(value: Value) -> Result<NegotiatedCapabilities, LspError> {
     let type_hierarchy = value
         .get("capabilities")
         .and_then(|capabilities| capabilities.get("typeHierarchyProvider"))
@@ -99,7 +99,7 @@ fn supported(capabilities: &ServerCapabilities, type_hierarchy: bool) -> HashSet
     .collect()
 }
 
-pub(crate) fn client_capabilities() -> ClientCapabilities {
+pub(super) fn client_capabilities() -> ClientCapabilities {
     let dynamic = DynamicRegistrationClientCapabilities {
         dynamic_registration: Some(false),
     };

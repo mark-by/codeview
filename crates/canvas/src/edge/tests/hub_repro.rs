@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, fmt::Write as _, sync::Arc};
 
 use codeview_graph::{ByteSize, FileGraph, FolderId, GraphDelta, NodeId, StaticGraph};
 use codeview_model::{
@@ -6,7 +6,7 @@ use codeview_model::{
 };
 use gpui_kit::{Bounds, point, px, size};
 
-use crate::{
+use crate::canvas::{
     CanvasDelta, CanvasScene, CanvasState, SourceExcerpt, Viewport, palette::dependency_edge,
 };
 
@@ -15,7 +15,7 @@ use super::super::{PaintRoute, raster::Grid};
 #[test]
 fn fitted_overview_paints_both_competing_hubs_within_the_budget()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = RootId::from_uuid(Default::default());
+    let root = RootId::new();
     let mut delta = GraphDelta::default();
     let mut sources = BTreeMap::new();
     let mut state = CanvasState::default();
@@ -44,7 +44,6 @@ fn fitted_overview_paints_both_competing_hubs_within_the_budget()
                         .with_target(DependencyTarget::Resolved(target.clone())),
                 );
                 text.push_str(&line);
-                use std::fmt::Write as _;
                 writeln!(exports, "export const {binding} = {};", leaf + occurrence)?;
             }
             delta.set_file(

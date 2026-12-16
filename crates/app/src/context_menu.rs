@@ -1,8 +1,11 @@
 use codeview_canvas::{CanvasContextRequested, CanvasContextTarget};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::*;
+use gpui_kit::{
+    Context, DismissEvent, Entity, Focusable, IntoElement, ParentElement, Pixels, Point,
+    Subscription, WeakEntity, Window, anchored, deferred, px,
+};
 
-use crate::{CodeView, commands::ContextAction};
+use crate::app::{CodeView, commands::ContextAction};
 
 pub(super) struct CanvasMenu {
     position: Point<Pixels>,
@@ -28,7 +31,7 @@ impl CodeView {
         event: &CanvasContextRequested,
         (window, cx): (&mut Window, &mut Context<'_, Self>),
     ) {
-        let actions = self.context_actions(event.target().clone(), cx);
+        let actions = self.context_actions(event.target(), cx);
         let owner = cx.weak_entity();
         let previous = window.focused(cx);
         let popup = PopupMenu::build(window, cx, move |menu, _, _| {
@@ -58,15 +61,15 @@ impl CodeView {
     }
 }
 
-pub(crate) fn tree_menu(
+pub(super) fn tree_menu(
     menu: PopupMenu,
     (owner, target): (&WeakEntity<CodeView>, &CanvasContextTarget),
-    cx: &mut Context<'_, PopupMenu>,
+    cx: &Context<'_, PopupMenu>,
 ) -> PopupMenu {
     let Some(view) = owner.upgrade() else {
         return menu;
     };
-    let actions = view.read(cx).context_actions(target.clone(), cx);
+    let actions = view.read(cx).context_actions(target, cx);
     append_actions(menu, owner, actions)
 }
 

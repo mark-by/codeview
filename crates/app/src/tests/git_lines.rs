@@ -1,34 +1,15 @@
-use std::{fs, path::Path, process::Command, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
 use codeview_canvas::LineChange::{Added, Modified};
 use codeview_persistence::AppDirectories;
 use codeview_workspace::WorkspaceCoordinator;
 
-use crate::{
+use crate::app::{
     runtime::{PreparedSnapshot, prepare_snapshot},
     workspace::prepare_snapshot_for_operation,
 };
 
-pub(crate) fn git(path: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .args([
-            "-c",
-            "user.name=CodeView",
-            "-c",
-            "user.email=fixture@example.test",
-        ])
-        .args([
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-        ])
-        .args(args)
-        .current_dir(path)
-        .output()
-        .expect("run Git fixture command");
-    assert!(output.status.success(), "{args:?}: {:?}", output.stderr);
-}
+use crate::app::git_lines::Repository;
 
 async fn workspace(root: &Path, storage: &Path) -> WorkspaceCoordinator {
     let directories = AppDirectories::from_roots(&storage.join("support"), &storage.join("cache"));
@@ -55,12 +36,12 @@ async fn prepared_lines_compare_current_worktree_with_head_from_workspace_subfol
     fs::write(&file, "# keep\n# old\n# middle\n# gone\n# end\n").expect("write baseline");
     fs::write(root.join("clean.py"), "# clean\n").expect("write clean file");
     fs::write(root.join("removed.py"), "# removed\n").expect("write deleted file baseline");
-    git(repo.path(), &["init", "-q"]);
-    git(repo.path(), &["add", "--all"]);
-    git(repo.path(), &["commit", "-qm", "base"]);
+    Repository::run_fixture_command(repo.path(), &["init", "-q"]);
+    Repository::run_fixture_command(repo.path(), &["add", "--all"]);
+    Repository::run_fixture_command(repo.path(), &["commit", "-qm", "base"]);
 
     fs::write(&file, "# keep\n# staged\n# middle\n# gone\n# end\n").expect("write staged edit");
-    git(&root, &["add", "--", "with space.py"]);
+    Repository::run_fixture_command(&root, &["add", "--", "with space.py"]);
     fs::write(
         &file,
         "# keep\n# staged\n# extra\n# middle\n# end\n# append\n",
@@ -68,7 +49,7 @@ async fn prepared_lines_compare_current_worktree_with_head_from_workspace_subfol
     .expect("write unstaged edits and deletion");
     fs::write(root.join("new.py"), "# new\n\n").expect("write untracked file");
     fs::write(root.join("staged.py"), "# staged new\n").expect("write staged new file");
-    git(&root, &["add", "--", "staged.py"]);
+    Repository::run_fixture_command(&root, &["add", "--", "staged.py"]);
     fs::remove_file(root.join("removed.py")).expect("delete baseline file");
 
     let coordinator = workspace(&root, storage.path()).await;
@@ -115,8 +96,8 @@ async fn source_without_a_baseline_is_added_only_inside_a_worktree() {
         fs::create_dir(root.path().join("src")).expect("create source folder");
         fs::write(root.path().join("src/file.py"), "# first\n").expect("write source");
         if has_git {
-            git(root.path(), &["init", "-q"]);
-            git(root.path(), &["add", "--", "src/file.py"]);
+            Repository::run_fixture_command(root.path(), &["init", "-q"]);
+            Repository::run_fixture_command(root.path(), &["add", "--", "src/file.py"]);
         }
         let coordinator = workspace(root.path(), storage.path()).await;
         let snapshot = coordinator
@@ -146,14 +127,14 @@ async fn prepared_folders_include_git_changes_without_matching_current_rows() {
         fs::create_dir_all(path.parent().expect("fixture parent")).expect("create folder");
         fs::write(path, contents).expect("write baseline");
     }
-    git(repo.path(), &["init", "-q"]);
-    git(repo.path(), &["add", "--all"]);
-    git(repo.path(), &["commit", "-qm", "base"]);
+    Repository::run_fixture_command(repo.path(), &["init", "-q"]);
+    Repository::run_fixture_command(repo.path(), &["add", "--all"]);
+    Repository::run_fixture_command(repo.path(), &["commit", "-qm", "base"]);
 
     fs::remove_file(root.join("deleted/only.py")).expect("delete the only file");
     fs::write(root.join("binary/data.bin"), b"\0\xfe").expect("change binary");
     fs::write(root.join("staged/file.py"), "# staged change").expect("change staged file");
-    git(&root, &["add", "--", "staged/file.py"]);
+    Repository::run_fixture_command(&root, &["add", "--", "staged/file.py"]);
     fs::write(root.join("staged/file.py"), "# initially clean").expect("working copy matches HEAD");
     fs::create_dir_all(root.join("new dir/child")).expect("create untracked directory");
     fs::write(root.join("new dir/child/file\nname.py"), "# untracked")
@@ -185,9 +166,9 @@ async fn package_lock_keeps_full_text_and_marks_changes_near_eof() {
     let path = repo.path().join("package-lock.json");
     let prefix = format!("{{\n{}\n", "\n".repeat(14_672));
     fs::write(&path, format!("{prefix}  \"name\": \"old\"\n}}\n")).unwrap();
-    git(repo.path(), &["init", "-q"]);
-    git(repo.path(), &["add", "--all"]);
-    git(repo.path(), &["commit", "-qm", "base"]);
+    Repository::run_fixture_command(repo.path(), &["init", "-q"]);
+    Repository::run_fixture_command(repo.path(), &["add", "--all"]);
+    Repository::run_fixture_command(repo.path(), &["commit", "-qm", "base"]);
 
     let current = format!("{prefix}  \"name\": \"new\",\n  \"lockfileVersion\": 3\n}}\n");
     fs::write(&path, &current).unwrap();
@@ -200,7 +181,7 @@ async fn package_lock_keeps_full_text_and_marks_changes_near_eof() {
         assert_eq!(
             line.spans()
                 .iter()
-                .map(|span| span.text())
+                .map(codeview_canvas::SourceSpan::text)
                 .collect::<String>(),
             expected
         );
@@ -219,11 +200,11 @@ async fn rescan_refreshes_line_status_after_commit_without_source_revision_chang
     fs::create_dir_all(root.join("src")).expect("create workspace excluding Git metadata");
     let file = root.join("src/file.py");
     fs::write(&file, "# base\n").expect("write baseline");
-    git(repo.path(), &["init", "-q"]);
-    git(repo.path(), &["add", "--all"]);
-    git(repo.path(), &["commit", "-qm", "base"]);
+    Repository::run_fixture_command(repo.path(), &["init", "-q"]);
+    Repository::run_fixture_command(repo.path(), &["add", "--all"]);
+    Repository::run_fixture_command(repo.path(), &["commit", "-qm", "base"]);
     fs::write(&file, "# changed\n").expect("write current source");
-    git(repo.path(), &["add", "--all"]);
+    Repository::run_fixture_command(repo.path(), &["add", "--all"]);
 
     let coordinator = workspace(&root, storage.path()).await;
     let before = coordinator
@@ -238,7 +219,7 @@ async fn rescan_refreshes_line_status_after_commit_without_source_revision_chang
         Some(Modified)
     );
     assert_eq!(prepared.dirty_folders.len(), 1);
-    git(repo.path(), &["commit", "-qm", "changed"]);
+    Repository::run_fixture_command(repo.path(), &["commit", "-qm", "changed"]);
 
     let mut snapshots = coordinator.subscribe();
     let operation = coordinator.rescan().await.expect("queue rescan");

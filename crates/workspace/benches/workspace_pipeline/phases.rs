@@ -9,7 +9,7 @@ use codeview_model::RelativePath;
 use codeview_persistence::AppDirectories;
 use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator};
 
-use crate::{
+use super::{
     BenchResult,
     audit::validate_graph,
     fixture::Scale,
@@ -73,7 +73,7 @@ impl Benchmark<'_> {
         drop(metadata);
         let snapshot = wait_for_terminal(&coordinator, label, self.limit).await?;
         let elapsed = started.elapsed();
-        let local_edges = validate_graph(&snapshot, label, self.scale, self.workspace_files)?;
+        let local_edges = validate_graph(&snapshot, label, self)?;
         validate_cache(&snapshot, cache)?;
         self.metrics.record(Measurement {
             phase: &format!("{label}_full"),
@@ -102,8 +102,7 @@ impl Benchmark<'_> {
                 "incremental update не продвинул root revision",
             ));
         }
-        let local_edges =
-            validate_graph(&snapshot, "incremental", self.scale, self.workspace_files)?;
+        let local_edges = validate_graph(&snapshot, "incremental", self)?;
         self.metrics.record(Measurement {
             phase: "incremental",
             elapsed,

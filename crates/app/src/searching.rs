@@ -1,5 +1,5 @@
 pub(super) mod code;
-pub(crate) mod quick;
+pub(super) mod quick;
 
 use codeview_graph::NodeId;
 use codeview_model::{FileId, RelativePath, RootId};
@@ -8,11 +8,11 @@ use codeview_workspace::RevisionSnapshot;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::{Scrollable, ScrollableElement as _};
 use gpui_kit::component::{ActiveTheme, Sizable as _, v_flex};
-use gpui_kit::*;
+use gpui_kit::{App, Context, Div, ParentElement, SharedString, Styled, div};
 
 use super::shell::CodeView;
 
-pub(crate) fn prepare_index(snapshot: &RevisionSnapshot) -> SearchIndex {
+pub(super) fn prepare_index(snapshot: &RevisionSnapshot) -> SearchIndex {
     let roots = snapshot.roots().iter().map(|root| (root.id(), root.path()));
     SearchIndex::from_roots(snapshot.source(), roots).with_inventory(snapshot.inventory())
 }
@@ -30,6 +30,7 @@ fn result_key<'a>(
     }
 }
 
+#[derive(Clone, Copy)]
 struct MatchResults<'a> {
     matches: &'a [CodeMatch],
     query_empty: bool,
@@ -105,16 +106,16 @@ impl CodeView {
         cx.notify();
     }
 
-    pub(super) fn navigate_node(&mut self, node: NodeId, cx: &mut Context<'_, Self>) {
+    pub(super) fn navigate_node(&mut self, node: &NodeId, cx: &mut Context<'_, Self>) {
         self.canvas.update(cx, |canvas, cx| {
-            expand_ancestors(canvas, &node);
-            canvas.reveal(&node, cx);
+            expand_ancestors(canvas, node);
+            canvas.reveal(node, cx);
         });
         self.view_state_changed(cx);
         cx.notify();
     }
 
-    pub(super) fn render_file_results(&self, cx: &mut Context<'_, Self>) -> Scrollable<Div> {
+    pub(super) fn render_file_results(&self, cx: &Context<'_, Self>) -> Scrollable<Div> {
         if self.selected_file(cx).is_none() {
             return result_list().child(empty_message("Select a code file on the canvas", cx));
         }
@@ -128,11 +129,7 @@ impl CodeView {
         )
     }
 
-    fn render_matches(
-        &self,
-        input: MatchResults<'_>,
-        cx: &mut Context<'_, Self>,
-    ) -> Scrollable<Div> {
+    fn render_matches(&self, input: MatchResults<'_>, cx: &Context<'_, Self>) -> Scrollable<Div> {
         let mut list = result_list();
         if input.matches.is_empty() && !input.query_empty {
             list = list.child(empty_message(input.empty, cx));
@@ -159,11 +156,8 @@ fn results<T>(outcome: SearchOutcome<T>) -> (Vec<T>, Option<SharedString>) {
 }
 
 fn expand_ancestors(canvas: &mut codeview_canvas::CanvasView, node: &NodeId) {
-    let (root, path) = match node {
-        NodeId::File(file) => (file.root(), file.path()),
-        NodeId::Folder(folder) => (folder.root(), folder.path()),
-    };
-    let mut prefix = path.as_str();
+    let root = node.root();
+    let mut prefix = node.path().as_str();
     while let Some((parent, _)) = prefix.rsplit_once('/') {
         if let Ok(path) = codeview_model::RelativePath::new(parent) {
             canvas
@@ -187,7 +181,7 @@ fn empty_message(message: &'static str, cx: &App) -> Div {
         .child(message)
 }
 
-fn match_button(found: &CodeMatch, index: &SearchIndex, cx: &mut Context<'_, CodeView>) -> Button {
+fn match_button(found: &CodeMatch, index: &SearchIndex, cx: &Context<'_, CodeView>) -> Button {
     let location = found.location();
     let file = location.file();
     let label = format!("{}:{}", index.display_path(file), found.line().get());

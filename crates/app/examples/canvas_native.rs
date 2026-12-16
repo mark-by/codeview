@@ -8,7 +8,10 @@ use std::{
 use codeview_app::{CodeView, bind_keys, install_theme};
 use codeview_persistence::AppDirectories;
 use gpui_kit::component::TitleBar;
-use gpui_kit::*;
+use gpui_kit::{
+    App, AppContext as _, Modifiers, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, Window,
+    application, assets, init, open_window, point, px,
+};
 
 const MOTION: Duration = Duration::from_secs(3);
 
@@ -27,10 +30,9 @@ fn main() -> anyhow::Result<()> {
         bind_keys(cx);
         let directories = directories.clone();
         let root = root.clone();
-        let gate = gate.clone();
         match open_window(TitleBar::window_options(), cx, |window, cx| {
             run(window, cx, &gate);
-            cx.new(|cx| CodeView::new(window, cx, directories, Some(root)))
+            cx.new(|cx| CodeView::new((window, cx), directories, Some(root)))
         }) {
             Ok(_) => cx.activate(true),
             Err(error) => tracing::error!("{error}"),
@@ -48,8 +50,8 @@ fn run(window: &Window, cx: &App, gate: &Path) {
             for (file, phase) in [(pan, Motion::Pan), (zoom, Motion::Zoom)] {
                 let ready = executor
                     .spawn(async move {
-                        let deadline = Instant::now() + Duration::from_secs(45);
-                        while Instant::now() < deadline {
+                        let start = Instant::now();
+                        while start.elapsed() < Duration::from_secs(45) {
                             if file.is_file() {
                                 return true;
                             }
@@ -103,12 +105,12 @@ fn advance(window: &mut Window, cx: &mut App, mut replay: Replay) {
     let elapsed = replay.start.elapsed();
     let seconds = elapsed.min(MOTION).as_secs_f32();
     let leg = seconds.fract();
-    let total = seconds.floor() * 0.2
-        + if leg < 0.5 {
-            leg * 2.0
-        } else {
-            1.0 - (leg - 0.5) * 1.6
-        };
+    let leg_delta = if leg < 0.5 {
+        leg * 2.0
+    } else {
+        (leg - 0.5).mul_add(-1.6, 1.0)
+    };
+    let total = seconds.floor().mul_add(0.2, leg_delta);
     let delta = total - replay.last;
     let (x, y, modifiers) = match replay.phase {
         Motion::Pan => (delta * 180.0, delta * 80.0, Modifiers::none()),
@@ -117,7 +119,10 @@ fn advance(window: &mut Window, cx: &mut App, mut replay: Replay) {
     let size = window.viewport_size();
     window.dispatch_event(
         PlatformInput::Scroll(ScrollEvent {
-            position: point(size.width * 0.50, size.height * 0.45),
+            position: point(
+                px(f32::from(size.width) * 0.50),
+                px(f32::from(size.height) * 0.45),
+            ),
             delta: ScrollDelta::Pixels(point(px(x), px(y))),
             modifiers,
             touch_phase: TouchPhase::Moved,
@@ -126,7 +131,11 @@ fn advance(window: &mut Window, cx: &mut App, mut replay: Replay) {
         cx,
     );
     replay.last = total;
-    replay.frames += 1;
+    let Some(frames) = replay.frames.checked_add(1) else {
+        tracing::error!("Переполнение счётчика кадров");
+        return;
+    };
+    replay.frames = frames;
     if elapsed < MOTION {
         window.on_next_frame(move |window, cx| advance(window, cx, replay));
     } else {
@@ -139,8 +148,12 @@ fn report(phase: Motion, boundary: &str, steps: u32) {
     let Ok(epoch) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
         return;
     };
+    let phase = match phase {
+        Motion::Pan => "Pan",
+        Motion::Zoom => "Zoom",
+    };
     eprintln!(
-        "native_replay {phase:?} {boundary} {} {steps}",
+        "native_replay {phase} {boundary} {} {steps}",
         epoch.as_nanos()
     );
 }

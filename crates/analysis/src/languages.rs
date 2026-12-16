@@ -1,13 +1,13 @@
 mod csharp;
 mod html;
 mod python;
-pub(crate) mod rust;
+pub(super) mod rust;
 mod url;
 
 use codeview_model::DependencyKind;
 use tree_sitter::Node;
 
-use crate::{
+use super::{
     ExtractionError, Language, SymbolKind,
     extract::RawDependency,
     syntax::{node_range, quoted_text},
@@ -28,7 +28,7 @@ const ECMASCRIPT_IMPORT: QuotedImport = QuotedImport {
     field: "source",
 };
 
-pub(crate) fn dependencies(
+pub(super) fn dependencies(
     language: Language,
     node: Node<'_>,
     source: &str,
@@ -225,7 +225,7 @@ const SYMBOL_RULES: &[SymbolRule] = &[
     },
 ];
 
-pub(crate) fn symbol_kind(language: Language, node_kind: &str) -> Option<SymbolKind> {
+pub(super) fn symbol_kind(language: Language, node_kind: &str) -> Option<SymbolKind> {
     let language = if language == Language::Tsx {
         Language::TypeScript
     } else {

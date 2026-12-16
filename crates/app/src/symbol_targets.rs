@@ -1,10 +1,10 @@
 use codeview_canvas::{CodeBlock, SourceExcerpt, SourceLine, SyntaxRole};
 use codeview_model::{ByteOffset, FileId, SymbolId};
 
-use crate::symbols::SymbolClass;
+use crate::app::symbols::SymbolClass;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SymbolTarget {
+pub(super) struct SymbolTarget {
     id: SymbolId,
     offset: ByteOffset,
     class: SymbolClass,
@@ -56,24 +56,24 @@ impl SymbolTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LineToken {
+pub(super) struct LineToken {
     pub(crate) text: String,
     pub(crate) target: Option<SymbolTarget>,
 }
 
-pub(crate) fn line_tokens(
+pub(super) fn line_tokens(
     file: &FileId,
     line: &SourceLine,
-    line_text: &str,
-    line_offset: usize,
+    (line_text, line_offset): (&str, usize),
 ) -> Vec<LineToken> {
     let mut tokens = Vec::new();
     let mut span_offset = line_offset;
     for span in line.spans() {
         for (start, text) in split_identifiers(span.text()) {
-            let offset = span_offset + start;
+            let offset = span_offset.checked_add(start);
             let target = if span.role() == SyntaxRole::Plain {
-                make_target(file, text, line_text, offset, line_offset)
+                offset
+                    .and_then(|offset| make_target(file, (text, offset), (line_text, line_offset)))
             } else {
                 None
             };
@@ -82,14 +82,18 @@ pub(crate) fn line_tokens(
                 target,
             });
         }
-        span_offset += span.text().len();
+        span_offset = span_offset.saturating_add(span.text().len());
     }
     tokens
 }
 
-pub(crate) fn line_start_offsets(source: &str) -> Vec<usize> {
+pub(super) fn line_start_offsets(source: &str) -> Vec<usize> {
     std::iter::once(0)
-        .chain(source.match_indices('\n').map(|(index, _)| index + 1))
+        .chain(
+            source
+                .match_indices('\n')
+                .map(|(index, _)| index.saturating_add(1)),
+        )
         .collect()
 }
 
@@ -113,7 +117,7 @@ fn split_identifiers(text: &str) -> Vec<(usize, &str)> {
             segments.push((cursor, &text[cursor..start]));
         }
         segments.push((start, identifier));
-        cursor = start + identifier.len();
+        cursor = start.saturating_add(identifier.len());
     }
     if cursor < text.len() {
         segments.push((cursor, &text[cursor..]));
@@ -123,10 +127,8 @@ fn split_identifiers(text: &str) -> Vec<(usize, &str)> {
 
 fn make_target(
     file: &FileId,
-    name: &str,
-    line: &str,
-    offset: usize,
-    line_offset: usize,
+    (name, offset): (&str, usize),
+    (line, line_offset): (&str, usize),
 ) -> Option<SymbolTarget> {
     let mut chars = name.chars();
     let first = chars.next()?;
@@ -169,7 +171,8 @@ fn classify(name: &str, line: &str, offset: usize) -> SymbolClass {
         };
     }
     let after = line
-        .get(offset + name.len()..)
+        .get(offset..)
+        .and_then(|tail| tail.get(name.len()..))
         .unwrap_or_default()
         .trim_start();
     if after.starts_with('(') {

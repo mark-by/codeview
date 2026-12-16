@@ -24,6 +24,7 @@ impl fmt::Display for SavedViewId {
 
 /// Выделение на холсте без содержимого файлов.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ViewSelection {
     /// Выбранные файлы.
     pub files: Vec<FileId>,
@@ -31,6 +32,21 @@ pub struct ViewSelection {
     pub folders: Vec<(RootId, RelativePath)>,
     /// Выбранные объявления.
     pub symbols: Vec<SymbolId>,
+}
+
+impl ViewSelection {
+    /// Собирает выделение из файлов, папок и объявлений на холсте.
+    pub const fn new(
+        files: Vec<FileId>,
+        folders: Vec<(RootId, RelativePath)>,
+        symbols: Vec<SymbolId>,
+    ) -> Self {
+        Self {
+            files,
+            folders,
+            symbols,
+        }
+    }
 }
 
 /// Именованный снимок холста.

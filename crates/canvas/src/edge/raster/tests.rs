@@ -5,13 +5,16 @@ use crate::CanvasPoint;
 fn subthreshold_alpha_accumulates_before_quantization() {
     let bounds = Bounds::new(point(px(0.), px(0.)), size(px(160.), px(50.)));
     let grid = Grid::new(bounds, 1.).expect("raster viewport");
-    let mut edge = crate::edge::tests::edge(
+    let mut edge = crate::canvas::edge::tests::edge(
         [CanvasPoint::new(10., 20.5), CanvasPoint::new(130., 20.5)],
         1.,
     );
-    let coverage = crate::edge_geometry::crowd::MIN_COVERAGE * 0.9;
-    edge.geometry =
-        crate::edge_geometry::EdgePathGeometry::new(edge.geometry.endpoints(), 1., [coverage; 5]);
+    let coverage = crate::canvas::edge_geometry::crowd::MIN_COVERAGE * 0.9;
+    edge.geometry = crate::canvas::edge_geometry::EdgePathGeometry::new(
+        edge.geometry.endpoints(),
+        1.,
+        [coverage; 5],
+    );
     let routes: Vec<_> = (0..16).map(|_| PaintRoute::canonical(&edge)).collect();
     let tiles = grid.draw(&routes, 1.);
     let expected = 1. - (1. - coverage).powi(16);
@@ -22,11 +25,15 @@ fn subthreshold_alpha_accumulates_before_quantization() {
 fn alpha(tiles: &[Tile], x: usize, y: usize) -> u8 {
     tiles
         .iter()
-        .find(|tile| {
-            (tile.x..tile.x + tile.width).contains(&x)
-                && (tile.y..tile.y + tile.height).contains(&y)
+        .find_map(|tile| {
+            let column = x.checked_sub(tile.x)?;
+            let row = y.checked_sub(tile.y)?;
+            if column >= tile.width || row >= tile.height {
+                return None;
+            }
+            tile.alpha
+                .get(row.checked_mul(tile.width)?.checked_add(column)?)
         })
-        .and_then(|tile| tile.alpha.get((y - tile.y) * tile.width + x - tile.x))
         .copied()
         .unwrap_or_default()
 }
@@ -35,7 +42,7 @@ fn alpha(tiles: &[Tile], x: usize, y: usize) -> u8 {
 fn middle_fade_draws_both_tails_but_selected_stroke_crosses_center() {
     let bounds = Bounds::new(point(px(10.), px(0.)), size(px(720.), px(40.)));
     let grid = Grid::new(bounds, 2.).expect("raster viewport");
-    let edge = crate::edge::tests::edge(
+    let edge = crate::canvas::edge::tests::edge(
         [CanvasPoint::new(0., 20.), CanvasPoint::new(7000., 20.)],
         0.1,
     );
@@ -51,7 +58,7 @@ fn middle_fade_draws_both_tails_but_selected_stroke_crosses_center() {
         previous = value;
     }
     assert!(levels.len() > 12, "ступени вместо плавного профиля");
-    let selected = crate::edge_geometry::tests::focused_long_edge();
+    let selected = crate::canvas::edge_geometry::tests::focused_long_edge();
     let solid = grid.draw(&[PaintRoute::canonical(&selected)], 1.);
     assert!(alpha(&solid, 2, 3) > 200);
     assert!(alpha(&solid, 700, 3) > 200);
@@ -64,7 +71,7 @@ fn disabled_highlight_restores_middle_fade_for_selected_route() {
     let grid = Grid::new(bounds, 2.).expect("raster viewport");
     let mut display = crate::DisplayFilters::default();
     display.set_highlight_selected_connections(false);
-    let selected = crate::edge_geometry::tests::focused_long_edge_with_display(&display);
+    let selected = crate::canvas::edge_geometry::tests::focused_long_edge_with_display(&display);
 
     let ordinary = grid.draw(&[PaintRoute::canonical(&selected)], 1.);
 
@@ -91,18 +98,10 @@ fn alpha_is_composited_per_route_in_the_image_under_cards() {
                         opacity: 0.5,
                         transpose: false,
                     };
-                    grid.bin(
-                        &mut bins,
-                        &[p(4., 23.), p(4., 29.), p(60., 29.), p(60., 23.)],
-                        0,
-                        ink,
-                    );
-                    grid.bin(
-                        &mut bins,
-                        &[p(24., 4.), p(24., 60.), p(32., 60.), p(32., 4.)],
-                        1,
-                        ink,
-                    );
+                    let horizontal = [p(4., 23.), p(4., 29.), p(60., 29.), p(60., 23.)];
+                    let vertical = [p(24., 4.), p(24., 60.), p(32., 60.), p(32., 4.)];
+                    grid.bin(&mut bins, (&horizontal, 0, ink));
+                    grid.bin(&mut bins, (&vertical, 1, ink));
                     (
                         grid,
                         bins.into_iter()
@@ -111,11 +110,11 @@ fn alpha_is_composited_per_route_in_the_image_under_cards() {
                     )
                 },
                 |bounds, (grid, tiles), window, _| {
-                    window.paint_quad(fill(bounds, rgb(0x2040a0)));
-                    let images = paint(grid, tiles, rgb(0xd02050).into(), window);
+                    window.paint_quad(fill(bounds, rgb(0x0020_40a0)));
+                    let images = paint((grid, tiles), rgb(0x00d0_2050).into(), window);
                     assert_eq!(images.len(), 1);
                     let image = images.first().expect("uploaded tile");
-                    let scale = window.scale_factor() as usize;
+                    let scale = grid.width / 64;
                     assert_eq!(
                         image
                             .as_bytes(0)
@@ -124,7 +123,7 @@ fn alpha_is_composited_per_route_in_the_image_under_cards() {
                         Some(&128)
                     );
                     let card = Bounds::new(point(px(30.), px(18.)), size(px(10.), px(16.)));
-                    window.paint_quad(fill(card, rgb(0x169348)));
+                    window.paint_quad(fill(card, rgb(0x0016_9348)));
                 },
             )
             .size_full()
@@ -142,8 +141,9 @@ fn alpha_is_composited_per_route_in_the_image_under_cards() {
     cx.simulate_window_scale_factor_change(window.into(), 1.);
     cx.update_window(window.into(), |_, window, _| window.refresh())
         .expect("scale");
-    for scale in [1, 2] {
-        cx.simulate_window_scale_factor_change(window.into(), scale as f32);
+    for scale in [1_u16, 2] {
+        cx.simulate_window_scale_factor_change(window.into(), f32::from(scale));
+        let scale = u32::from(scale);
         cx.update_window(window.into(), |_, window, _| window.refresh())
             .expect("scale");
         let shot = cx.capture_screenshot(window.into()).expect("Metal RGBA");
@@ -178,8 +178,8 @@ fn thin_stroke_keeps_ink_at_fractional_phases_on_both_sides_of_tile() {
                 let polygon = [
                     Vertex::new(CanvasPoint::new(x - 8., y), 0.),
                     Vertex::new(CanvasPoint::new(x - 8., y + width), 0.),
-                    Vertex::new(CanvasPoint::new(x + 8., y + width + slope * 16.), 1.),
-                    Vertex::new(CanvasPoint::new(x + 8., y + slope * 16.), 1.),
+                    Vertex::new(CanvasPoint::new(x + 8., slope.mul_add(16., y + width)), 1.),
+                    Vertex::new(CanvasPoint::new(x + 8., slope.mul_add(16., y)), 1.),
                 ];
                 let ink = Ink {
                     coverage: [1.; 5],
@@ -188,14 +188,14 @@ fn thin_stroke_keeps_ink_at_fractional_phases_on_both_sides_of_tile() {
                     transpose: true,
                 };
                 let mut bins = grid.bins();
-                grid.bin(&mut bins, &polygon, 0, ink);
+                grid.bin(&mut bins, (&polygon, 0, ink));
                 let tiles: Vec<_> = bins.into_iter().filter_map(Tile::raster).collect();
                 for column in [255, 256] {
                     let integral: f32 = (0..grid.height)
                         .map(|row| f32::from(alpha(&tiles, column, row)) / 255.)
                         .sum();
                     assert!(
-                        (integral - width * scale).abs() <= 0.02,
+                        width.mul_add(-scale, integral).abs() <= 0.02,
                         "scale={scale} slope={slope} phase={phase} column={column}: {integral}"
                     );
                 }
@@ -223,11 +223,12 @@ fn ribbon_has_continuous_coverage_across_segments_and_tile_boundary() {
         transpose: true,
     };
     let mut bins = frame.bins();
-    frame.bin(&mut bins, &polygon(248., 256.), 0, ink);
-    frame.bin(&mut bins, &polygon(256., 272.), 0, ink);
+    frame.bin(&mut bins, (&polygon(248., 256.), 0, ink));
+    frame.bin(&mut bins, (&polygon(256., 272.), 0, ink));
     let tiles: Vec<_> = bins.into_iter().filter_map(Tile::raster).collect();
     assert_eq!(tiles.len(), 2);
-    for x in 248..272 {
+    for column in 248_u16..272 {
+        let x = usize::from(column);
         let tile = tiles
             .iter()
             .find(|tile| x >= tile.x && x < tile.x + tile.width)
@@ -236,7 +237,7 @@ fn ribbon_has_continuous_coverage_across_segments_and_tile_boundary() {
             .alpha
             .get((8 - tile.y) * tile.width + x - tile.x)
             .expect("raster sample");
-        let expected = 1. - (x as f32 + 0.5 - 248.) / 24.;
+        let expected = 1. - (f32::from(column) + 0.5 - 248.) / 24.;
         assert!(
             (f32::from(*pixel) / 255. - expected).abs() <= 1. / 255.,
             "x={x}: {pixel}"

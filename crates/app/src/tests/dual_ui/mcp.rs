@@ -198,7 +198,7 @@ fn note_files_are_independent_of_links_and_only_the_owner_can_replace_them() -> 
             let files = view.snapshot.as_ref().unwrap().inventory();
             let linked = files.keys().next().unwrap().clone();
             let explicit = files.keys().next_back().unwrap().clone();
-            let body = crate::notes::markdown_link("A", &linked, None);
+            let body = crate::app::notes::markdown_link("A", &linked, None);
             let agent = |id| Some((id, "Assistant".to_owned()));
             let publish = json!({"title":"A","body":body,"files":[explicit]});
             let result = view

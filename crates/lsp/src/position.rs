@@ -3,7 +3,7 @@ use lsp_types::{Position, Range};
 
 use crate::{PositionEncoding, PositionError};
 
-pub(crate) fn offset_to_position(
+pub(super) fn offset_to_position(
     text: &str,
     offset: ByteOffset,
     encoding: PositionEncoding,
@@ -46,7 +46,7 @@ fn line_start_for_offset(text: &str, offset: usize) -> Result<(u32, usize), Posi
     Ok((line, line_start))
 }
 
-pub(crate) fn range_to_offsets(
+pub(super) fn range_to_offsets(
     text: &str,
     range: Range,
     encoding: PositionEncoding,

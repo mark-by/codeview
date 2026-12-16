@@ -1,7 +1,7 @@
 use codeview_canvas::SourceExcerpt;
 use codeview_model::{FileId, RelativePath, RootId};
 
-use crate::{
+use crate::app::{
     symbol_targets::{SymbolTarget, line_start_offsets, line_tokens},
     symbols::SymbolClass,
 };
@@ -41,7 +41,7 @@ fn code_card_targets_skip_keywords_literals_and_line_comments() {
     );
     let targets = targets_for_source(&file, "fn run() { let value = 42; } // hidden\n");
 
-    let names: Vec<_> = targets.iter().map(|target| target.name()).collect();
+    let names: Vec<_> = targets.iter().map(SymbolTarget::name).collect();
     assert_eq!(names, ["run", "value"]);
 }
 
@@ -77,15 +77,15 @@ fn targets_for_source(file: &FileId, source: &str) -> Vec<SymbolTarget> {
             let text = spans
                 .spans()
                 .iter()
-                .map(|span| span.text())
+                .map(codeview_canvas::SourceSpan::text)
                 .collect::<String>();
-            line_tokens(file, spans, &text, offset)
+            line_tokens(file, spans, (&text, offset))
         })
         .filter_map(|token| token.target)
         .collect()
 }
 
-fn class_of(targets: &[crate::symbol_targets::SymbolTarget], name: &str) -> SymbolClass {
+fn class_of(targets: &[crate::app::symbol_targets::SymbolTarget], name: &str) -> SymbolClass {
     targets
         .iter()
         .find(|target| target.name() == name)

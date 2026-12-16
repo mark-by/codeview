@@ -1,11 +1,13 @@
 use codeview_graph::{FolderId, NodeId};
 use codeview_model::FileId;
-use gpui_kit::*;
+use gpui_kit::{
+    App, Context, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Window, px,
+};
 
 use crate::{Camera, CanvasDelta, CanvasPoint, CanvasRect, CanvasStatus, CanvasTool, CanvasView};
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum DragState {
+pub(super) enum DragState {
     Context {
         start: CanvasPoint,
         position: Point<Pixels>,
@@ -19,7 +21,7 @@ pub(crate) enum DragState {
     },
 }
 
-pub(crate) enum NodePress {
+pub(super) enum NodePress {
     Activate(NodeId),
     Toggle(NodeId),
     Select(NodeId),
@@ -59,10 +61,7 @@ impl CanvasView {
     ) {
         let file = point
             .and_then(|point| self.scene.as_ref()?.snapshot().hit_test(point))
-            .and_then(|node| match node {
-                NodeId::File(file) => Some(file),
-                NodeId::Folder(_) => None,
-            });
+            .and_then(NodeId::file);
         let changed_file = self.state.set_hovered_file(file);
         if changed_file {
             self.prepare_frame(cx);
@@ -135,7 +134,7 @@ impl CanvasView {
         self.press_node(NodePress::new(node, event, cx), cx);
     }
 
-    pub(crate) fn press_node(&mut self, press: NodePress, cx: &mut Context<'_, Self>) {
+    pub(super) fn press_node(&mut self, press: NodePress, cx: &mut Context<'_, Self>) {
         match press {
             NodePress::Activate(node) => return self.activate(node, cx),
             NodePress::Toggle(node) => self.state.selection_mut().toggle_node(node),
@@ -146,8 +145,7 @@ impl CanvasView {
 
     pub(crate) fn pointer_move(
         &mut self,
-        point: CanvasPoint,
-        pressed: Option<MouseButton>,
+        (point, pressed): (CanvasPoint, Option<MouseButton>),
         cx: &mut Context<'_, Self>,
     ) -> bool {
         if pressed.is_none() {
@@ -199,9 +197,7 @@ impl CanvasView {
 
     pub(crate) fn scroll(
         &mut self,
-        point: CanvasPoint,
-        event: &ScrollEvent,
-        window: &Window,
+        (point, event, window): (CanvasPoint, &ScrollEvent, &Window),
         cx: &mut Context<'_, Self>,
     ) {
         if self.status() != CanvasStatus::Ready {
@@ -209,16 +205,14 @@ impl CanvasView {
         }
         if apply_scroll(
             self.state.camera_mut(),
-            point,
-            event,
-            window.rem_size(),
-            event.modifiers.secondary(cx),
+            (point, event),
+            (window.rem_size(), event.modifiers.secondary(cx)),
         ) {
             self.refresh(cx);
         }
     }
 
-    pub(crate) fn pinch(&mut self, point: CanvasPoint, delta: f32, cx: &mut Context<'_, Self>) {
+    pub(crate) fn pinch(&mut self, (point, delta): (CanvasPoint, f32), cx: &mut Context<'_, Self>) {
         if apply_pinch(self.state.camera_mut(), point, delta) {
             self.refresh(cx);
         }
@@ -237,10 +231,8 @@ impl CanvasView {
             .as_ref()
             .into_iter()
             .flat_map(|scene| scene.snapshot().nodes())
-            .filter_map(|node| match node.id() {
-                NodeId::File(file) => Some(file.clone()),
-                NodeId::Folder(_) => None,
-            })
+            .filter_map(|node| node.id().file())
+            .cloned()
             .collect();
         self.state
             .selection_mut()
@@ -248,9 +240,9 @@ impl CanvasView {
     }
 
     fn activate(&mut self, node: NodeId, cx: &mut Context<'_, Self>) {
-        match node {
-            NodeId::Folder(folder) => self.toggle_folder(folder, cx),
-            NodeId::File(_) => self.fit_node(&node, cx),
+        match node.into_file() {
+            Err(folder) => self.toggle_folder(folder, cx),
+            Ok(file) => self.fit_node(&NodeId::File(file), cx),
         }
     }
 
@@ -268,12 +260,10 @@ impl CanvasView {
     }
 }
 
-pub(crate) fn apply_scroll(
+pub(super) fn apply_scroll(
     camera: &mut Camera,
-    point: CanvasPoint,
-    event: &ScrollEvent,
-    line_height: Pixels,
-    zoom: bool,
+    (point, event): (CanvasPoint, &ScrollEvent),
+    (line_height, zoom): (Pixels, bool),
 ) -> bool {
     let delta = event.delta.pixel_delta(line_height);
     if zoom {
@@ -287,6 +277,6 @@ pub(crate) fn apply_scroll(
     }
 }
 
-pub(crate) fn apply_pinch(camera: &mut Camera, point: CanvasPoint, delta: f32) -> bool {
+pub(super) fn apply_pinch(camera: &mut Camera, point: CanvasPoint, delta: f32) -> bool {
     camera.zoom_at(point, 1.0 + delta)
 }

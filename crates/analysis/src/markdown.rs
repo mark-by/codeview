@@ -1,9 +1,9 @@
 use codeview_model::DependencyKind;
 use markdown::{ParseOptions, mdast::Node};
 
-use crate::{AnalysisError, AnalysisInput, output::Extraction, syntax::text_range};
+use super::{AnalysisError, AnalysisInput, output::Extraction, syntax::text_range};
 
-pub(crate) fn extract(input: &AnalysisInput) -> Result<Extraction, AnalysisError> {
+pub(super) fn extract(input: &AnalysisInput) -> Result<Extraction, AnalysisError> {
     let tree = markdown::to_mdast(input.source(), &ParseOptions::gfm())
         .map_err(AnalysisError::MarkdownParse)?;
     let mut extraction = Extraction::default();

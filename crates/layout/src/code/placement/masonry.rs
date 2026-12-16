@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use crate::geometry::Dimensions;
+use crate::Dimensions;
 
 #[derive(Default)]
 pub(super) struct Packing {

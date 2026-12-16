@@ -1,13 +1,13 @@
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use codeview_graph::{ByteSize, FileGraph, FolderId, GraphDelta, NodeId, StaticGraph};
 use codeview_model::{
-    ByteOffset, DependencyRecord, DependencyTarget, FileId, GraphRevision, RelativePath, RootId,
-    SymbolId, TextRange,
+    ByteOffset, DependencyRecord, DependencyTarget, FileId, GraphRevision, RelativePath, SymbolId,
+    TextRange,
 };
 use gpui_kit::assets::Assets;
 use gpui_kit::prelude::*;
@@ -139,7 +139,7 @@ struct Fixture {
 }
 
 fn file(path: &str) -> FileId {
-    let root = RootId::from_uuid(Default::default());
+    let root = super::test_root();
     let path = RelativePath::new(path).expect("тестовый путь должен быть валидным");
     FileId::new(root, path)
 }
@@ -308,7 +308,7 @@ fn selected_file_keeps_dependency_rows_when_incident_edges_leave_viewport() {
         )
         .expect("видна правая половина выбранной карточки без endpoints");
     let snapshot = fixture.scene.snapshot();
-    assert!(snapshot.edges().is_empty());
+    assert_eq!(snapshot.edges().len(), 0);
     let selected = snapshot
         .nodes()
         .iter()
@@ -335,7 +335,7 @@ fn selected_file_keeps_dependency_rows_when_incident_edges_leave_viewport() {
         .iter()
         .find(|node| node.id() == &NodeId::File(fixture.a.clone()))
         .expect("выбранная карточка остаётся на экране");
-    assert!(selected.dependency_rows().is_empty());
+    assert_eq!(selected.dependency_rows().len(), 0);
 }
 
 #[test]
@@ -382,8 +382,8 @@ fn graph_culling_hit_testing_and_code_lod_use_distinct_coordinate_spaces() {
     let viewport = Viewport::new(200.0, 150.0);
     *fixture.state.camera_mut() = Camera::default();
     assert!(fixture.state.camera_mut().pan_by(CanvasDelta::new(
-        viewport.width() * 0.5 - center.x(),
-        viewport.height() * 0.5 - center.y(),
+        viewport.width().mul_add(0.5, -center.x()),
+        viewport.height().mul_add(0.5, -center.y()),
     )));
     fixture
         .scene
@@ -442,7 +442,8 @@ fn graph_curve_spacing_stays_in_world_space_when_camera_moves() {
             (after.source(), after.target(), after.count()),
             (before.source(), before.target(), before.count())
         );
-        assert!((bend(after) - 1.25 * bend(before)).abs() < 0.001);
+        let expected_bend = 1.25 * bend(before);
+        assert!((bend(after) - expected_bend).abs() < 0.001);
     }
 }
 
@@ -522,7 +523,7 @@ fn panned_viewport_keeps_crossing_edge_with_both_nodes_off_screen() {
         .first()
         .expect("связь между папками")
         .clone();
-    let center = (edge.start().x() + edge.end().x()) * 0.5;
+    let center = edge.start().x().midpoint(edge.end().x());
     fixture
         .state
         .camera_mut()
@@ -616,7 +617,7 @@ fn hiding_dependencies_preserves_layout_and_visible_nodes() {
     let mut fixture = fixture(CanvasMode::Graph, true);
     fixture.refresh_full_graph_at_current_camera();
     let before = Arc::clone(fixture.scene.snapshot());
-    assert!(!before.edges().is_empty());
+    assert_ne!(before.edges().len(), 0);
     let revision = fixture.scene.snapshot().revision();
     let content = fixture.scene.snapshot().content();
     fixture
@@ -627,7 +628,7 @@ fn hiding_dependencies_preserves_layout_and_visible_nodes() {
 
     fixture.refresh_full_graph_at_current_camera();
 
-    assert!(fixture.scene.snapshot().edges().is_empty());
+    assert_eq!(fixture.scene.snapshot().edges().len(), 0);
     assert_eq!(fixture.scene.snapshot().nodes().len(), 5);
     let geometry = |snapshot: &crate::RenderSnapshot| {
         snapshot
@@ -799,7 +800,7 @@ fn file_clicks_focus_incident_edges_until_selection_is_cleared() {
         assert_eq!(pairs(cx), all);
         let a_center = center(cx, &a);
         let b_center = center(cx, &b);
-        click(window, cx, a_center, Modifiers::default());
+        click(window, cx, (a_center, Modifiers::default()));
         assert_eq!(pairs(cx), [(a.clone(), c.clone())].into());
 
         let is_mac = cx.platform_info().is_mac();
@@ -808,9 +809,9 @@ fn file_clicks_focus_incident_edges_until_selection_is_cleared() {
             control: !is_mac,
             ..Default::default()
         };
-        click(window, cx, b_center, secondary);
+        click(window, cx, (b_center, secondary));
         assert_eq!(pairs(cx), all);
-        click(window, cx, a_center, secondary);
+        click(window, cx, (a_center, secondary));
         assert_eq!(pairs(cx), [(b.clone(), c.clone())].into());
         view.update(cx, |view, cx| view.set_dependencies_visible(false, cx));
         assert!(pairs(cx).is_empty());
@@ -819,17 +820,16 @@ fn file_clicks_focus_incident_edges_until_selection_is_cleared() {
         window.press("escape", cx);
         assert_eq!(pairs(cx), all);
 
-        click(window, cx, a_center, Modifiers::default());
+        click(window, cx, (a_center, Modifiers::default()));
         assert_eq!(pairs(cx), [(a.clone(), c.clone())].into());
         click(
             window,
             cx,
-            CanvasPoint::new(990.0, 40.0),
-            Modifiers::default(),
+            (CanvasPoint::new(990.0, 40.0), Modifiers::default()),
         );
         assert_eq!(pairs(cx), all);
 
-        click(window, cx, a_center, Modifiers::default());
+        click(window, cx, (a_center, Modifiers::default()));
         assert_eq!(pairs(cx), [(a.clone(), c)].into());
         view.update(cx, |view, cx| {
             view.update_selection(
@@ -924,7 +924,7 @@ fn pointer_hover_prioritizes_files_without_selecting_or_exceeding_limit() {
         );
         assert_route(cx, &a, false);
 
-        click(window, cx, b_center, Modifiers::default());
+        click(window, cx, (b_center, Modifiers::default()));
         move_pointer(window, cx, (a_center, Modifiers::default()));
         assert_route(cx, &b, true);
         window.press("escape", cx);
@@ -1039,19 +1039,18 @@ fn temporal_edges_request_frames_without_rebuilding_the_canonical_snapshot() {
     .expect("кадр анимации и reduced motion");
 }
 
-#[test]
-fn wheel_reversal_preserves_edge_ink_and_settles_to_exact_canonical_paint() {
-    use crate::edge::paint_probe;
-
+fn wheel_scene() -> (CanvasScene, CanvasState) {
     let mut delta = GraphDelta::default();
     let a = file("a.rs");
     let mut imports = BTreeMap::new();
     let line = "import './b';\n";
-    for row in 0..96 {
+    for row in 0_usize..96 {
         let b = file(&format!("b{row:02}.rs"));
-        let start = u32::try_from(row * line.len()).expect("import offset");
-        let range = TextRange::new(ByteOffset::new(start), ByteOffset::new(start + 1))
-            .expect("import range");
+        let offset = row.checked_mul(line.len()).expect("смещение строки");
+        let start = u32::try_from(offset).expect("import offset");
+        let end = start.checked_add(1).expect("конец импорта");
+        let range =
+            TextRange::new(ByteOffset::new(start), ByteOffset::new(end)).expect("import range");
         imports.insert(
             u32::try_from(row).expect("row index"),
             DependencyRecord::new(a.clone(), "b".into(), range)
@@ -1070,6 +1069,50 @@ fn wheel_reversal_preserves_edge_ink_and_settles_to_exact_canonical_paint() {
         .filters_mut()
         .display_mut()
         .set_ordinary_edge_limit(32);
+    (scene, state)
+}
+
+fn assert_continuing_ink(
+    before: &[crate::canvas::edge::paint_probe::PaintedRoute],
+    after: &[crate::canvas::edge::paint_probe::PaintedRoute],
+    dy: f32,
+) {
+    let mut continuing = false;
+    for route in before {
+        let moved = route
+            .endpoints
+            .map(|point| CanvasPoint::new(point.x(), point.y() + dy));
+        if let Some(matched) =
+            after.iter().find(|candidate| {
+                candidate.id == route.id
+                    && candidate.endpoints.iter().zip(moved).all(|(p, q)| {
+                        (p.x() - q.x()).abs() < 0.001 && (p.y() - q.y()).abs() < 0.001
+                    })
+            })
+        {
+            assert_eq!(route.opacity.to_bits(), matched.opacity.to_bits());
+            continuing = true;
+        }
+    }
+    assert!(
+        continuing,
+        "при смене направления должны остаться общие маршруты"
+    );
+}
+
+fn set_wheel_camera(view: &mut CanvasView, cx: &mut gpui_kit::Context<'_, CanvasView>) {
+    let camera = view.state_mut().camera_mut();
+    *camera = Camera::default();
+    assert!(camera.zoom_by(0.3));
+    assert!(camera.pan_by(CanvasDelta::new(0.0, -200.0)));
+    view.refresh(cx);
+}
+
+#[test]
+fn wheel_reversal_preserves_edge_ink_and_settles_to_exact_canonical_paint() {
+    use crate::canvas::edge::paint_probe;
+
+    let (scene, state) = wheel_scene();
     let (mut app, handle, view) = open_canvas(scene, state);
     let wheel = |pointer: CanvasPoint, delta| {
         ScrollEvent {
@@ -1083,16 +1126,7 @@ fn wheel_reversal_preserves_edge_ink_and_settles_to_exact_canonical_paint() {
     let (camera, canonical, initial, initial_raster, pointer) = app
         .update_window(handle, |_, window, cx| {
             cx.set_reduce_motion(true);
-            view.update(cx, |view, cx| {
-                *view.state_mut().camera_mut() = Camera::default();
-                assert!(view.state_mut().camera_mut().zoom_by(0.3));
-                assert!(
-                    view.state_mut()
-                        .camera_mut()
-                        .pan_by(CanvasDelta::new(0.0, -200.0))
-                );
-                view.refresh(cx);
-            });
+            view.update(cx, set_wheel_camera);
             window.render_frame(cx);
             let pointer = CanvasPoint::new(700.0, 350.0);
             let initial = paint_probe::take();
@@ -1104,7 +1138,7 @@ fn wheel_reversal_preserves_edge_ink_and_settles_to_exact_canonical_paint() {
             window.render_frame(cx);
             window.simulate_next_frame(cx);
             let initial_raster = paint_probe::take_raster();
-            assert!(!initial_raster.is_empty());
+            assert_ne!(initial_raster.len(), 0);
             (
                 *view.read(cx).state().camera(),
                 snapshot,
@@ -1122,18 +1156,14 @@ fn wheel_reversal_preserves_edge_ink_and_settles_to_exact_canonical_paint() {
             assert_ne!(canvas.state().camera(), &camera);
             let snapshot = canvas.snapshot().expect("after outward wheel");
             assert_eq!(snapshot.edges().len(), 32);
-            assert_ne!(
-                snapshot
-                    .edges()
-                    .iter()
-                    .map(|edge| edge.route)
-                    .collect::<Vec<_>>(),
-                canonical
+            let routes = |frame: &crate::RenderSnapshot| {
+                frame
                     .edges()
                     .iter()
                     .map(|edge| edge.route)
                     .collect::<Vec<_>>()
-            );
+            };
+            assert_ne!(routes(snapshot), routes(&canonical));
             window.render_frame(cx);
             *view.read(cx).state().camera()
         })
@@ -1150,27 +1180,8 @@ fn wheel_reversal_preserves_edge_ink_and_settles_to_exact_canonical_paint() {
         window.draw(cx).clear(cx);
         let after = paint_probe::take();
         assert!((1..=32).contains(&after.len()));
-        let continuing: Vec<_> = before
-            .iter()
-            .filter_map(|route| {
-                let dy = camera.offset().y() - outgoing.offset().y();
-                let moved = route
-                    .endpoints
-                    .map(|point| CanvasPoint::new(point.x(), point.y() + dy));
-                let matched = after.iter().find(|candidate| {
-                    candidate.id == route.id
-                        && candidate.endpoints.iter().zip(moved).all(|(p, q)| {
-                            (p.x() - q.x()).abs() < 0.001 && (p.y() - q.y()).abs() < 0.001
-                        })
-                })?;
-                Some((route.opacity, matched.opacity))
-            })
-            .collect();
-        assert!(
-            !continuing.is_empty(),
-            "reversal must keep live routes present in both cameras"
-        );
-        assert!(continuing.iter().all(|(a, b)| a.to_bits() == b.to_bits()));
+        let dy = camera.offset().y() - outgoing.offset().y();
+        assert_continuing_ink(&before, &after, dy);
     })
     .expect("wheel reversed before handoff");
 
@@ -1411,7 +1422,7 @@ fn tree_map_toolbar_retains_return_to_graph() {
 fn quick_settings_button_dispatches_action_to_parent() {
     let Fixture { scene, state, .. } = fixture(CanvasMode::Graph, true);
     let opened = Rc::new(Cell::new(0));
-    let (mut cx, window, _) = open_canvas_with_probe(scene, state, Some(opened.clone()));
+    let (mut cx, window, _) = open_canvas_with_probe(scene, state, Some(Rc::clone(&opened)));
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click("canvas-quick-settings", cx);
@@ -1461,7 +1472,7 @@ fn scene_changes_clear_hover_even_when_a_file_remains_under_the_pointer() {
         move_pointer(window, cx, (center, Modifiers::default()));
         assert_eq!(view.read(cx).state().hovered_file(), Some(&id));
 
-        let replacement = CanvasContent::new(graph, BTreeMap::new(), Default::default());
+        let replacement = CanvasContent::new(graph, BTreeMap::new(), BTreeSet::new());
         view.update(cx, |view, cx| view.set_content(replacement, cx));
         assert_file_at_center(cx);
         assert!(view.read(cx).state().hovered_file().is_none());
@@ -1521,7 +1532,7 @@ fn open_sized_canvas(
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    Default::default(),
+                    gpui_kit::Point::default(),
                     size(px(width), px(768.0)),
                 ))),
                 show: false,
@@ -1557,14 +1568,14 @@ impl Render for FittedCanvas {
             .flex_col()
             .when_some(self.1.clone(), |element, opened| {
                 element.on_action(move |_: &crate::OpenQuickSettings, _, _| {
-                    opened.set(opened.get() + 1);
+                    opened.set(opened.get().checked_add(1).expect("число открытий"));
                 })
             })
             .child(self.0.clone())
     }
 }
 
-fn click(window: &mut Window, cx: &mut App, center: CanvasPoint, modifiers: Modifiers) {
+fn click(window: &mut Window, cx: &mut App, (center, modifiers): (CanvasPoint, Modifiers)) {
     let position = point(px(center.x()), px(center.y()));
     move_pointer(window, cx, (center, modifiers));
     window.dispatch_event(

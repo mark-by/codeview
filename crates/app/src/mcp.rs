@@ -43,7 +43,7 @@ async fn restarting_http_rotates_the_access_token() -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) fn register(registry: &mut CommandRegistry) -> anyhow::Result<()> {
+pub(super) fn register(registry: &mut CommandRegistry) -> anyhow::Result<()> {
     for &tool in protocol::TOOLS {
         let id = CommandId::new(&format!("mcp.{tool}"))?;
         let capability = match tool {
@@ -64,7 +64,7 @@ pub(crate) fn register(registry: &mut CommandRegistry) -> anyhow::Result<()> {
 }
 
 #[derive(Default)]
-pub(crate) struct Mcp {
+pub(super) struct Mcp {
     server: Option<Server>,
     task: Option<Task<()>>,
     sessions: BTreeMap<u64, Session>,
@@ -73,11 +73,11 @@ pub(crate) struct Mcp {
 }
 
 impl Mcp {
-    pub(crate) fn enabled(&self) -> bool {
+    pub(crate) const fn enabled(&self) -> bool {
         self.server.is_some()
     }
 
-    pub(crate) fn starting(&self) -> bool {
+    pub(crate) const fn starting(&self) -> bool {
         self.task.is_some() && self.server.is_none() && self.error.is_none()
     }
 

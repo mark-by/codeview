@@ -8,7 +8,10 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     v_flex,
 };
-use gpui_kit::*;
+use gpui_kit::{
+    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt, div,
+};
 
 use super::{shell::CodeView, symbols::QUERY_KINDS};
 
@@ -18,6 +21,7 @@ mod labels;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy)]
 enum Group<'a> {
     Loading(QueryKind),
     Answer(&'a SymbolAnswer),
@@ -48,7 +52,7 @@ impl CodeView {
             })
     }
 
-    pub(super) fn render_selected_symbols(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    pub(super) fn render_selected_symbols(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let file_count = self
             .canvas
             .read(cx)
@@ -150,8 +154,8 @@ impl CodeView {
         {
             return;
         }
-        match location {
-            SourceLocation::Workspace(location) => {
+        match location.workspace() {
+            Ok(location) => {
                 self.navigate_location(location, cx);
                 // reveal_location заменяет выбор узлом файла. Сохраняем также символы,
                 // пока наблюдатель холста не снял их ответы.
@@ -175,7 +179,7 @@ impl CodeView {
                     }
                 });
             }
-            SourceLocation::External(location) => cx.open_url(location.url().as_str()),
+            Err(location) => cx.open_url(location.url().as_str()),
         }
     }
 }

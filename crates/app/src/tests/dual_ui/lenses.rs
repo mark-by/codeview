@@ -118,7 +118,7 @@ fn removing_scoped_root_recalculates_legend_for_remaining_files() -> anyhow::Res
     });
     ui.cx.update(|cx| {
         ui.view.update(cx, |view, cx| {
-            view.root_action((file.root(), crate::roots::RootAction::Remove), cx);
+            view.root_action((file.root(), crate::app::roots::RootAction::Remove), cx);
         });
     });
     ui.wait_for(|view, cx| {
@@ -144,8 +144,8 @@ fn removing_scoped_root_recalculates_legend_for_remaining_files() -> anyhow::Res
 
 #[test]
 fn recent_changes_uses_added_and_removed_lines_only_for_roots_with_head() -> anyhow::Result<()> {
-    use crate::git_lines::{FileChange, Repository};
-    use crate::shell::NavigationSection;
+    use crate::app::git_lines::{FileChange, Repository};
+    use crate::app::shell::NavigationSection;
 
     let storage = tempfile::tempdir()?;
     let dirs = AppDirectories::from_roots(
@@ -176,7 +176,7 @@ fn recent_changes_uses_added_and_removed_lines_only_for_roots_with_head() -> any
     let file = ui.cx.update(|cx| {
         ui.view.update(cx, |view, cx| {
             let file = view.documents.keys().next().unwrap().clone();
-            let mut data = crate::git_lines::WorkingChanges::default();
+            let mut data = crate::app::git_lines::WorkingChanges::default();
             data.repositories.insert(
                 file.root(),
                 Repository {
@@ -189,7 +189,7 @@ fn recent_changes_uses_added_and_removed_lines_only_for_roots_with_head() -> any
                 FileChange {
                     base: Some("fn old() {}\n".into()),
                     current: view.documents.get(&file).cloned(),
-                    hunks: vec![crate::git_lines::Hunk {
+                    hunks: vec![crate::app::git_lines::Hunk {
                         old: 0..1,
                         new: 0..2,
                     }],
@@ -198,7 +198,8 @@ fn recent_changes_uses_added_and_removed_lines_only_for_roots_with_head() -> any
                     binary: false,
                 },
             );
-            view.changes.replace(crate::changes::Changes::new(data));
+            view.changes
+                .replace(crate::app::changes::Changes::new(data));
             view.canvas.update(cx, |_, cx| cx.notify());
             file
         })

@@ -3,10 +3,12 @@ use std::collections::BTreeMap;
 use codeview_canvas::CanvasCommand;
 use codeview_commands::{CommandId, CommandOrigin, HumanOrigin};
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::*;
+use gpui_kit::{
+    Context, KeyDownEvent, KeybindingKeystroke, Keystroke, OperatingSystem, SharedString, Window,
+};
 
-use crate::commands::{AppCommand, app_commands};
-use crate::shell::CodeView;
+use crate::app::commands::{AppCommand, app_commands};
+use crate::app::shell::CodeView;
 
 struct Binding {
     id: CommandId,
@@ -16,7 +18,7 @@ struct Binding {
 
 /// Привязки принадлежат окну. Глобальная карта GPUI остаётся у компонентов.
 #[derive(Default)]
-pub(crate) struct Shortcuts(BTreeMap<&'static str, Binding>);
+pub(super) struct Shortcuts(BTreeMap<&'static str, Binding>);
 
 pub(super) fn label(key: &str) -> String {
     let mut result = String::new();
@@ -163,11 +165,11 @@ impl CodeView {
             return;
         }
         let origin = HumanOrigin::Shortcut;
-        if self.command_enabled(&binding.id, &self.command_context(origin), cx) {
+        if self.command_enabled(&binding.id, (&self.command_context(origin), cx)) {
             let id = binding.id.clone();
             cx.stop_propagation();
             window.prevent_default();
-            self.dispatch_id(&id, origin, window, cx);
+            self.dispatch_id(&id, (origin, window, cx));
         }
     }
 }

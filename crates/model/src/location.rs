@@ -125,9 +125,23 @@ impl ExternalLocation {
 
 /// Результат навигации, который сохраняет границу workspace и внешних URI.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum SourceLocation {
     /// Файл принадлежит открытому корню.
     Workspace(Location),
     /// Документ находится вне открытых корней.
     External(ExternalLocation),
+}
+
+impl SourceLocation {
+    /// Возвращает позицию в рабочей области.
+    ///
+    /// # Errors
+    /// Для внешнего документа возвращает его URI и диапазон вместо позиции в файле проекта.
+    pub const fn workspace(&self) -> Result<&Location, &ExternalLocation> {
+        match self {
+            Self::Workspace(location) => Ok(location),
+            Self::External(location) => Err(location),
+        }
+    }
 }

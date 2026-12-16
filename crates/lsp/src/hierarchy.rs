@@ -6,7 +6,7 @@ use lsp_types::{
     TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri, WorkDoneProgressParams,
 };
 
-use crate::{
+use super::{
     RequestError,
     failure::Failure,
     mapper::LocationMapper,
@@ -14,19 +14,19 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum CallDirection {
+pub(super) enum CallDirection {
     Incoming,
     Outgoing,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum TypeDirection {
+pub(super) enum TypeDirection {
     Supertypes,
     Subtypes,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum HierarchyDirection {
+pub(super) enum HierarchyDirection {
     Calls(CallDirection),
     Types(TypeDirection),
 }

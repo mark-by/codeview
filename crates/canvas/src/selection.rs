@@ -13,13 +13,13 @@ pub struct Selection {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum EdgeSelection<'a> {
+pub(super) enum EdgeSelection<'a> {
     Overview(&'a Selection),
     Files(&'a BTreeSet<FileId>),
 }
 
 impl Selection {
-    pub(crate) fn for_edges(&self) -> EdgeSelection<'_> {
+    pub(super) fn for_edges(&self) -> EdgeSelection<'_> {
         if self.files.is_empty() {
             EdgeSelection::Overview(self)
         } else {
@@ -32,9 +32,9 @@ impl Selection {
         self.files.clear();
         self.folders.clear();
         self.symbols.clear();
-        match node {
-            NodeId::File(file) => self.replace_file(file),
-            NodeId::Folder(folder) => {
+        match node.into_file() {
+            Ok(file) => self.replace_file(file),
+            Err(folder) => {
                 self.folders.insert(folder);
             }
         }
@@ -42,9 +42,9 @@ impl Selection {
 
     /// Переключает файл или папку без изменения остальных узлов.
     pub fn toggle_node(&mut self, node: NodeId) {
-        match node {
-            NodeId::File(file) => self.toggle_file(file),
-            NodeId::Folder(folder) => {
+        match node.into_file() {
+            Ok(file) => self.toggle_file(file),
+            Err(folder) => {
                 if !self.folders.remove(&folder) {
                     self.folders.insert(folder);
                 }
@@ -58,11 +58,11 @@ impl Selection {
         self.folders.clear();
         self.symbols.clear();
         for node in nodes {
-            match node {
-                NodeId::File(file) => {
+            match node.into_file() {
+                Ok(file) => {
                     self.files.insert(file);
                 }
-                NodeId::Folder(folder) => {
+                Err(folder) => {
                     self.folders.insert(folder);
                 }
             }
@@ -71,9 +71,9 @@ impl Selection {
 
     /// Проверяет членство видимого узла.
     pub fn is_node_selected(&self, node: &NodeId) -> bool {
-        match node {
-            NodeId::File(file) => self.files.contains(file),
-            NodeId::Folder(folder) => self.folders.contains(folder),
+        match node.try_file() {
+            Ok(file) => self.files.contains(file),
+            Err(folder) => self.folders.contains(folder),
         }
     }
 

@@ -4,10 +4,13 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{
+    App, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
+    uniform_list,
+};
 
 use super::HistoryAction;
-use crate::{CodeView, git_lines::history::Commit};
+use crate::app::{CodeView, git_lines::history::Commit};
 
 mod compare;
 mod menus;

@@ -3,12 +3,12 @@ use std::collections::BTreeSet;
 use codeview_model::{DependencyKind, DependencyRecord, FileId, SymbolId, TextRange};
 use tree_sitter::Node;
 
-use crate::{
+use super::{
     AnalysisInput, ExtractionError, Language, SymbolBlock, SymbolKind, SymbolOutline, languages,
     output::Extraction, syntax::node_range,
 };
 
-pub(crate) struct RawDependency {
+pub(super) struct RawDependency {
     pub(crate) specifier: String,
     pub(crate) kind: DependencyKind,
     pub(crate) range: TextRange,
@@ -52,7 +52,7 @@ struct SymbolDeclaration<'a> {
     kind: SymbolKind,
 }
 
-pub(crate) fn extract(input: &AnalysisInput, root: Node<'_>) -> Extraction {
+pub(super) fn extract(input: &AnalysisInput, root: Node<'_>) -> Extraction {
     if input.language() == Language::Shell {
         return shell::extract(input, root);
     }
@@ -182,7 +182,7 @@ impl ExtractContext<'_> {
         let name_node = node
             .child_by_field_name("name")
             .ok_or(ExtractionError::MissingSymbolName { range })?;
-        let name = crate::syntax::node_text(name_node, self.source)?;
+        let name = super::syntax::node_text(name_node, self.source)?;
         if name.is_empty() {
             return Err(ExtractionError::MissingSymbolName { range });
         }

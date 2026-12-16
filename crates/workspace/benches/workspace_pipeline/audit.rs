@@ -3,18 +3,15 @@ use std::collections::BTreeSet;
 use codeview_model::{DependencyTarget, RelativePath};
 use codeview_workspace::{RevisionSnapshot, WorkspaceStatus};
 
-use crate::{
-    BenchResult,
-    fixture::{Scale, dependency_target},
-    invalid,
-};
+use super::{BenchResult, fixture::dependency_target, invalid, phases::Benchmark};
 
 pub(super) fn validate_graph(
     snapshot: &RevisionSnapshot,
     label: &str,
-    scale: Scale,
-    workspace_files: usize,
+    benchmark: &Benchmark<'_>,
 ) -> BenchResult<usize> {
+    let scale = benchmark.scale;
+    let workspace_files = benchmark.workspace_files;
     if !matches!(snapshot.status(), WorkspaceStatus::Ready { .. }) {
         return Err(invalid(format!(
             "{label}: операция не завершилась Ready; failures={}",
@@ -29,7 +26,7 @@ pub(super) fn validate_graph(
             files.len()
         )));
     }
-    let mut edges = 0;
+    let mut edges = 0_usize;
     for (language, count) in scale.groups() {
         for index in 0..count {
             let path = RelativePath::new(&language.relative_path(index))?;
@@ -61,7 +58,9 @@ pub(super) fn validate_graph(
                     "{label}: {path}: distinct local targets={actual:?}, expected={expected:?}"
                 )));
             }
-            edges += actual.len();
+            edges = edges
+                .checked_add(actual.len())
+                .ok_or_else(|| invalid("Переполнение счётчика связей"))?;
         }
     }
     if edges != scale.expected_total(scale.edges_per_file)? {

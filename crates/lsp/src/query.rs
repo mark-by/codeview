@@ -7,7 +7,7 @@ use lsp_types::{
 use serde::{Serialize, de::DeserializeOwned};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
+use super::{
     DocumentVersion, LspError, QueryContext, QueryKind, QueryOutcome, QueryStatus, RequestError,
     ServerSession, SymbolQuery,
     document::Document,
@@ -20,7 +20,7 @@ use crate::{
 };
 
 #[derive(Debug)]
-pub(crate) struct PreparedQuery {
+pub(super) struct PreparedQuery {
     pub(crate) file: FileId,
     pub(crate) uri: Uri,
     pub(crate) position: Position,
@@ -29,13 +29,13 @@ pub(crate) struct PreparedQuery {
     pub(crate) context: QueryContext,
 }
 
-pub(crate) struct QueryExecution<'a> {
+pub(super) struct QueryExecution<'a> {
     pub(crate) session: &'a Session,
     pub(crate) prepared: &'a PreparedQuery,
     pub(crate) cancellation: &'a CancellationToken,
 }
 
-pub(crate) struct QueryLocations {
+pub(super) struct QueryLocations {
     pub(crate) destinations: Vec<SourceLocation>,
     pub(crate) call_sites: Vec<Vec<SourceLocation>>,
 }
@@ -204,13 +204,10 @@ impl QueryExecution<'_> {
             return true;
         }
         let documents = self.session.documents.lock().await;
-        match documents.get(&self.prepared.file) {
-            Some(document) => {
-                document.version != self.prepared.version
-                    || Some(document.revision) != self.prepared.context.document_revision
-            }
-            None => true,
-        }
+        documents.get(&self.prepared.file).is_none_or(|document| {
+            document.version != self.prepared.version
+                || Some(document.revision) != self.prepared.context.document_revision
+        })
     }
 }
 
@@ -227,7 +224,9 @@ async fn prepare(session: &Session, query: &SymbolQuery) -> Result<PreparedQuery
         query.target.offset,
         session.capabilities.encoding,
     )?;
-    Ok(prepared_document(query, document, position))
+    let prepared = prepared_document(query, document, position);
+    drop(documents);
+    Ok(prepared)
 }
 
 fn prepared_document(
@@ -253,11 +252,11 @@ async fn map_locations(
     mapper: &mut LocationMapper<'_>,
     locations: Vec<Location>,
 ) -> Result<Vec<SourceLocation>, Failure> {
-    let mut mapped = Vec::with_capacity(locations.len());
+    let mut sources = Vec::with_capacity(locations.len());
     for location in locations {
-        mapped.push(mapper.convert(location.uri, location.range).await?);
+        sources.push(mapper.convert(location.uri, location.range).await?);
     }
-    Ok(mapped)
+    Ok(sources)
 }
 
 const fn outcome(context: QueryContext, status: QueryStatus) -> QueryOutcome {

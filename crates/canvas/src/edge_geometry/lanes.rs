@@ -66,9 +66,9 @@ impl Candidate {
         let right = ((hi + SPREAD) * 4.0).ceil() as i64;
         let [first, last] = self.limits;
         for attempt in 0..ATTEMPTS {
-            let distance = (attempt + 1) / 2;
+            let distance = attempt.saturating_add(1) / 2;
             let lane = origin.wrapping_add(if attempt % 2 == 0 {
-                -distance
+                distance.saturating_neg()
             } else {
                 distance
             });

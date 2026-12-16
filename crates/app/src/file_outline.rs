@@ -10,9 +10,13 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement, Render,
+    Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt,
+    UniformListScrollHandle, WeakEntity, Window, div, rems, uniform_list,
+};
 
-use crate::{commands::AppCommand, shell::CodeView};
+use crate::app::{commands::AppCommand, shell::CodeView};
 
 #[derive(Clone)]
 struct OutlineRow {
@@ -144,8 +148,8 @@ impl CodeView {
         let Some(rows) = OutlineRows::prepare(self, file) else {
             return;
         };
-        self.action(AppCommand::ShowLocalFiles, window, cx);
-        self.navigate_node(codeview_graph::NodeId::File(file.clone()), cx);
+        self.action(AppCommand::ShowLocalFiles, (window, cx));
+        self.navigate_node(&codeview_graph::NodeId::File(file.clone()), cx);
         let owner = cx.weak_entity();
         let Some(index) = &self.search_index else {
             return;
@@ -193,7 +197,7 @@ impl SectionKind {
     }
 }
 
-pub(crate) struct FileOutlineView {
+pub(super) struct FileOutlineView {
     owner: WeakEntity<CodeView>,
     file_path: SharedString,
     rows: OutlineRows,
@@ -203,7 +207,7 @@ pub(crate) struct FileOutlineView {
 }
 
 impl FileOutlineView {
-    fn section(&self, kind: SectionKind, cx: &mut Context<'_, Self>) -> Div {
+    fn section(&self, kind: SectionKind, cx: &Context<'_, Self>) -> Div {
         let (rows, scroll) = match kind {
             SectionKind::Symbols => (&self.rows.symbols, &self.symbol_scroll),
             SectionKind::Imports => (&self.rows.imports, &self.import_scroll),
@@ -241,7 +245,7 @@ impl FileOutlineView {
         )
     }
 
-    fn row(&self, row: &OutlineRow, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn row(&self, row: &OutlineRow, cx: &Context<'_, Self>) -> AnyElement {
         let location = row.location.clone();
         let line = row.line;
         let revision = row.revision;

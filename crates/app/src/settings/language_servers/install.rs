@@ -17,7 +17,7 @@ use super::{
     Choice, Detail, Package, Page, ServerAction, ServerEditor, ServerInfo, detail::log_lines,
     list::text_label,
 };
-use crate::managed_server::Stage;
+use crate::app::managed_server::Stage;
 
 impl ServerEditor {
     pub(super) fn choose(
@@ -26,7 +26,7 @@ impl ServerEditor {
         cx: &Context<'_, Self>,
     ) -> Div {
         let language = detail.server.1;
-        let busy = info.busy;
+        let busy = info.operation.busy;
         let buttons = h_flex().justify_end().flex_wrap().gap_2().child(
             Button::new("language-server-choose-cancel")
                 .small()
@@ -91,7 +91,7 @@ impl ServerEditor {
         (detail, info): (&Detail, &ServerInfo),
         (buttons, cx): (Div, &Context<'_, Self>),
     ) -> Div {
-        let busy = info.busy;
+        let busy = info.operation.busy;
         let language = detail.server.1;
         match detail.choice {
             Choice::Detected => {

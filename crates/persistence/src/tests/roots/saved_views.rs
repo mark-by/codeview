@@ -24,7 +24,9 @@ fn saved_view_survives_pan_restart_and_export_without_reverting_project_settings
     settings.set_camera(camera);
     settings.set_mode(WorkspaceMode::TreeMap);
     settings.filters_mut().layout_mut().activate("connected");
-    let view = settings.save_view("Обзор".into(), selection(id)).unwrap();
+    let selected = selection(id);
+    let snapshot = ViewSelection::new(selected.files, selected.folders, selected.symbols);
+    let view = settings.save_view("Обзор".into(), snapshot).unwrap();
     settings.set_camera(Camera::default());
     settings.set_mode(WorkspaceMode::CodeGraph);
     settings.filters_mut().layout_mut().deactivate("connected");

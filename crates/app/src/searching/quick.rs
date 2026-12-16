@@ -7,13 +7,15 @@ use std::sync::{Arc, Weak};
 
 use codeview_graph::NodeId;
 use codeview_search::{PathId, SearchIndex};
-use gpui_kit::*;
+use gpui_kit::{
+    AppContext, Context, Focusable, ScrollStrategy, Task, UniformListScrollHandle, Window,
+};
 
 use self::catalog::{Catalog, Target};
-use crate::shell::CodeView;
+use crate::app::shell::CodeView;
 
 #[derive(Default)]
-pub(crate) struct QuickOpen {
+pub(in crate::app) struct QuickOpen {
     open: bool,
     recent: Vec<Target>,
     index: Weak<SearchIndex>,
@@ -148,7 +150,7 @@ impl CodeView {
             quick.selected = quick
                 .selected
                 .saturating_add_signed(delta)
-                .min(quick.len() - 1);
+                .min(quick.len().saturating_sub(1));
             quick
                 .scroll
                 .scroll_to_item(quick.selected, ScrollStrategy::Nearest);
@@ -201,6 +203,6 @@ impl CodeView {
             }
         };
         self.quick.remember(Target::Path(path.clone()));
-        self.navigate_node(node, cx);
+        self.navigate_node(&node, cx);
     }
 }

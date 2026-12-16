@@ -1,8 +1,13 @@
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, App, Bounds, ContentMask, Context, Element, ElementId, FocusHandle,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Overflow, PinchEvent, Pixels,
+    Point, ScrollEvent, Size, Style, WeakEntity, Window, point, relative,
+};
 
-use crate::{CanvasPoint, CanvasView, interaction::DragState};
+use crate::canvas::{CanvasPoint, CanvasView, interaction::DragState};
 
-pub(crate) struct CanvasSurface {
+pub(super) struct CanvasSurface {
     content: AnyElement,
     view: WeakEntity<CanvasView>,
     focus: FocusHandle,
@@ -118,10 +123,8 @@ impl Element for CanvasSurface {
         }
         // Пузырьковая фаза идёт в обратном порядке: символ получает click раньше фона.
         register_events(
-            self.view.clone(),
-            self.focus.clone(),
-            bounds,
-            hitbox.clone(),
+            (self.view.clone(), self.focus.clone()),
+            (bounds, hitbox.clone()),
             window,
         );
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -131,10 +134,8 @@ impl Element for CanvasSurface {
 }
 
 fn register_events(
-    view: WeakEntity<CanvasView>,
-    focus: FocusHandle,
-    bounds: Bounds<Pixels>,
-    hitbox: Hitbox,
+    (view, focus): (WeakEntity<CanvasView>, FocusHandle),
+    (bounds, hitbox): (Bounds<Pixels>, Hitbox),
     window: &mut Window,
 ) {
     window.on_mouse_event({
@@ -159,6 +160,14 @@ fn register_events(
             }
         }
     });
+    register_camera_events(view, (bounds, hitbox), window);
+}
+
+fn register_camera_events(
+    view: WeakEntity<CanvasView>,
+    (bounds, hitbox): (Bounds<Pixels>, Hitbox),
+    window: &mut Window,
+) {
     window.on_mouse_event({
         let view = view.clone();
         let hitbox = hitbox.clone();
@@ -180,7 +189,7 @@ fn register_events(
                     }
                     false
                 } else {
-                    canvas.pointer_move(point, event.pressed_button, cx)
+                    canvas.pointer_move((point, event.pressed_button), cx)
                 }
             });
             if handled.is_ok_and(|handled| handled) {
@@ -221,7 +230,7 @@ fn register_events(
             if phase.bubble() && hitbox.should_handle_scroll(window) {
                 let point = local(event.position, bounds);
                 if view
-                    .update(cx, |canvas, cx| canvas.scroll(point, event, window, cx))
+                    .update(cx, |canvas, cx| canvas.scroll((point, event, window), cx))
                     .is_ok()
                 {
                     cx.stop_propagation();
@@ -234,7 +243,7 @@ fn register_events(
             let point = local(event.position, bounds);
             if view
                 .update(cx, |canvas, cx| {
-                    canvas.pinch(point, event.delta, cx);
+                    canvas.pinch((point, event.delta), cx);
                 })
                 .is_ok()
             {
@@ -244,9 +253,7 @@ fn register_events(
     });
 }
 
-pub(crate) fn local(position: Point<Pixels>, bounds: Bounds<Pixels>) -> CanvasPoint {
-    CanvasPoint::new(
-        f32::from(position.x - bounds.left()),
-        f32::from(position.y - bounds.top()),
-    )
+pub(super) fn local(position: Point<Pixels>, bounds: Bounds<Pixels>) -> CanvasPoint {
+    let offset = position.relative_to(&bounds.origin);
+    CanvasPoint::new(offset.x.into(), offset.y.into())
 }

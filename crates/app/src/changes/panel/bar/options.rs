@@ -9,10 +9,13 @@ use gpui_kit::component::{
     switch::Switch,
     v_flex,
 };
-use gpui_kit::*;
+use gpui_kit::{
+    Anchor, App, AppContext, Context, Div, Entity, IntoElement, ParentElement, SharedString,
+    Styled, WeakEntity, Window, div,
+};
 
 use super::{ChangeAction, CodeView};
-use crate::commands::AppCommand;
+use crate::app::commands::AppCommand;
 
 impl CodeView {
     pub(super) fn diff_modes(&self, cx: &Context<'_, Self>) -> ButtonGroup {
@@ -48,7 +51,7 @@ impl CodeView {
             }))
     }
 
-    pub(super) fn diff_options_popover(&self, cx: &Context<'_, Self>) -> Popover {
+    pub(super) fn diff_options_popover(cx: &Context<'_, Self>) -> Popover {
         let owner = cx.weak_entity();
         Popover::new("git-diff-options-popover")
             .anchor(Anchor::TopRight)

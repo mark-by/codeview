@@ -5,6 +5,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 codeview-graph.workspace = true
@@ -13,6 +16,7 @@ codeview-model.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true
 image = { version = "=0.25.9", default-features = false }
+num-traits.workspace = true
 parking_lot.workspace = true
 rayon.workspace = true
 rstar.workspace = true

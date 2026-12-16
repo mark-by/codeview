@@ -1,10 +1,15 @@
+use num_traits::AsPrimitive;
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use codeview_model::{ByteOffset, FileId};
-use gpui_kit::{component::ActiveTheme, *};
+use gpui_kit::{
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Font, Hsla, IntoElement, LineLayout,
+    ParentElement, Pixels, Point, ShapedLine, Styled, TextAlign, TextRun, Window, canvas,
+    component::ActiveTheme, div, fill, font, point, px, size,
+};
 use smallvec::SmallVec;
 
-use crate::{
+use crate::canvas::{
     LineChange, SourceExcerpt, SourceLine,
     palette::dependency_edge,
     source::{SyntaxClass, code_paper},
@@ -15,19 +20,19 @@ mod geometry;
 mod navigation;
 mod tail;
 
-use crate::navigation::Highlight;
-pub(crate) use columns::{EditColumns, RowBudget};
-pub(crate) use geometry::{
-    BODY_INSETS, EDIT_DETAIL_ZOOM, EDIT_ROW, EDIT_WIDTH, column_advance, edit_row_center, edit_size,
+use crate::canvas::navigation::Highlight;
+pub(super) use columns::{EditColumns, RowBudget};
+pub(super) use geometry::{
+    BODY_INSETS, EDIT_ROW, EDIT_WIDTH, column_advance, edit_detail_zoom, edit_row_center, edit_size,
 };
 use geometry::{SourceGeometry, SourceRows};
-pub(crate) use navigation::match_span;
+pub(super) use navigation::{glyph_width, match_span};
 
 type RenderTargets = dyn Fn(&FileId, CodeRow<'_>, &App) -> Vec<(Range<usize>, AnyElement)>;
 
-pub(crate) type CodeTargets = Rc<CodeTargetLayer>;
+pub(super) type CodeTargets = Rc<CodeTargetLayer>;
 
-pub(crate) struct CodeTargetLayer {
+pub(super) struct CodeTargetLayer {
     render: Box<RenderTargets>,
     visible: RefCell<Vec<(Bounds<Pixels>, ByteOffset)>>,
 }
@@ -85,7 +90,7 @@ pub struct CodeRow<'a> {
 impl<'a> CodeRow<'a> {
     /// Границы глифов в окне. Диапазон задан в байтах видимого фрагмента до расширения табуляции.
     pub fn glyph_bounds(&self, bytes: Range<usize>) -> Option<Bounds<Pixels>> {
-        target_bounds(self.shaped, self.code, self.code, self.tabs, bytes)
+        target_bounds((self.shaped, self.tabs), (self.code, self.code), bytes)
     }
 
     /// Исходник с диапазонами объявлений той же ревизии.
@@ -177,6 +182,13 @@ impl TextRow {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChangeMarks {
+    Hidden,
+    Gutter,
+    Highlighted,
+}
+
 struct CardSource {
     columns: EditColumns,
     highlight: Option<Highlight>,
@@ -184,8 +196,7 @@ struct CardSource {
     zoom: f32,
     strips: bool,
     graph: bool,
-    diff_visible: bool,
-    highlight_changes: bool,
+    changes: ChangeMarks,
     font: Font,
     font_size: Pixels,
     targets: Option<(FileId, CodeTargets)>,
@@ -200,11 +211,12 @@ impl CardSource {
     ) -> SmallVec<[Frame; 1]> {
         let clip = window.content_mask().bounds;
         let mut frames = SmallVec::new();
-        let width = bounds.size.width / self.columns.count() as f32;
+        let width = f32::from(bounds.size.width) / AsPrimitive::<f32>::as_(self.columns.count());
         for column in 0..self.columns.count() {
             let mut region = bounds;
-            region.origin.x += width * column as f32;
-            region.size.width = width;
+            region.origin.x =
+                px(width.mul_add(AsPrimitive::<f32>::as_(column), bounds.left().into()));
+            region.size.width = px(width);
             if !region.intersects(&clip) {
                 continue;
             }
@@ -242,7 +254,7 @@ impl CardSource {
         };
         let number_ink = cx.theme().muted_foreground;
         let rows = geometry.visible_rows();
-        if self.diff_visible {
+        if self.changes != ChangeMarks::Hidden {
             self.paint_changes((&mut frame, &geometry, rows.clone()), (window, cx));
         }
         frame
@@ -279,7 +291,11 @@ impl CardSource {
         } else {
             (window.rem_size(), SourceRows::Dynamic(count))
         };
-        SourceGeometry::new(bounds, clip, rem * self.zoom, digit, rows)
+        SourceGeometry::new(
+            (bounds, clip),
+            (px(f32::from(rem) * self.zoom), digit),
+            rows,
+        )
     }
 
     fn paint_changes(
@@ -298,7 +314,9 @@ impl CardSource {
             } else {
                 geometry.change_mark(range.clone())
             };
-            if self.highlight_changes && bounds.size.width > px(0.0) && bounds.size.height > px(0.0)
+            if self.changes == ChangeMarks::Highlighted
+                && bounds.size.width > px(0.0)
+                && bounds.size.height > px(0.0)
             {
                 frame.marks.push((
                     bounds,
@@ -403,7 +421,7 @@ impl<'a> ColumnPainter<'a> {
             } else {
                 0
             };
-            let (_, offset, line) = source.visual_row(pages.start + page)?;
+            let (_, offset, line) = source.visual_row(pages.start.checked_add(page)?)?;
             (offset, line)
         } else {
             (0, source.lines().get(index)?)
@@ -432,10 +450,10 @@ impl<'a> ColumnPainter<'a> {
         });
         let page = state.read(cx).page(pages);
         let width = navigation::control_width(card.zoom, code.size.width);
-        code.size.width -= width;
+        code.size.width = px(f32::from(code.size.width) - f32::from(width));
         let control = Bounds::new(code.top_right(), size(width, code.size.height));
         let reader = state.read(cx).reader(code.size.height);
-        let element = parts.control(state, card.zoom, cx);
+        let element = parts.control((state, card.zoom), cx);
         self.frame.element((control, element), (window, cx));
         if let Some(reader) = reader {
             self.frame.element((*code, reader), (window, cx));
@@ -446,14 +464,20 @@ impl<'a> ColumnPainter<'a> {
 
     fn paint_strip(&mut self, row: &RowFragment<'_>) {
         let mut code = row.code;
-        let cell = self
-            .column
-            .min(code.size.width / crate::source::TEXT_CELLS as f32);
-        code.size.width = code.size.width.min(self.frame.clip.right() - code.left());
+        let cell = f32::from(self.column).min(
+            f32::from(code.size.width) / AsPrimitive::<f32>::as_(crate::canvas::source::TEXT_CELLS),
+        );
+        let origin = f32::from(code.left());
+        code.size.width = code
+            .size
+            .width
+            .min(px(f32::from(self.frame.clip.right()) - origin));
         if let Some(block) = self.card.source.block_at_row(row.index) {
             let columns = block.columns();
-            let left = code.left() + cell * columns.start as f32;
-            let right = code.right().min(code.left() + cell * columns.end as f32);
+            let left = px(cell.mul_add(AsPrimitive::<f32>::as_(columns.start), origin));
+            let right = code.right().min(px(
+                cell.mul_add(AsPrimitive::<f32>::as_(columns.end), origin)
+            ));
             if left < right {
                 let bounds =
                     Bounds::from_corners(point(left, code.top()), point(right, code.bottom()));
@@ -503,7 +527,7 @@ impl<'a> ColumnPainter<'a> {
         let (Some(hit), Some(base)) = (self.card.highlight, row.line_offset) else {
             return;
         };
-        let location = (hit, base + row.fragment_offset);
+        let location = (hit, base.saturating_add(row.fragment_offset));
         if let Some(bounds) = navigation::mark((row.shaped, row.tabs), row.code, location)
             && bounds.intersects(&self.frame.clip)
         {
@@ -524,7 +548,7 @@ impl<'a> ColumnPainter<'a> {
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
             for (range, mut element) in (targets.render)(file, row, cx) {
                 let start = range.start;
-                if let Some(bounds) = target_bounds(shaped, code, clip, tabs, range) {
+                if let Some(bounds) = target_bounds((shaped, tabs), (code, clip), range) {
                     targets.record(bounds, (line, offset, start));
                     let available = bounds.size.map(AvailableSpace::Definite);
                     element.prepaint_as_root(bounds.origin, available, window, cx);
@@ -536,25 +560,21 @@ impl<'a> ColumnPainter<'a> {
 }
 
 fn expand_tabs(tabs: &[(usize, usize)], byte: usize) -> usize {
-    byte + tabs
-        .iter()
+    tabs.iter()
         .take_while(|(at, _)| *at < byte)
-        .map(|(_, extra)| extra)
-        .sum::<usize>()
+        .fold(byte, |offset, (_, extra)| offset.saturating_add(*extra))
 }
 
 fn target_bounds(
-    shaped: &LineLayout,
-    code: Bounds<Pixels>,
-    clip: Bounds<Pixels>,
-    tabs: &[(usize, usize)],
+    (shaped, tabs): (&LineLayout, &[(usize, usize)]),
+    (code, clip): (Bounds<Pixels>, Bounds<Pixels>),
     range: Range<usize>,
 ) -> Option<Bounds<Pixels>> {
     let range = expand_tabs(tabs, range.start)..expand_tabs(tabs, range.end);
     let (left, right) = shaped_extent(shaped, range)?;
     let bounds = Bounds::new(
-        code.origin + point(left, px(0.0)),
-        size(right - left, code.size.height),
+        point(px(f32::from(code.left()) + f32::from(left)), code.top()),
+        size(px(f32::from(right) - f32::from(left)), code.size.height),
     )
     .intersect(&clip);
     (bounds.size.width > px(0.0) && bounds.size.height > px(0.0)).then_some(bounds)
@@ -607,7 +627,7 @@ pub(super) fn render(
         targets,
         dependency_rows,
     } = graph.unwrap_or(GraphSource {
-        world_width: EDIT_WIDTH as f32,
+        world_width: AsPrimitive::<f32>::as_(EDIT_WIDTH),
         highlight: None,
         zoom: 1.0,
         strips: false,
@@ -621,10 +641,15 @@ pub(super) fn render(
         zoom,
         strips,
         graph: is_graph,
-        diff_visible,
-        highlight_changes,
+        changes: if !diff_visible {
+            ChangeMarks::Hidden
+        } else if highlight_changes {
+            ChangeMarks::Highlighted
+        } else {
+            ChangeMarks::Gutter
+        },
         font: font(cx.theme().mono_font_family.clone()),
-        font_size: cx.theme().mono_font_size * zoom,
+        font_size: px(f32::from(cx.theme().mono_font_size) * zoom),
         targets,
         dependency_rows,
     };
@@ -649,11 +674,7 @@ pub(super) fn render(
 fn strip_clip(window: &Window) -> Bounds<Pixels> {
     // GPUI привязывает границы штриха к пикселям и округляет маску наружу.
     let margin = px(2.0 / window.scale_factor());
-    let mask = window.content_mask().bounds;
-    Bounds::from_corners(
-        point(mask.left() - margin, mask.top() - margin),
-        point(mask.right() + margin, mask.bottom() + margin),
-    )
+    window.content_mask().bounds.dilate(margin)
 }
 
 type TabOffsets = SmallVec<[(usize, usize); 4]>;
@@ -662,8 +683,8 @@ fn styled_line(line: &SourceLine, font: &Font) -> (String, Vec<TextRun>, TabOffs
     let mut text = String::new();
     let mut runs = Vec::with_capacity(line.spans().len());
     let mut tabs = TabOffsets::new();
-    let mut offset = 0;
-    let mut column = 0;
+    let mut offset = 0_usize;
+    let mut column = 0_usize;
     for span in line.spans() {
         let start = text.len();
         for ch in span.text().chars() {
@@ -671,15 +692,19 @@ fn styled_line(line: &SourceLine, font: &Font) -> (String, Vec<TextRun>, TabOffs
             if ch == '\t' {
                 text.extend(std::iter::repeat_n(' ', advance));
                 if advance > 1 {
-                    tabs.push((offset, advance - 1));
+                    tabs.push((offset, advance.saturating_sub(1)));
                 }
             } else {
                 text.push(ch);
             }
-            column += advance;
-            offset += ch.len_utf8();
+            column = column.saturating_add(advance);
+            offset = offset.saturating_add(ch.len_utf8());
         }
-        runs.push(text_run(font, span.class().ink(), text.len() - start));
+        runs.push(text_run(
+            font,
+            span.class().ink(),
+            text.len().saturating_sub(start),
+        ));
     }
     (text, runs, tabs)
 }
@@ -698,24 +723,26 @@ fn text_run(font: &Font, color: Hsla, len: usize) -> TextRun {
 fn run_rects(
     line: &SourceLine,
     bounds: Bounds<Pixels>,
-    column: Pixels,
+    column: f32,
 ) -> impl Iterator<Item = (Bounds<Pixels>, SyntaxClass)> + '_ {
+    let bounds = bounds.map(f32::from);
+    let height = bounds.size.height / 3.0;
     line_runs(line).map_while(move |(start, end, class)| {
-        let left = column * start as f32;
+        let left = column * AsPrimitive::<f32>::as_(start);
         if left >= bounds.size.width {
             return None;
         }
-        let right = (column * end as f32).min(bounds.size.width);
+        let right = (column * AsPrimitive::<f32>::as_(end)).min(bounds.size.width);
         let rect = Bounds::new(
-            bounds.origin + point(left, bounds.size.height / 3.0),
-            size(right - left, bounds.size.height / 3.0),
+            point(px(bounds.left() + left), px(bounds.top() + height)),
+            size(px(right - left), px(height)),
         );
         Some((rect, class))
     })
 }
 
 fn line_runs(line: &SourceLine) -> impl Iterator<Item = (usize, usize, SyntaxClass)> + '_ {
-    let mut column = 0;
+    let mut column = 0_usize;
     let mut run = None;
     line.spans()
         .iter()
@@ -726,7 +753,7 @@ fn line_runs(line: &SourceLine) -> impl Iterator<Item = (usize, usize, SyntaxCla
                 return run.take();
             };
             let start = column;
-            column += column_advance(ch, column);
+            column = column.saturating_add(column_advance(ch, column));
             if ch.is_whitespace() {
                 return run.take();
             }
@@ -776,14 +803,15 @@ mod tests {
         let declaration = runs.last().expect("цвет слова type");
         assert_eq!(keyword.len, 3);
         assert_eq!(declaration.len, 4);
-        assert!((Rgba::from(keyword.color).g - rgb(0xff7b72).g).abs() <= 0.5 / 255.0);
-        assert!((Rgba::from(declaration.color).g - rgb(0xffa657).g).abs() <= 0.5 / 255.0);
+        assert!((Rgba::from(keyword.color).g - rgb(0x00ff_7b72).g).abs() <= 0.5 / 255.0);
+        assert!((Rgba::from(declaration.color).g - rgb(0x00ff_a657).g).abs() <= 0.5 / 255.0);
     }
 
     #[test]
     fn panned_row_ten_uses_shaped_unicode_and_tab_positions_without_gutter_hits() {
         let source = SourceExcerpt::new("\t猫 café");
-        let (text, _, tabs) = styled_line(&source.lines()[0], &font("monospace"));
+        let line = source.lines().first().expect("строка исходника");
+        let (text, _, tabs) = styled_line(line, &font("monospace"));
         assert_eq!(text, "    猫 café");
         // Модель результата шейпера: CJK-глиф шире ASCII, а é занимает два байта.
         let shaped = LineLayout {
@@ -817,10 +845,10 @@ mod tests {
         let viewport = Bounds::new(point(px(170.), px(0.)), size(px(28.), px(20.)));
         let body = Bounds::new(point(px(100.), px(-164.)), size(px(130.), px(400.)));
         let geometry =
-            SourceGeometry::new(body, viewport, px(16.), px(8.), SourceRows::Dynamic(20));
+            SourceGeometry::new((body, viewport), (px(16.), px(8.)), SourceRows::Dynamic(20));
         assert_eq!(geometry.visible_rows(), 8..10);
         let row = geometry.code_row(9);
-        let target = target_bounds(&shaped, row, geometry.code_clip(), &tabs, 5..10)
+        let target = target_bounds((&shaped, &tabs), (row, geometry.code_clip()), 5..10)
             .expect("visible identifier on row ten");
         assert_eq!(
             target,

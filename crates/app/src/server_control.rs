@@ -7,7 +7,7 @@ use gpui_kit::Context;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
+use crate::app::{
     CodeView,
     managed_server::{Package, Stage},
     runtime::RootSession,
@@ -17,7 +17,7 @@ mod worker;
 
 type Key = (RootId, Language);
 
-pub(crate) enum ServerAction {
+pub(super) enum ServerAction {
     Start,
     Stop,
     Restart,
@@ -28,7 +28,7 @@ pub(crate) enum ServerAction {
 }
 
 impl ServerAction {
-    fn label(&self) -> &'static str {
+    const fn label(&self) -> &'static str {
         match self {
             Self::Start => "Start",
             Self::Stop => "Stop",
@@ -42,18 +42,24 @@ impl ServerAction {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ServerInfo {
+pub(super) struct ServerOperation {
+    pub(crate) busy: bool,
+    pub(crate) generation: u64,
+    pub(crate) cancelled: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ServerInfo {
     pub(crate) configured: bool,
     pub(crate) state: ServerState,
     pub(crate) executable: Option<PathBuf>,
     pub(crate) managed: Option<String>,
     pub(crate) auto_start: bool,
-    pub(crate) busy: bool,
     pub(crate) stage: Option<Stage>,
     pub(crate) error: Option<String>,
     pub(crate) log: Vec<String>,
-    pub(crate) generation: u64,
-    pub(crate) cancelled: bool,
+
+    pub(crate) operation: ServerOperation,
 }
 
 #[derive(Default)]
@@ -113,7 +119,7 @@ impl Control {
 }
 
 #[derive(Default)]
-pub(crate) struct ServerControls(BTreeMap<Key, Control>);
+pub(super) struct ServerControls(BTreeMap<Key, Control>);
 
 impl ServerControls {
     pub(crate) fn attach(&mut self, session: &mut RootSession) {
@@ -166,7 +172,7 @@ impl CodeView {
         self.roots.controls.selection_error(key, running)
     }
 
-    pub(crate) fn server_info(&self, root: RootId, language: Language) -> ServerInfo {
+    pub(super) fn server_info(&self, root: RootId, language: Language) -> ServerInfo {
         let state = self
             .servers_for(root)
             .and_then(|servers| servers.get(&language))
@@ -189,16 +195,18 @@ impl CodeView {
                 .or_else(|| control.discovered.clone()),
             managed: control.profile.managed.clone(),
             auto_start: control.profile.auto_start,
-            busy: control.pending.is_some(),
             stage: control.stage,
             error: control.error.clone(),
             log: control.log.clone(),
-            generation: control.generation,
-            cancelled: control.cancelled,
+            operation: ServerOperation {
+                busy: control.pending.is_some(),
+                generation: control.generation,
+                cancelled: control.cancelled,
+            },
         }
     }
 
-    pub(crate) fn server_action(
+    pub(super) fn server_action(
         &mut self,
         (key, action): (Key, ServerAction),
         cx: &mut Context<'_, Self>,
@@ -206,7 +214,7 @@ impl CodeView {
         self.server_action_with_sdk((key, action, None), cx);
     }
 
-    pub(crate) fn server_action_with_sdk(
+    pub(super) fn server_action_with_sdk(
         &mut self,
         (key, action, dotnet): (Key, ServerAction, Option<PathBuf>),
         cx: &mut Context<'_, Self>,

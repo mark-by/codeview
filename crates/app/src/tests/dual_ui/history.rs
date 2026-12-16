@@ -4,7 +4,7 @@ use codeview_persistence::AppDirectories;
 use gpui_kit::test::TestWindowExt as _;
 
 use super::Ui;
-use crate::{git_lines::history::Revision, history::HistoryAction, tests::git_lines::git};
+use crate::app::{git_lines::Repository, git_lines::history::Revision, history::HistoryAction};
 
 fn inspect(root: &Path, args: &[&str]) -> Vec<u8> {
     let output = Command::new("git")
@@ -47,13 +47,13 @@ fn diff_picker_tracks_live_edits_then_shows_parent_diff_until_escape() -> anyhow
     );
     let root = project.path();
     let file = root.join("lib.rs");
-    git(root, &["init", "-q", "-b", "main"]);
+    Repository::run_fixture_command(root, &["init", "-q", "-b", "main"]);
     for version in ["base", "middle", "tip"] {
         fs::write(&file, format!("fn {version}() {{}}\n"))?;
-        git(root, &["add", "--all"]);
-        git(root, &["commit", "-qm", version]);
+        Repository::run_fixture_command(root, &["add", "--all"]);
+        Repository::run_fixture_command(root, &["commit", "-qm", version]);
     }
-    git(
+    Repository::run_fixture_command(
         root,
         &["update-ref", "refs/remotes/origin/release", "HEAD~2"],
     );
@@ -148,11 +148,11 @@ fn history_snapshot_swap_and_exit_do_not_checkout_or_lose_live_edits() -> anyhow
     );
     let root = project.path();
     let file = root.join("lib.rs");
-    git(root, &["init", "-q", "-b", "main"]);
+    Repository::run_fixture_command(root, &["init", "-q", "-b", "main"]);
     for version in ["old", "new"] {
         fs::write(&file, format!("fn {version}() {{}}\n"))?;
-        git(root, &["add", "--all"]);
-        git(root, &["commit", "-qm", version]);
+        Repository::run_fixture_command(root, &["add", "--all"]);
+        Repository::run_fixture_command(root, &["commit", "-qm", version]);
     }
     let status = ["status", "--porcelain", "-z"];
     let head = ["rev-parse", "HEAD"];
@@ -163,7 +163,7 @@ fn history_snapshot_swap_and_exit_do_not_checkout_or_lose_live_edits() -> anyhow
     ui.wait_for(|view, _| view.documents.len() == 1);
     let id = ui.frame(|view, _, _| view.documents.keys().next().unwrap().clone());
     ui.cx.update(|cx| {
-        ui.view.update(cx, |view, cx| view.show_history(cx));
+        ui.view.update(cx, crate::CodeView::show_history);
     });
     ui.wait_for(|view, _| !view.history.busy);
     let old = ui.frame(|view, _, _| {

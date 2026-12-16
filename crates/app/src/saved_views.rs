@@ -4,7 +4,7 @@ use codeview_model::SymbolId;
 use codeview_persistence::{SavedViewId, ViewSelection, WorkspaceSettings};
 use gpui_kit::Context;
 
-use crate::{
+use crate::app::{
     CodeView,
     symbol_targets::SymbolTarget,
     view_state::{SnapshotExpansion, apply_snapshot_expansion},
@@ -12,7 +12,7 @@ use crate::{
 
 mod panel;
 
-pub(crate) enum ViewAction {
+pub(super) enum ViewAction {
     Save(String),
     Open(SavedViewId),
     Update(SavedViewId),
@@ -23,24 +23,23 @@ pub(crate) enum ViewAction {
 
 fn selection(canvas: &CanvasView) -> ViewSelection {
     let selected = canvas.persistent_view().1.selection();
-    ViewSelection {
-        files: selected.selected_files().cloned().collect(),
-        folders: selected
-            .selected_folders()
-            .map(|folder| (folder.root(), folder.path().clone()))
-            .collect(),
-        symbols: selected.selected_symbols().cloned().collect(),
-    }
+    let files = selected.selected_files().cloned().collect();
+    let folders = selected
+        .selected_folders()
+        .map(|folder| (folder.root(), folder.path().clone()))
+        .collect();
+    let symbols = selected.selected_symbols().cloned().collect();
+    ViewSelection::new(files, folders, symbols)
 }
 
 impl CodeView {
-    pub(crate) fn view_action(
+    pub(super) fn view_action(
         &mut self,
         action: ViewAction,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), String> {
         let canvas = self.canvas.read(cx);
-        if self.restore_view || canvas.status() != CanvasStatus::Ready {
+        if self.workspace_load.restore_view || canvas.status() != CanvasStatus::Ready {
             return Err("Wait for the project to open".into());
         }
         let mut settings = self.current_view_settings(canvas)?;
@@ -135,7 +134,7 @@ impl CodeView {
         });
         for symbol in selected.symbols {
             if let Some(target) = self.resolve_saved_symbol(&symbol, self.canvas.read(cx)) {
-                self.select_symbol(target, true, cx);
+                self.select_symbol((target, true), cx);
             }
         }
     }

@@ -5,7 +5,7 @@ use super::update_display_filters;
 
 mod ui;
 
-fn canvas(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<CanvasView>) {
+fn canvas(cx: &TestAppContext) -> (AnyWindowHandle, Entity<CanvasView>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         let (window, canvas) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
@@ -17,7 +17,7 @@ fn canvas(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<CanvasView>) {
 }
 
 #[gpui_kit::test]
-fn connection_filters_preserve_shared_limit_visibility_and_layout(cx: &mut TestAppContext) {
+fn connection_filters_preserve_shared_limit_visibility_and_layout(cx: &TestAppContext) {
     // Arrange: у canvas уже изменены общие настройки графа.
     let (_window, canvas) = canvas(cx);
     cx.update(|cx| {
@@ -54,7 +54,7 @@ fn connection_filters_preserve_shared_limit_visibility_and_layout(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn reset_connections_preserves_limit_names_and_highlight(cx: &mut TestAppContext) {
+fn reset_connections_preserves_limit_names_and_highlight(cx: &TestAppContext) {
     // Arrange: все фильтры Connections и связанные настройки Graph отличаются от исходных.
     let (_window, canvas) = canvas(cx);
     cx.update(|cx| {

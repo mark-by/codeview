@@ -16,7 +16,8 @@ mod spacing;
 mod tree_map;
 
 fn file(path: &str) -> FileId {
-    FileId::new(RootId::from_uuid(Default::default()), path.parse().unwrap())
+    let root = RootId::from_uuid("00000000-0000-0000-0000-000000000000".parse().unwrap());
+    FileId::new(root, path.parse().unwrap())
 }
 
 fn content(source: &FileId, targets: &[&FileId], bytes: u64) -> FileGraph {
@@ -185,7 +186,7 @@ fn weighted_sibling_links_reorder_and_align_the_next_rank() {
     let b = folder_rect(&layout, &low);
     let c = folder_rect(&layout, &first);
     let d = folder_rect(&layout, &second);
-    let center = |r: crate::Rect| r.y() + r.height() * 0.5;
+    let center = |r: crate::Rect| r.height().mul_add(0.5, r.y());
     assert!(d.y() + d.height() <= c.y());
     assert!(d.y() > a.y());
     assert!(d.x() - (a.x() + a.width()) >= 40.0);

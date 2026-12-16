@@ -8,7 +8,7 @@ use gpui_kit::{
     Window, WindowBounds, WindowOptions, px, size,
 };
 
-use crate::{install_theme, shell::CodeView};
+use crate::app::{install_theme, shell::CodeView};
 
 struct PaletteUi {
     cx: HeadlessAppContext,
@@ -33,14 +33,14 @@ impl PaletteUi {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        Default::default(),
+                        gpui_kit::Point::default(),
                         size(px(1280.), px(900.)),
                     ))),
                     show: false,
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| CodeView::new(window, cx, directories, None)),
+                |window, cx| cx.new(|cx| CodeView::new((window, cx), directories, None)),
             )
             .expect("headless CodeView")
         });

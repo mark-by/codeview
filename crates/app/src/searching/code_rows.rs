@@ -1,14 +1,14 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme, Icon, Selectable as _, Sizable as _, h_flex};
-use gpui_kit::*;
+use gpui_kit::{Context, ParentElement, SharedString, Styled, div};
 
 use super::{CodeSearch, GroupRow, SearchRow};
-use crate::searching::result_key;
-use crate::shell::CodeView;
+use crate::app::searching::result_key;
+use crate::app::shell::CodeView;
 
 impl CodeSearch {
-    pub(super) fn render_row(&self, row: usize, cx: &mut Context<'_, CodeView>) -> Option<Button> {
+    pub(super) fn render_row(&self, row: usize, cx: &Context<'_, CodeView>) -> Option<Button> {
         let row = self.rows.get(row)?;
         match row {
             SearchRow::Group(group) => self.render_group(group, cx),
@@ -16,7 +16,7 @@ impl CodeSearch {
         }
     }
 
-    fn render_group(&self, group: &GroupRow, cx: &mut Context<'_, CodeView>) -> Option<Button> {
+    fn render_group(&self, group: &GroupRow, cx: &Context<'_, CodeView>) -> Option<Button> {
         let GroupRow { file, matches } = group;
         let index = self.source.as_ref()?;
         let path = index.display_path(file);
@@ -65,7 +65,7 @@ impl CodeSearch {
         )
     }
 
-    fn render_match(&self, hit: usize, cx: &mut Context<'_, CodeView>) -> Option<Button> {
+    fn render_match(&self, hit: usize, cx: &Context<'_, CodeView>) -> Option<Button> {
         let found = self.results.as_ref()?.hits().get(hit)?;
         let location = found.location();
         let index = self.source.as_ref()?;

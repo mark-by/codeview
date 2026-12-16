@@ -6,7 +6,7 @@ use gpui_kit::{AppContext, AsyncApp, Context, PathPromptOptions, WeakEntity};
 use super::{runtime::OpenedWorkspace, shell::CodeView, snapshot::prepare_live};
 
 impl CodeView {
-    pub(super) fn pick_root(&mut self, window: &gpui_kit::Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn pick_root(&mut self, window: &gpui_kit::Window, cx: &Context<'_, Self>) {
         let window = window.window_handle();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -14,7 +14,7 @@ impl CodeView {
             multiple: false,
             prompt: Some("Open a local project".into()),
         });
-        self._open_task = Some(cx.spawn(async move |view, cx| {
+        self.open_task = Some(cx.spawn(async move |view, cx| {
             let root = match receiver.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
                 Ok(Ok(None)) => None,
@@ -43,8 +43,8 @@ impl CodeView {
     pub(super) fn open_root(&mut self, root: Option<PathBuf>, cx: &mut Context<'_, Self>) {
         self.leave_note_focus(cx);
         self.clear_roots();
-        self.changes = Default::default();
-        self.opening = true;
+        self.changes = crate::app::changes::Changes::default();
+        self.workspace_load.opening = true;
         self.lsp = None;
         self.symbols.clear();
         self.symbol_error = None;
@@ -55,7 +55,7 @@ impl CodeView {
         self.search_index = None;
         self.prepared_revision = None;
         self.settings = None;
-        self.quick = Default::default();
+        self.quick = crate::app::searching::quick::QuickOpen::default();
         self.outline = None;
         self.code_search.reset();
         self.searched_file = None;
@@ -63,7 +63,7 @@ impl CodeView {
         self.file_results.clear();
         self.error = None;
         self.canvas.update(cx, |canvas, cx| {
-            canvas.set_status(CanvasStatus::Loading, cx)
+            canvas.set_status(CanvasStatus::Loading, cx);
         });
         let receiver = match self.runtime.open(root) {
             Ok(receiver) => receiver,
@@ -72,7 +72,7 @@ impl CodeView {
                 return;
             }
         };
-        self._open_task = Some(cx.spawn(async move |view, cx| match receiver.await {
+        self.open_task = Some(cx.spawn(async move |view, cx| match receiver.await {
             Ok(Ok(Some(opened))) => {
                 if let Err(error) = view.update(cx, |view, cx| view.attach(opened, cx)) {
                     tracing::debug!(%error, "opened workspace belongs to a closed view");
@@ -80,7 +80,7 @@ impl CodeView {
             }
             Ok(Ok(None)) => {
                 if let Err(error) = view.update(cx, |view, cx| {
-                    view.opening = false;
+                    view.workspace_load.opening = false;
                     view.canvas.update(cx, |canvas, cx| {
                         canvas.set_status(CanvasStatus::Empty, cx);
                     });
@@ -95,10 +95,10 @@ impl CodeView {
         cx.notify();
     }
 
-    pub(crate) fn attach(&mut self, opened: OpenedWorkspace, cx: &mut Context<'_, Self>) {
+    pub(super) fn attach(&mut self, opened: OpenedWorkspace, cx: &mut Context<'_, Self>) {
         self.leave_note_focus(cx);
         self.clear_roots();
-        self.changes = Default::default();
+        self.changes = crate::app::changes::Changes::default();
         let OpenedWorkspace {
             profiles,
             additional,
@@ -116,8 +116,8 @@ impl CodeView {
         self.last_persisted = previously_saved.then(|| settings.clone());
         self.servers = servers;
         self.lsp = Some(lsp);
-        self.restore_view = true;
-        self.opening = false;
+        self.workspace_load.restore_view = true;
+        self.workspace_load.opening = false;
         self.restore_panels(&settings);
         self.coordinator = Some(coordinator);
         self.attach_roots(additional, cx);
@@ -129,7 +129,7 @@ impl CodeView {
         };
         let mut snapshots = coordinator.subscribe();
         let branch = self.history.live_branch.clone();
-        self._snapshot_task = Some(cx.spawn(async move |view, cx| {
+        self.snapshot_task = Some(cx.spawn(async move |view, cx| {
             let mut last_terminal = None;
             loop {
                 let snapshot = snapshots.borrow_and_update().clone();
@@ -180,13 +180,17 @@ impl CodeView {
             cx.notify();
             return;
         };
-        let ids: Vec<_> = settings.roots().iter().map(|root| root.id()).collect();
+        let ids: Vec<_> = settings
+            .roots()
+            .iter()
+            .map(codeview_persistence::WorkspaceRoot::id)
+            .collect();
         for id in ids {
             self.retry_root(id, cx);
         }
     }
 
-    pub(super) fn cancel(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn cancel(&self, cx: &mut Context<'_, Self>) {
         if let Some(settings) = &self.settings {
             for root in settings.roots() {
                 self.cancel_root(root.id(), cx);
@@ -195,13 +199,13 @@ impl CodeView {
         cx.notify();
     }
 
-    pub(super) fn set_mode(&mut self, mode: CanvasMode, cx: &mut Context<'_, Self>) {
+    pub(super) fn set_mode(&self, mode: CanvasMode, cx: &mut Context<'_, Self>) {
         self.canvas
             .update(cx, |canvas, cx| canvas.set_mode(mode, cx));
     }
 
     fn fail_open(&mut self, error: String, cx: &mut Context<'_, Self>) {
-        self.opening = false;
+        self.workspace_load.opening = false;
         self.error = Some(error.clone().into());
         self.canvas
             .update(cx, |canvas, cx| canvas.set_error(error, cx));
@@ -209,7 +213,7 @@ impl CodeView {
     }
 }
 
-pub(crate) fn prepare_snapshot_for_operation(
+pub(super) fn prepare_snapshot_for_operation(
     last_terminal: &mut Option<codeview_model::OperationId>,
     snapshot: &codeview_workspace::RevisionSnapshot,
 ) -> bool {

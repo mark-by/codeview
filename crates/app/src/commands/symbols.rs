@@ -5,7 +5,7 @@ use codeview_symbols::AnswerState;
 use gpui_kit::{App, Context};
 
 use super::{CodeView, NavigationSection, contextual::Operation};
-use crate::{
+use crate::app::{
     lsp_workspace::language_for,
     symbol_targets::{SymbolTarget, line_tokens},
     symbols::query_kinds,
@@ -95,7 +95,7 @@ impl CodeView {
             .iter()
             .any(|symbol| symbol.id() == target.id() && symbol.offset() == offset)
         {
-            self.select_symbol(target, false, cx);
+            self.select_symbol((target, false), cx);
         } else if let Some(answer) = self
             .symbols
             .state()
@@ -122,9 +122,11 @@ fn symbol_at(
     let row = source.reference_row(TextRange::new(offset, offset).ok()?)?;
     let line = source.lines().get(row)?;
     let prefix = document.get(..usize::try_from(offset.get()).ok()?)?;
-    let start = prefix.rfind('\n').map_or(0, |index| index + 1);
+    let start = prefix
+        .rfind('\n')
+        .map_or(0, |index| index.saturating_add(1));
     let text = document.get(start..)?.split('\n').next()?;
-    line_tokens(file, line, text, start)
+    line_tokens(file, line, (text, start))
         .into_iter()
         .filter_map(|token| token.target)
         .find(|target| target.offset() == offset)
@@ -133,14 +135,14 @@ fn symbol_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::symbols::SymbolClass;
+    use crate::app::symbols::SymbolClass;
     use codeview_model::RootId;
 
     #[test]
     fn symbol_command_resolves_the_clicked_call_after_utf8_and_crlf() {
         // Arrange: вторая строка содержит вызов и его аргумент.
         let file = FileId::new(
-            RootId::from_uuid(Default::default()),
+            RootId::from_uuid(uuid::Uuid::nil()),
             "src/lib.rs".parse().unwrap(),
         );
         let text = "// пример\r\n    run(value);";

@@ -1,5 +1,6 @@
 use crate::{CanvasPoint, CanvasRect, Viewport};
 
+#[derive(Clone, Copy)]
 pub(super) struct FitArea {
     viewport: Viewport,
     width: f32,
@@ -7,7 +8,8 @@ pub(super) struct FitArea {
 
 impl FitArea {
     pub(super) fn new(viewport: Viewport, width_limit: Option<f32>) -> Self {
-        let width = width_limit.map_or(viewport.width(), |limit| viewport.width().min(limit));
+        let width =
+            width_limit.map_or_else(|| viewport.width(), |limit| viewport.width().min(limit));
         Self { viewport, width }
     }
 }
@@ -84,8 +86,8 @@ impl Camera {
         }
         let ratio = self.zoom / previous;
         self.offset = CanvasDelta::new(
-            pointer.x() - (pointer.x() - self.offset.x) * ratio,
-            pointer.y() - (pointer.y() - self.offset.y) * ratio,
+            (self.offset.x - pointer.x()).mul_add(ratio, pointer.x()),
+            (self.offset.y - pointer.y()).mul_add(ratio, pointer.y()),
         );
         true
     }
@@ -107,8 +109,8 @@ impl Camera {
             .min(Self::MAX_ZOOM);
         let center = content.center();
         let offset = CanvasDelta::new(
-            viewport.width() * 0.5 - center.x() * zoom,
-            viewport.height() * 0.5 - center.y() * zoom,
+            center.x().mul_add(-zoom, viewport.width() * 0.5),
+            center.y().mul_add(-zoom, viewport.height() * 0.5),
         );
         if zoom <= 0.0 || !offset.x.is_finite() || !offset.y.is_finite() {
             return false;

@@ -49,7 +49,7 @@ impl Operation {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ContextCommand {
+pub(in crate::app) struct ContextCommand {
     pub(super) id: &'static str,
     title: &'static str,
     pub(super) operation: Operation,
@@ -64,7 +64,11 @@ const fn command(id: &'static str, title: &'static str, operation: Operation) ->
 }
 
 pub(super) const CONTEXT_COMMANDS: &[ContextCommand] = {
-    use Operation::*;
+    use Operation::{
+        ClearSymbols, CopyPath, ExcludeFolder, FileOutline, Fit, FocusFile, FocusFolder,
+        GraphSettings, HideFile, HideFolder, NoteFile, NoteSymbol, OpenEditor, SaveView, ShowAll,
+        Symbol, ToggleFolder,
+    };
     &[
         command("file.focus", "Focus file", FocusFile),
         command("file.outline", "File structure", FileOutline),
@@ -146,18 +150,20 @@ impl ContextCommand {
     }
 }
 
-fn scope(target: &ContextTarget) -> CommandScope {
+const fn scope(target: &ContextTarget) -> Result<CommandScope, &'static str> {
     match target {
-        ContextTarget::Background => CommandScope::Background,
-        ContextTarget::File(_) => CommandScope::File,
-        ContextTarget::Folder(_) => CommandScope::Folder,
-        ContextTarget::Symbol { .. } => CommandScope::Symbol,
+        ContextTarget::Background => Ok(CommandScope::Background),
+        ContextTarget::File(_) => Ok(CommandScope::File),
+        ContextTarget::Folder(_) => Ok(CommandScope::Folder),
+        ContextTarget::Symbol { .. } => Ok(CommandScope::Symbol),
+        _ => Err("Unsupported canvas command target"),
     }
 }
 
 #[derive(Clone)]
-pub(crate) struct ContextAction {
+pub(in crate::app) struct ContextAction {
     command: ContextCommand,
+    scope: CommandScope,
     target: ContextTarget,
     workspace: Option<WorkspaceContext>,
     reason: Option<&'static str>,
@@ -185,7 +191,7 @@ impl ContextAction {
         view: &mut CodeView,
         (origin, window, cx): (HumanOrigin, &mut Window, &mut Context<'_, CodeView>),
     ) {
-        let context = view.command_context(origin).with_scope(scope(&self.target));
+        let context = view.command_context(origin).with_scope(self.scope);
         if self.reason.is_some() || self.workspace.as_ref() != context.workspace() {
             return;
         }
@@ -205,28 +211,35 @@ impl ContextAction {
 }
 
 impl CodeView {
-    pub(crate) fn context_actions(&self, target: ContextTarget, cx: &App) -> Vec<ContextAction> {
+    pub(in crate::app) fn context_actions(
+        &self,
+        target: &ContextTarget,
+        cx: &App,
+    ) -> Vec<ContextAction> {
+        let scope = match scope(target) {
+            Ok(scope) => scope,
+            Err(reason) => {
+                tracing::warn!(%reason, "Не удалось определить команды контекстного меню");
+                return Vec::new();
+            }
+        };
         CONTEXT_COMMANDS
             .iter()
-            .filter(|command| command.operation.scope() == scope(&target))
-            .map(|&command| self.bind_action(command, (&target, cx)))
+            .filter(|command| command.operation.scope() == scope)
+            .map(|&command| self.bind_action(command, (target, scope, cx)))
             .collect()
     }
 
     fn bind_action(
         &self,
         mut command: ContextCommand,
-        (target, cx): (&ContextTarget, &App),
+        (target, scope, cx): (&ContextTarget, CommandScope, &App),
     ) -> ContextAction {
-        let context = self
-            .command_context(HumanOrigin::Panel)
-            .with_scope(scope(target));
-        let reason = match CommandId::new(command.id) {
-            Ok(id) => self
-                .registry_reason(&id, &context)
-                .or_else(|| self.target_reason(command, (target, cx))),
-            Err(_) => Some("Invalid command"),
-        };
+        let context = self.command_context(HumanOrigin::Panel).with_scope(scope);
+        let reason = CommandId::new(command.id).map_or(Some("Invalid command"), |id| {
+            self.registry_reason(&id, &context)
+                .or_else(|| self.target_reason(command, (target, cx)))
+        });
         if let (Operation::ToggleFolder, ContextTarget::Folder(folder)) =
             (command.operation, target)
         {
@@ -238,6 +251,7 @@ impl CodeView {
         }
         ContextAction {
             command,
+            scope,
             target: target.clone(),
             workspace: context.workspace().copied(),
             reason,
@@ -250,11 +264,8 @@ impl CodeView {
         cx: &App,
     ) -> Result<ContextAction, &'static str> {
         let target = self.palette_target(command.operation.scope(), cx)?;
-        let action = self.bind_action(command, (&target, cx));
-        match action.reason {
-            Some(reason) => Err(reason),
-            None => Ok(action),
-        }
+        let action = self.bind_action(command, (&target, scope(&target)?, cx));
+        action.reason.map_or(Ok(action), Err)
     }
 
     fn palette_target(&self, scope: CommandScope, cx: &App) -> Result<ContextTarget, &'static str> {
@@ -281,6 +292,7 @@ impl CodeView {
                     offset: symbol.offset(),
                 })
                 .ok_or("Select a symbol"),
+            _ => Err("Unsupported command scope"),
         }
     }
 }

@@ -88,7 +88,7 @@ fn links_glob_imported_types_and_associated_paths() -> TestResult {
         ),
         (
             "src/main.rs",
-            r#"
+            r"
                 use crate::api::*;
                 use crate::engine::{Driver as Alias, Mode, make as build};
                 fn f(_: Alias, _: Mode, _: Driver, _: Driver) {
@@ -99,7 +99,7 @@ fn links_glob_imported_types_and_associated_paths() -> TestResult {
                     Driver::default();
                     Other::Fast;
                 }
-            "#,
+            ",
         ),
     ])?;
     let deltas = ["src/lib.rs", "src/engine.rs", "src/api.rs", "src/main.rs"]

@@ -6,7 +6,10 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{
+    App, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, TestSupportExt, div, rems,
+};
 
 use crate::CodeView;
 
@@ -211,7 +214,7 @@ impl CodeView {
         Some(legend.child(body))
     }
 
-    fn lens_status(&self, metric: LensMetric, has_files: bool) -> &'static str {
+    const fn lens_status(&self, metric: LensMetric, has_files: bool) -> &'static str {
         if self.lenses.task.is_some() {
             return "Calculating…";
         }

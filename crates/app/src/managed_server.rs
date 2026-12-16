@@ -14,12 +14,12 @@ mod npm;
 #[cfg(unix)]
 mod process;
 mod sdk;
-pub(crate) use sdk::Dotnet;
+pub(super) use sdk::Dotnet;
 #[cfg(all(test, unix))]
 mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Package {
+pub(super) enum Package {
     CSharp,
     Go,
     Rust,
@@ -99,13 +99,13 @@ impl Package {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Stage {
+pub(super) enum Stage {
     Download,
     Install,
     Verify,
 }
 
-pub(crate) async fn install(
+pub(super) async fn install(
     (package, support, dotnet): (Package, PathBuf, Option<&Path>),
     cancel: CancellationToken,
     progress: watch::Sender<Stage>,

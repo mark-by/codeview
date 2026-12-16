@@ -7,7 +7,10 @@ use gpui_kit::component::{
     notification::Notification,
     v_flex,
 };
-use gpui_kit::*;
+use gpui_kit::{
+    AppContext, Context, Focusable, InteractiveElement, ParentElement, Styled, TestSupportExt,
+    Window,
+};
 
 use super::{CodeView, NoteAction};
 
@@ -18,7 +21,7 @@ pub(super) struct NoteDraft {
 }
 
 impl NoteDraft {
-    pub(super) fn edit(id: NoteId, title: String, body: String) -> Self {
+    pub(super) const fn edit(id: NoteId, title: String, body: String) -> Self {
         Self {
             id: Some(id),
             title,
@@ -26,7 +29,7 @@ impl NoteDraft {
         }
     }
 
-    fn new(body: String) -> Self {
+    const fn new(body: String) -> Self {
         Self {
             id: None,
             title: String::new(),
@@ -37,26 +40,17 @@ impl NoteDraft {
 
 impl CodeView {
     pub(crate) fn new_note_dialog(
-        &mut self,
         body: String,
         (window, cx): (&mut Window, &mut Context<'_, Self>),
     ) {
-        self.note_dialog(NoteDraft::new(body), (window, cx));
+        Self::note_dialog(NoteDraft::new(body), (window, cx));
     }
 
-    pub(super) fn edit_note_dialog(
-        &mut self,
-        draft: NoteDraft,
-        ui: (&mut Window, &mut Context<'_, Self>),
-    ) {
-        self.note_dialog(draft, ui);
+    pub(super) fn edit_note_dialog(draft: NoteDraft, ui: (&mut Window, &mut Context<'_, Self>)) {
+        Self::note_dialog(draft, ui);
     }
 
-    fn note_dialog(
-        &mut self,
-        draft: NoteDraft,
-        (window, cx): (&mut Window, &mut Context<'_, Self>),
-    ) {
+    fn note_dialog(draft: NoteDraft, (window, cx): (&mut Window, &mut Context<'_, Self>)) {
         let NoteDraft { id, title, body } = draft;
         if window.has_active_dialog(cx) {
             return;

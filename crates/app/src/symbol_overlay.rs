@@ -5,7 +5,11 @@ use codeview_graph::NodeId;
 use codeview_lsp::QueryKind;
 use codeview_model::{FileId, SourceLocation};
 use gpui_kit::component::{ActiveTheme, StyledExt as _, h_flex, tooltip::Tooltip, v_flex};
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, WeakEntity, div, px,
+};
 
 use super::{
     shell::CodeView,
@@ -25,11 +29,11 @@ impl CodeView {
         if let Some(block) = source.declaration(event.offset())
             && let Some(target) = SymbolTarget::declaration((file, document), source, block)
         {
-            self.select_symbol(target, event.additive(), cx);
+            self.select_symbol((target, event.additive()), cx);
         }
     }
 
-    pub(super) fn render_map_symbol_targets(&self, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
+    pub(super) fn render_map_symbol_targets(&self, cx: &Context<'_, Self>) -> Vec<AnyElement> {
         let canvas = self.canvas.read(cx);
         if canvas.mode() != CanvasMode::TreeMap {
             return Vec::new();
@@ -52,9 +56,7 @@ impl CodeView {
                 let offsets = line_start_offsets(document);
                 Some(render_node_targets(
                     node,
-                    file,
-                    source.lines(),
-                    &offsets,
+                    (file, source.lines(), &offsets),
                     cx,
                 ))
             })
@@ -104,8 +106,7 @@ impl CodeView {
 
 pub(super) fn graph_symbol_targets(
     owner: &WeakEntity<CodeView>,
-    file: &FileId,
-    row: CodeRow<'_>,
+    (file, row): (&FileId, CodeRow<'_>),
     cx: &App,
 ) -> Vec<(Range<usize>, AnyElement)> {
     let Some(owner_entity) = owner.upgrade() else {
@@ -128,22 +129,29 @@ pub(super) fn graph_symbol_targets(
         .iter()
         .map(|span| span.text().len())
         .sum();
-    let Some(text) = line.get(fragment..fragment + byte_len) else {
+    let Some(end) = fragment.checked_add(byte_len) else {
+        return Vec::new();
+    };
+    let visible = fragment..end;
+    let Some(text) = line.get(visible.clone()) else {
         return Vec::new();
     };
     view.symbol_anchors.measure(file, (&row, text));
     if view.canvas.read(cx).state().tool() != CanvasTool::Select {
         return Vec::new();
     }
-    line_tokens(file, row.source(), text, line_offset + fragment)
+    let Some(base) = line_offset.checked_add(fragment) else {
+        return Vec::new();
+    };
+    line_tokens(file, row.source(), (text, base))
         .into_iter()
         .filter_map(|token| {
             let target = token.target?;
             let start = usize::try_from(target.offset().get())
                 .ok()?
-                .checked_sub(line_offset + fragment)?;
-            let range = start..start + token.text.len();
-            if cut_identifier(line, fragment, byte_len, &range) {
+                .checked_sub(base)?;
+            let range = start..start.checked_add(token.text.len())?;
+            if cut_identifier(line, &visible, &range) {
                 return None;
             }
             let target = row
@@ -168,26 +176,24 @@ pub(super) fn graph_symbol_targets(
         .collect()
 }
 
-fn cut_identifier(line: &str, fragment: usize, len: usize, range: &Range<usize>) -> bool {
+fn cut_identifier(line: &str, visible: &Range<usize>, range: &Range<usize>) -> bool {
     let identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
     (range.start == 0
         && line
-            .get(..fragment)
+            .get(..visible.start)
             .and_then(|s| s.chars().next_back())
             .is_some_and(identifier))
-        || (range.end == len
+        || (range.end == visible.len()
             && line
-                .get(fragment + len..)
+                .get(visible.end..)
                 .and_then(|s| s.chars().next())
                 .is_some_and(identifier))
 }
 
 fn render_node_targets(
     node: &codeview_canvas::RenderNode,
-    file: &codeview_model::FileId,
-    lines: &[SourceLine],
-    offsets: &[usize],
-    cx: &mut Context<'_, CodeView>,
+    (file, lines, offsets): (&FileId, &[SourceLine], &[usize]),
+    cx: &Context<'_, CodeView>,
 ) -> AnyElement {
     let bounds = node.bounds();
     div()
@@ -215,28 +221,23 @@ fn render_node_targets(
                     let text = line
                         .spans()
                         .iter()
-                        .map(|span| span.text())
+                        .map(codeview_canvas::SourceSpan::text)
                         .collect::<String>();
                     let offset = offsets.get(line_ix).copied().unwrap_or_default();
-                    let tokens = line_tokens(file, line, &text, offset);
+                    let tokens = line_tokens(file, line, (&text, offset));
                     h_flex()
                         .h_4()
                         .flex_none()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .children(
-                            tokens
-                                .into_iter()
-                                .map(|token| render_token(token, cx))
-                                .collect::<Vec<_>>(),
-                        )
+                        .children(tokens.into_iter().map(|token| render_token(token, cx)))
                         .into_any_element()
                 })),
         )
         .into_any_element()
 }
 
-fn render_token(token: LineToken, cx: &mut Context<'_, CodeView>) -> AnyElement {
+fn render_token(token: LineToken, cx: &Context<'_, CodeView>) -> AnyElement {
     let Some(target) = token.target else {
         return div().flex_none().child(token.text).into_any_element();
     };
@@ -257,14 +258,14 @@ fn symbol_target(
         target.offset().get()
     ));
     let click_target = target.clone();
-    let key_target = target.clone();
     let hover_name = target.name().to_owned();
+    let key_target = target;
     let click_owner = owner.clone();
     let key_owner = owner.clone();
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(format!("Select symbol {}", target.name()))
+        .aria_label(format!("Select symbol {hover_name}"))
         .focusable()
         .tab_stop(true)
         .flex_none()
@@ -275,7 +276,7 @@ fn symbol_target(
             // GPUI переносит фокус следующим обработчиком и отменяет выбор фона.
             if click_owner
                 .update(cx, |view, cx| {
-                    view.select_symbol(click_target.clone(), event.modifiers.shift, cx);
+                    view.select_symbol((click_target.clone(), event.modifiers.shift), cx);
                 })
                 .is_err()
             {
@@ -286,7 +287,10 @@ fn symbol_target(
             if event.keystroke.key == "enter"
                 && key_owner
                     .update(cx, |view, cx| {
-                        view.select_symbol(key_target.clone(), event.keystroke.modifiers.shift, cx);
+                        view.select_symbol(
+                            (key_target.clone(), event.keystroke.modifiers.shift),
+                            cx,
+                        );
                     })
                     .is_ok()
             {
@@ -298,9 +302,8 @@ fn symbol_target(
 pub(super) fn answer_color(kind: QueryKind, cx: &App) -> Hsla {
     match kind {
         QueryKind::Definition => cx.theme().primary,
-        QueryKind::References => cx.theme().info,
+        QueryKind::References | QueryKind::Callers => cx.theme().info,
         QueryKind::Implementation | QueryKind::TypeDefinition => cx.theme().success,
-        QueryKind::Callers => cx.theme().info,
         QueryKind::Callees => cx.theme().warning,
         QueryKind::Ancestors | QueryKind::Descendants => cx.theme().muted_foreground,
         _ => {

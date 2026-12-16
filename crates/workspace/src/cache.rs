@@ -12,15 +12,15 @@ struct CachedDocument {
     dependencies: Vec<DependencyRecord>,
 }
 
-pub(crate) struct CacheOutcome<'a> {
+pub(super) struct CacheOutcome<'a> {
     pub(crate) report: &'a mut CacheReport,
     pub(crate) failures: &'a mut Vec<WorkspaceFailure>,
 }
 
-pub(crate) struct CacheContext<'a> {
+pub(super) struct CacheContext<'a> {
     cache: &'a DerivedCache,
     snapshot: &'a SourceSnapshot,
-    control: &'a crate::OperationControl,
+    control: &'a super::OperationControl,
     configuration: ContentHash,
 }
 
@@ -28,7 +28,7 @@ impl<'a> CacheContext<'a> {
     pub(crate) fn new(
         cache: &'a DerivedCache,
         snapshot: &'a SourceSnapshot,
-        control: &'a crate::OperationControl,
+        control: &'a super::OperationControl,
     ) -> Self {
         let configuration = configuration_hash(snapshot);
         Self {

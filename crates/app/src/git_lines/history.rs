@@ -7,22 +7,22 @@ use codeview_workspace::RevisionSnapshot;
 
 use super::{WorkingChanges, git, git_stdout};
 
-pub(crate) const PAGE_SIZE: usize = 50;
+pub(in crate::app) const PAGE_SIZE: usize = 50;
 
-pub(crate) mod picker;
+pub(in crate::app) mod picker;
 #[cfg(test)]
 mod tests;
 mod tree;
 
 #[derive(Debug)]
-pub(crate) struct Page {
+pub(in crate::app) struct Page {
     pub commits: Vec<Commit>,
     pub branches: Vec<String>,
     pub more: bool,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Commit {
+pub(in crate::app) struct Commit {
     pub oid: String,
     pub parent: Option<String>,
     pub subject: String,
@@ -31,7 +31,7 @@ pub(crate) struct Commit {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Revision {
+pub(in crate::app) enum Revision {
     Working,
     Branch(String),
     Commit(String),
@@ -49,12 +49,12 @@ impl Revision {
     }
 }
 
-pub(crate) struct Comparison {
+pub(in crate::app) struct Comparison {
     pub target: Option<BTreeMap<RelativePath, Vec<u8>>>,
     pub changes: WorkingChanges,
 }
 
-pub(crate) fn page(
+pub(in crate::app) fn page(
     root: &WorkspaceRoot,
     branch: Option<&str>,
     skip: usize,
@@ -162,7 +162,7 @@ fn parse_commit(record: &str) -> anyhow::Result<Commit> {
     })
 }
 
-pub(crate) fn compare(
+pub(in crate::app) fn compare(
     root: &WorkspaceRoot,
     sides: (&Revision, &Revision),
     live: &RevisionSnapshot,

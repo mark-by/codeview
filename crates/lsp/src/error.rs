@@ -137,7 +137,7 @@ pub enum TransportError {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum RequestError {
-    /// CancellationToken отменён до ответа.
+    /// `CancellationToken` отменён до ответа.
     #[error("request was cancelled")]
     Cancelled,
     /// Ответ не получен за установленный timeout.

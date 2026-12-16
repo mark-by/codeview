@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use super::syntax::{Value, assignment, fields, records};
 
 #[derive(Debug, Default)]
-pub(in crate::resolver) struct Manifest {
+pub(in crate::pipeline::resolver) struct Manifest {
     pub(super) name: Option<String>,
     pub(super) workspace_path: Option<String>,
     pub(super) lib_path: Option<String>,
@@ -21,7 +21,7 @@ pub(super) struct Dependency {
 }
 
 impl Manifest {
-    pub(in crate::resolver) fn parse(text: &str) -> Self {
+    pub(in crate::pipeline::resolver) fn parse(text: &str) -> Self {
         let mut manifest = Self::default();
         let mut section = Vec::new();
         for record in records(text) {
@@ -52,7 +52,7 @@ impl Manifest {
             ["lib", "path"] => self.lib_path = value.string(),
             ["lib", "name"] => self.lib_name = value.string(),
             ["dependencies", key, tail @ ..] => {
-                apply_dependency(&mut self.dependencies, key, (tail, value))
+                apply_dependency(&mut self.dependencies, key, (tail, value));
             }
             ["workspace", "dependencies", key, tail @ ..] => {
                 self.workspace = true;

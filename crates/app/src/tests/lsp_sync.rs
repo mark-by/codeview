@@ -1,13 +1,13 @@
 use std::{sync::Arc, time::Duration};
 
-use codeview_lsp::{LspError, QueryKind, QueryOutcome, QueryStatus, ServerSession};
+use codeview_lsp::{LspError, QueryKind, QueryStatus};
 use codeview_model::{ByteOffset, DocumentRevision, FileId, RootRevision, SymbolId};
 use codeview_persistence::AppDirectories;
 use codeview_symbols::{QueryRevisions, SelectedSymbol, SelectionMode};
 use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator, combine_snapshots};
 
-use super::lsp_workflow::fake_client;
-use crate::{
+use super::lsp_workflow::{fake_client, run_query};
+use crate::app::{
     lsp_workspace::LspWorkspace,
     symbols::{SymbolClass, SymbolController},
 };
@@ -51,7 +51,7 @@ async fn synchronization_rejects_a_snapshot_from_another_root() {
     let (temp, [first, foreign]) = two_projects().await;
     let lsp = server(&first, &temp).await;
     let file = FileId::new(first.root().id(), "lib.rs".parse().unwrap());
-    lsp.prepare_document(file, Arc::from("fn one() {}"), RootRevision::new(1))
+    lsp.prepare_document((file, Arc::from("fn one() {}")), RootRevision::new(1))
         .await
         .unwrap();
 
@@ -78,8 +78,7 @@ async fn combined_snapshot_uses_the_second_roots_document_and_revision() {
     );
     let mut controller = SymbolController::default();
     controller.select(
-        selected.clone(),
-        SymbolClass::Function,
+        (selected.clone(), SymbolClass::Function),
         SelectionMode::Replace,
     );
 
@@ -92,9 +91,11 @@ async fn combined_snapshot_uses_the_second_roots_document_and_revision() {
     let answer = run_query(
         &mut controller,
         prepared.session(),
-        &selected,
-        revision,
-        text,
+        (
+            &selected,
+            QueryKind::Definition,
+            QueryRevisions::new(revision, DocumentRevision::from_content(text.as_bytes())),
+        ),
     )
     .await;
 
@@ -136,8 +137,7 @@ async fn workspace_revisions_drive_open_change_and_close() {
     .expect("register LSP root");
     let prepared = lsp
         .prepare_document(
-            file.clone(),
-            Arc::from("fn one() {}\n"),
+            (file.clone(), Arc::from("fn one() {}\n")),
             initial.root_revision(),
         )
         .await
@@ -149,16 +149,17 @@ async fn workspace_revisions_drive_open_change_and_close() {
     );
     let mut controller = SymbolController::default();
     controller.select(
-        selected.clone(),
-        SymbolClass::Function,
+        (selected.clone(), SymbolClass::Function),
         SelectionMode::Replace,
     );
     let opened = run_query(
         &mut controller,
         &session,
-        &selected,
-        initial.root_revision(),
-        "fn one() {}\n",
+        (
+            &selected,
+            QueryKind::Definition,
+            document_revisions(initial.root_revision(), "fn one() {}\n"),
+        ),
     )
     .await;
     assert!(matches!(opened.status(), QueryStatus::Success(_)));
@@ -169,9 +170,11 @@ async fn workspace_revisions_drive_open_change_and_close() {
     let changed_answer = run_query(
         &mut controller,
         &session,
-        &selected,
-        changed.root_revision(),
-        "fn two() {}\n",
+        (
+            &selected,
+            QueryKind::Definition,
+            document_revisions(changed.root_revision(), "fn two() {}\n"),
+        ),
     )
     .await;
     assert_eq!(
@@ -186,9 +189,11 @@ async fn workspace_revisions_drive_open_change_and_close() {
     let closed = run_query(
         &mut controller,
         &session,
-        &selected,
-        removed.root_revision(),
-        "fn two() {}\n",
+        (
+            &selected,
+            QueryKind::Definition,
+            document_revisions(removed.root_revision(), "fn two() {}\n"),
+        ),
     )
     .await;
     assert!(matches!(
@@ -202,27 +207,6 @@ async fn workspace_revisions_drive_open_change_and_close() {
         .shutdown()
         .await
         .expect("shutdown coordinator");
-}
-
-async fn run_query(
-    controller: &mut SymbolController,
-    session: &ServerSession,
-    selected: &SelectedSymbol,
-    root: RootRevision,
-    text: &str,
-) -> QueryOutcome {
-    let revisions = QueryRevisions::new(root, DocumentRevision::from_content(text.as_bytes()));
-    let started = controller
-        .begin_query(selected, QueryKind::Definition, revisions)
-        .expect("start revision query");
-    let outcome = session
-        .query(started.query, started.cancellation.as_ref())
-        .await;
-    assert_eq!(
-        controller.complete(&outcome),
-        codeview_symbols::AnswerReceipt::Applied
-    );
-    outcome
 }
 
 async fn wait_for_next(
@@ -242,4 +226,8 @@ async fn wait_for_next(
     })
     .await
     .expect("next terminal revision timeout")
+}
+
+fn document_revisions(root: RootRevision, text: &str) -> QueryRevisions {
+    QueryRevisions::new(root, DocumentRevision::from_content(text.as_bytes()))
 }

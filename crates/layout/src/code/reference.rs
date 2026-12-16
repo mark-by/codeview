@@ -1,4 +1,4 @@
-use crate::{Rect, geometry::Dimensions};
+use crate::{Dimensions, Rect};
 
 use super::{Arrangement, RankInput};
 
@@ -152,7 +152,7 @@ impl Arrangement {
         self.rects
             .values_mut()
             .for_each(|rect| *rect = rect.translated(inset));
-        self.footprint.width += 2.0 * x;
-        self.footprint.height += 2.0 * y;
+        self.footprint.width = x.mul_add(2.0, self.footprint.width);
+        self.footprint.height = y.mul_add(2.0, self.footprint.height);
     }
 }

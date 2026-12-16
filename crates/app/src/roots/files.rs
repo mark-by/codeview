@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use codeview_persistence::{RecentWorkspace, WorkspaceSettings, WorkspaceStore};
 use gpui_kit::{AppContext as _, Context, PathPromptOptions};
 
-use crate::{runtime::start_workspace, shell::CodeView, welcome::RecentProject};
+use crate::app::{runtime::start_workspace, shell::CodeView, welcome::RecentProject};
 
 enum RecentChange {
     Read,
@@ -12,19 +12,19 @@ enum RecentChange {
 }
 
 impl CodeView {
-    pub(crate) fn refresh_recent(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn refresh_recent(&mut self, cx: &Context<'_, Self>) {
         self.update_recent(RecentChange::Read, cx);
     }
 
-    pub(super) fn remember_folder(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+    pub(super) fn remember_folder(&mut self, path: PathBuf, cx: &Context<'_, Self>) {
         self.update_recent(RecentChange::Remember(RecentWorkspace::folder(path)), cx);
     }
 
-    pub(crate) fn forget_recent(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+    pub(crate) fn forget_recent(&mut self, path: PathBuf, cx: &Context<'_, Self>) {
         self.update_recent(RecentChange::Forget(path), cx);
     }
 
-    fn update_recent(&mut self, change: RecentChange, cx: &mut Context<'_, Self>) {
+    fn update_recent(&mut self, change: RecentChange, cx: &Context<'_, Self>) {
         let directories = self.runtime.directories();
         let previous = self.roots.recent.take();
         self.roots.recent = Some(cx.spawn(async move |owner, cx| {
@@ -45,9 +45,9 @@ impl CodeView {
             if let Err(error) = owner.update(cx, |view, cx| {
                 match result {
                     Ok(entries) => {
-                        view.recent_projects = entries.iter().map(recent_project).collect()
+                        view.recent_projects = entries.iter().map(recent_project).collect();
                     }
-                    Err(error) => view.root_error(error, cx),
+                    Err(error) => view.root_error(&error, cx),
                 }
                 cx.notify();
             }) {
@@ -68,7 +68,7 @@ impl CodeView {
         }
     }
 
-    pub(crate) fn choose_workspace_path(&mut self, folder: bool, cx: &mut Context<'_, Self>) {
+    pub(crate) fn choose_workspace_path(folder: bool, cx: &Context<'_, Self>) {
         let prompt = if folder {
             "Add folder"
         } else {
@@ -96,7 +96,7 @@ impl CodeView {
                     }
                 }
                 Ok(None) => {}
-                Err(error) => view.root_error(error, cx),
+                Err(error) => view.root_error(&error, cx),
             }) {
                 tracing::debug!(%error, "Окно закрыто до выбора пути");
             }
@@ -104,7 +104,7 @@ impl CodeView {
         .detach();
     }
 
-    pub(crate) fn choose_save_path(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn choose_save_path(&self, cx: &Context<'_, Self>) {
         let Some(settings) = &self.settings else {
             return;
         };
@@ -119,7 +119,7 @@ impl CodeView {
             if let Err(error) = owner.update(cx, |view, cx| match result {
                 Ok(Some(path)) => view.save_workspace_file(path, cx),
                 Ok(None) => {}
-                Err(error) => view.root_error(error, cx),
+                Err(error) => view.root_error(&error, cx),
             }) {
                 tracing::debug!(%error, "Окно закрыто до выбора файла");
             }
@@ -127,7 +127,7 @@ impl CodeView {
         .detach();
     }
 
-    pub(crate) fn save_workspace_file(&self, path: PathBuf, cx: &mut Context<'_, Self>) {
+    pub(crate) fn save_workspace_file(&self, path: PathBuf, cx: &Context<'_, Self>) {
         let Some(settings) = self.settings.clone() else {
             return;
         };
@@ -140,7 +140,7 @@ impl CodeView {
                 .await;
             if let Err(error) = owner.update(cx, |view, cx| match result {
                 Ok(entry) => view.update_recent(RecentChange::Remember(entry), cx),
-                Err(error) => view.root_error(error, cx),
+                Err(error) => view.root_error(&error, cx),
             }) {
                 tracing::debug!(%error, "Окно закрыто до сохранения рабочей области");
             }
@@ -158,29 +158,29 @@ impl CodeView {
         });
         let worker = match worker {
             Ok(worker) => worker,
-            Err(error) => return self.root_error(error, cx),
+            Err(error) => return self.root_error(&error, cx),
         };
-        self.opening = true;
-        self._open_task = Some(cx.spawn(async move |owner, cx| {
+        self.workspace_load.opening = true;
+        self.open_task = Some(cx.spawn(async move |owner, cx| {
             let result = worker
                 .await
                 .map_err(anyhow::Error::from)
                 .and_then(|result| result);
             if let Err(error) = owner.update(cx, |view, cx| {
-                view.opening = false;
+                view.workspace_load.opening = false;
                 match result {
                     Ok((session, entry)) => {
                         view.prepared_revision = None;
                         view.symbols.clear();
-                        view.quick = Default::default();
+                        view.quick = crate::app::searching::quick::QuickOpen::default();
                         view.outline = None;
                         if let Err(error) = view.runtime.persist(session.settings.clone()) {
-                            view.root_error(error, cx);
+                            view.root_error(&error, cx);
                         }
                         view.attach(session, cx);
                         view.update_recent(RecentChange::Remember(entry), cx);
                     }
-                    Err(error) => view.root_error(error, cx),
+                    Err(error) => view.root_error(&error, cx),
                 }
             }) {
                 tracing::debug!(%error, "Окно закрыто до открытия рабочей области");

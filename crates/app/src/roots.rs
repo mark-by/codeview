@@ -6,7 +6,7 @@ use codeview_persistence::WorkspaceRoot;
 use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator};
 use gpui_kit::{Context, Task};
 
-use crate::{
+use crate::app::{
     lsp_workspace::LspWorkspace,
     runtime::{RootSession, start_root},
     shell::{CodeView, NavigationSection},
@@ -16,7 +16,7 @@ mod files;
 mod updates;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RootAction {
+pub(super) enum RootAction {
     Code,
     Dependencies,
     Sync,
@@ -26,10 +26,10 @@ pub(crate) enum RootAction {
 }
 
 #[derive(Default)]
-pub(crate) struct RootSessions {
-    pub(crate) controls: crate::server_control::ServerControls,
+pub(super) struct RootSessions {
+    pub(crate) controls: crate::app::server_control::ServerControls,
     pub(crate) pending_rules:
-        BTreeMap<RootId, (codeview_model::OperationId, crate::indexing::Rules)>,
+        BTreeMap<RootId, (codeview_model::OperationId, crate::app::indexing::Rules)>,
     additional: BTreeMap<RootId, RootSession>,
     subscriptions: Vec<Task<()>>,
     snapshots: BTreeMap<RootId, Arc<RevisionSnapshot>>,
@@ -77,11 +77,14 @@ impl CodeView {
         }
     }
 
-    pub(crate) fn lsp_for(&self, id: RootId) -> Option<Arc<LspWorkspace>> {
+    pub(super) fn lsp_for(&self, id: RootId) -> Option<Arc<LspWorkspace>> {
         if self.primary_id() == Some(id) {
             self.lsp.clone()
         } else {
-            self.roots.additional.get(&id).map(|root| root.lsp.clone())
+            self.roots
+                .additional
+                .get(&id)
+                .map(|root| Arc::clone(&root.lsp))
         }
     }
 
@@ -108,16 +111,16 @@ impl CodeView {
         });
         let worker = match worker {
             Ok(worker) => worker,
-            Err(error) => return self.root_error(error, cx),
+            Err(error) => return self.root_error(&error, cx),
         };
-        self.opening = true;
-        self._open_task = Some(cx.spawn(async move |owner, cx| {
+        self.workspace_load.opening = true;
+        self.open_task = Some(cx.spawn(async move |owner, cx| {
             let result = worker
                 .await
                 .map_err(anyhow::Error::from)
                 .and_then(|result| result);
             if let Err(error) = owner.update(cx, |view, cx| {
-                view.opening = false;
+                view.workspace_load.opening = false;
                 match result {
                     Ok((settings, mut session)) => {
                         let id = session.coordinator.root().id();
@@ -128,7 +131,7 @@ impl CodeView {
                         view.set_navigation(NavigationSection::Workspace, cx);
                         view.roots_changed(cx);
                     }
-                    Err(error) => view.root_error(error, cx),
+                    Err(error) => view.root_error(&error, cx),
                 }
             }) {
                 tracing::debug!(%error, "Окно закрыто до добавления папки");
@@ -137,7 +140,7 @@ impl CodeView {
         cx.notify();
     }
 
-    pub(crate) fn root_action(
+    pub(super) fn root_action(
         &mut self,
         (id, action): (RootId, RootAction),
         cx: &mut Context<'_, Self>,
@@ -157,7 +160,7 @@ impl CodeView {
                     return;
                 };
                 if let Err(error) = coordinator.set_sync_changes(enabled) {
-                    return self.root_error(error, cx);
+                    return self.root_error(&error, cx);
                 }
                 if let Some(options) = self
                     .settings
@@ -256,11 +259,11 @@ impl CodeView {
     }
 
     fn roots_changed(&mut self, cx: &mut Context<'_, Self>) {
-        self.history = Default::default();
+        self.history = crate::app::history::History::default();
         if let Some(settings) = self.settings.clone()
             && let Err(error) = self.runtime.persist(settings)
         {
-            self.root_error(error, cx);
+            self.root_error(&error, cx);
         }
         self.prepared_revision = None;
         self.subscribe_roots(cx);
@@ -281,13 +284,13 @@ impl CodeView {
     }
 
     pub(crate) fn clear_roots(&mut self) {
-        self.notes = Default::default();
+        self.notes = crate::app::notes::Notes::default();
         self.mcp.reset_authors();
-        self.history = Default::default();
-        self._snapshot_task = None;
+        self.history = crate::app::history::History::default();
+        self.snapshot_task = None;
         self.roots.subscriptions.clear();
         self.roots.snapshots.clear();
-        self.roots.controls = Default::default();
+        self.roots.controls = crate::app::server_control::ServerControls::default();
         self.roots.pending_rules.clear();
         self.roots.revision = None;
         self.roots.expand_new.clear();
@@ -301,7 +304,7 @@ impl CodeView {
         }
     }
 
-    fn root_error(&mut self, error: impl ToString, cx: &mut Context<'_, Self>) {
+    fn root_error(&mut self, error: &(impl ToString + ?Sized), cx: &mut Context<'_, Self>) {
         self.error = Some(error.to_string().into());
         cx.notify();
     }

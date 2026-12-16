@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::{process::Command, sync::Mutex};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
+use super::{
     ChangeDocument, DocumentSnapshot, Language, LaunchProfile, LspError, NegotiatedCapabilities,
     OpenDocument, RequestError,
     capabilities::{client_capabilities, negotiated},
@@ -21,7 +21,7 @@ use crate::{
 const WORKSPACE_READY_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
-pub(crate) struct Session {
+pub(super) struct Session {
     pub(crate) root: Arc<RootEntry>,
     pub(crate) language: Language,
     pub(crate) transport: Transport,
@@ -150,6 +150,7 @@ impl Session {
             .notify("textDocument/didOpen", params)
             .await?;
         documents.insert(file, document);
+        drop(documents);
         Ok(snapshot)
     }
 
@@ -167,6 +168,7 @@ impl Session {
             .notify("textDocument/didChange", params)
             .await?;
         documents.insert(file, document);
+        drop(documents);
         Ok(snapshot)
     }
 
@@ -183,6 +185,7 @@ impl Session {
             .notify("textDocument/didClose", params)
             .await?;
         documents.remove(file);
+        drop(documents);
         Ok(())
     }
 
@@ -207,11 +210,11 @@ impl Session {
 /// Запущенная per-root сессия с versioned documents и symbol queries.
 #[derive(Clone)]
 pub struct ServerSession {
-    pub(crate) inner: Arc<Session>,
+    pub(super) inner: Arc<Session>,
 }
 
 impl ServerSession {
-    pub(crate) fn new(inner: Arc<Session>) -> Self {
+    pub(super) const fn new(inner: Arc<Session>) -> Self {
         Self { inner }
     }
 

@@ -9,7 +9,7 @@ use codeview_persistence::{Note, NoteId, NoteSource, WorkspaceSettings};
 use gpui_kit::{Bounds, Context, Pixels, component::VirtualListScrollHandle};
 
 use crate::CodeView;
-pub(crate) use links::markdown_link;
+pub(super) use links::markdown_link;
 use links::{Link, Target};
 
 mod connector;
@@ -18,7 +18,7 @@ mod links;
 mod panel;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum NoteFilter {
+pub(super) enum NoteFilter {
     #[default]
     All,
     Human,
@@ -34,7 +34,7 @@ struct NoteContent {
 type LinkKey = (NoteId, usize);
 type MeasuredLink = (LinkKey, Bounds<Pixels>);
 
-pub(crate) struct Notes {
+pub(super) struct Notes {
     pub(crate) open: bool,
     filter: NoteFilter,
     pub(crate) active: Option<NoteId>,
@@ -77,7 +77,7 @@ impl Default for Notes {
 }
 
 #[derive(Clone)]
-pub(crate) enum NoteAction {
+pub(super) enum NoteAction {
     Close,
     Filter(NoteFilter),
     Add(String, String),
@@ -239,7 +239,7 @@ impl CodeView {
         true
     }
 
-    pub(crate) fn note_links(&self, id: NoteId) -> &[Link] {
+    pub(super) fn note_links(&self, id: NoteId) -> &[Link] {
         self.notes
             .content
             .get(&id)
@@ -253,7 +253,7 @@ impl CodeView {
             .ok_or_else(|| "Target is no longer available".to_owned())
     }
 
-    pub(crate) fn note_action(
+    pub(super) fn note_action(
         &mut self,
         action: NoteAction,
         cx: &mut Context<'_, Self>,
@@ -342,7 +342,7 @@ impl CodeView {
         Ok(())
     }
 
-    pub(crate) fn edit_notes(
+    pub(super) fn edit_notes(
         &mut self,
         (action, author): (NoteAction, NoteSource),
         cx: &mut Context<'_, Self>,
@@ -350,7 +350,7 @@ impl CodeView {
         self.edit_notes_with_files((action, author, None), cx)
     }
 
-    pub(crate) fn edit_notes_with_files(
+    pub(super) fn edit_notes_with_files(
         &mut self,
         (action, author, files): (NoteAction, NoteSource, Option<Vec<FileId>>),
         cx: &mut Context<'_, Self>,

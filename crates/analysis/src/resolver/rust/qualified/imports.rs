@@ -1,6 +1,6 @@
 use codeview_model::{DependencyKind, DependencyTarget, FileId};
 
-use crate::languages::rust::Item;
+use crate::pipeline::languages::rust::Item;
 
 use super::{Access, Search};
 
@@ -30,10 +30,7 @@ impl Search<'_, '_> {
                     inline: "",
                 },
             );
-            let Some(target) = resolved.into_iter().find_map(|target| match target {
-                DependencyTarget::Resolved(file) => Some(file),
-                DependencyTarget::External | DependencyTarget::Unresolved => None,
-            }) else {
+            let Some(target) = resolved.into_iter().find_map(DependencyTarget::into_file) else {
                 continue;
             };
             let target = if is_glob {

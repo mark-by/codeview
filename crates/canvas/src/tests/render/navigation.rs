@@ -184,7 +184,7 @@ fn content(file: &FileId, text: Option<&str>, revision: u64) -> CanvasContent {
     let mut delta = GraphDelta::default();
     delta.set_file(
         file.clone(),
-        FileGraph::new(ByteSize::new(1024), Default::default()),
+        FileGraph::new(ByteSize::new(1024), BTreeMap::new()),
     );
     let mut graph = StaticGraph::default();
     graph.apply(GraphRevision::INITIAL, delta).expect("граф");
@@ -192,7 +192,7 @@ fn content(file: &FileId, text: Option<&str>, revision: u64) -> CanvasContent {
         .map(|s| (file.clone(), Arc::new(SourceExcerpt::new(s))))
         .into_iter()
         .collect();
-    CanvasContent::new(Arc::new(graph), sources, Default::default())
+    CanvasContent::new(Arc::new(graph), sources, BTreeSet::new())
         .with_revision(RootRevision::new(revision))
 }
 
@@ -230,7 +230,7 @@ fn double_click_from_two_percent_keeps_nested_file_at_center() {
             .center();
 
         // Act: первый клик меняет выбор, второй должен вписать файл.
-        click(window, cx, point_on_file, Modifiers::default());
+        click(window, cx, (point_on_file, Modifiers::default()));
         window.dispatch_event(
             MouseDownEvent {
                 position: point(px(point_on_file.x()), px(point_on_file.y())),
@@ -256,9 +256,10 @@ fn double_click_from_two_percent_keeps_nested_file_at_center() {
 
 fn location(file: &FileId, start: usize, len: usize) -> Location {
     let byte = |n| ByteOffset::new(u32::try_from(n).expect("смещение"));
+    let end = start.checked_add(len).expect("конец диапазона");
     Location::new(
         file.clone(),
-        TextRange::new(byte(start), byte(start + len)).expect("диапазон"),
+        TextRange::new(byte(start), byte(end)).expect("диапазон"),
     )
 }
 
@@ -283,7 +284,7 @@ fn folder_chevron_opens_on_one_click_and_retains_overview_fit() {
         let chevron = CanvasPoint::new(folder.origin().x() + 14., folder.origin().y() - 12.);
         let toggle = format!("folder-toggle:{}:src", src.root().as_uuid());
         assert!(window.find(toggle).visible());
-        click(window, cx, chevron, Modifiers::default());
+        click(window, cx, (chevron, Modifiers::default()));
         let canvas = view.read(cx);
         assert!(canvas.state().expansion().is_expanded(&src));
         assert!(canvas.is_fitted());
@@ -294,7 +295,7 @@ fn folder_chevron_opens_on_one_click_and_retains_overview_fit() {
 #[test]
 fn navigation_reaches_last_column_and_paints_the_original_logical_row() {
     let text = format!("{}needle", "x\n".repeat(12_000));
-    let (scene, state, ids) = crate::tests::layout::graph_scene([
+    let (scene, state, ids) = crate::canvas::tests::layout::graph_scene([
         ("generated.go", text.clone()),
         ("a.go", "a".into()),
         ("b.go", "b".into()),
@@ -307,7 +308,7 @@ fn navigation_reaches_last_column_and_paints_the_original_logical_row() {
     };
     let hit = location(target, text.len() - 6, 6);
     let painted = Rc::new(Cell::new(None));
-    let observed = painted.clone();
+    let observed = Rc::clone(&painted);
     let (mut app, handle, view) = open_configured_canvas((scene, state), None, move |v| {
         v.with_code_targets(move |_, row, _| {
             if row.index() == 12_000 {
@@ -345,8 +346,8 @@ fn navigation_centers_wrapped_match_in_collapsed_file_and_virtualizes_rows() {
             .expect("сцена");
     let seen = Rc::new(Cell::new(0));
     let fragment = Rc::new(Cell::new(None));
-    let counter = seen.clone();
-    let last = fragment.clone();
+    let counter = Rc::clone(&seen);
+    let last = Rc::clone(&fragment);
     let (mut app, handle, view) =
         open_configured_canvas((scene, CanvasState::default()), None, move |v| {
             v.with_code_targets(move |_, row, _| {
@@ -386,7 +387,7 @@ fn navigation_centers_each_occurrence_on_its_own_glyphs() {
         CanvasScene::from_content(content(&target, Some(text), 1), Viewport::new(WIDTH, 768.))
             .expect("сцена");
     let centers = Rc::new(Cell::new(None));
-    let observed = centers.clone();
+    let observed = Rc::clone(&centers);
     let (mut app, handle, view) =
         open_sized_canvas((scene, CanvasState::default(), WIDTH), None, move |v| {
             v.with_code_targets(move |_, row, _| {
@@ -413,8 +414,9 @@ fn navigation_centers_each_occurrence_on_its_own_glyphs() {
             } else {
                 (second, first)
             };
-            assert!((selected - WIDTH * 0.5).abs() < 1., "{first}, {second}");
-            assert!((other - WIDTH * 0.5).abs() > 10.);
+            let center = WIDTH * 0.5;
+            assert!((selected - center).abs() < 1., "{first}, {second}");
+            assert!((other - center).abs() > 10.);
         }
     })
     .expect("совпадения");

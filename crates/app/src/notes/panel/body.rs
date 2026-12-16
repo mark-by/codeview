@@ -2,16 +2,19 @@ use codeview_canvas::CanvasMode;
 use codeview_persistence::{Note, NoteId};
 use gpui_kit::component::{ActiveTheme as _, h_flex, text::TextView};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{
+    Context, Div, InteractiveElement, IntoElement, ParentElement, Result, SharedString, Styled,
+    TestSupportExt, div,
+};
 
 use super::CodeView;
-use crate::notes::Target;
+use crate::app::notes::Target;
 
 #[path = "link_control.rs"]
 mod link_control;
 
 impl CodeView {
-    pub(in crate::notes) fn follow_note_target(
+    pub(in crate::app::notes) fn follow_note_target(
         &mut self,
         (id, index, fit): (NoteId, usize, bool),
         cx: &mut Context<'_, Self>,
@@ -29,7 +32,7 @@ impl CodeView {
         Ok(())
     }
 
-    pub(super) fn note_body(&self, note: &Note, cx: &mut Context<'_, Self>) -> Div {
+    pub(super) fn note_body(&self, note: &Note, cx: &Context<'_, Self>) -> Div {
         let id = note.id();
         if self.notes.collapsed.contains(&id) {
             return div().child(

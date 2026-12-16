@@ -8,10 +8,8 @@ fn visible_files(canvas: &CanvasView) -> BTreeSet<FileId> {
         .expect("кадр")
         .nodes()
         .iter()
-        .filter_map(|node| match node.id() {
-            NodeId::File(file) => Some(file.clone()),
-            NodeId::Folder(_) => None,
-        })
+        .filter_map(|node| node.id().file())
+        .cloned()
         .collect()
 }
 

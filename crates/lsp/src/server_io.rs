@@ -8,15 +8,15 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{LspError, RequestError, TransportError, framing::read_frame, framing::write_frame};
+use super::{LspError, RequestError, TransportError, framing::read_frame, framing::write_frame};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 type Pending = oneshot::Sender<Result<Value, RequestError>>;
-pub(crate) type PendingMap = Arc<Mutex<HashMap<u64, Pending>>>;
-pub(crate) type WorkspaceReady = oneshot::Receiver<Result<(), LspError>>;
+pub(super) type PendingMap = Arc<Mutex<HashMap<u64, Pending>>>;
+pub(super) type WorkspaceReady = oneshot::Receiver<Result<(), LspError>>;
 
 #[derive(Debug)]
-pub(crate) struct Writer {
+pub(super) struct Writer {
     stdin: Mutex<ChildStdin>,
 }
 
@@ -32,17 +32,16 @@ impl Writer {
             let mut stdin = self.stdin.lock().await;
             write_frame(&mut *stdin, &message).await
         };
-        match tokio::time::timeout(IO_TIMEOUT, write).await {
-            Ok(result) => result,
-            Err(_) => Err(TransportError::Io(std::io::Error::new(
+        tokio::time::timeout(IO_TIMEOUT, write).await.map_err(|_| {
+            TransportError::Io(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "language server write timed out",
-            ))),
-        }
+            ))
+        })?
     }
 }
 
-pub(crate) fn spawn_reader(
+pub(super) fn spawn_reader(
     stdout: ChildStdout,
     pending: PendingMap,
     writer: Arc<Writer>,
@@ -80,7 +79,7 @@ pub(crate) fn spawn_reader(
     (task, workspace_ready_rx)
 }
 
-pub(crate) fn spawn_stderr(stderr: ChildStderr) -> JoinHandle<()> {
+pub(super) fn spawn_stderr(stderr: ChildStderr) -> JoinHandle<()> {
     tokio::spawn(read_stderr(BufReader::new(stderr)))
 }
 

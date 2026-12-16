@@ -6,7 +6,7 @@ use codeview_model::{DependencyRecord, FileId};
 use codeview_source::{SourceChange, SourceFile, SourceSnapshot};
 
 #[derive(Debug, Default)]
-pub(crate) struct WorkspaceDelta {
+pub(super) struct WorkspaceDelta {
     pub(crate) graph: GraphDelta,
     pub(crate) files: BTreeMap<FileId, Option<Arc<FileGraph>>>,
 }
@@ -23,11 +23,11 @@ impl WorkspaceDelta {
     }
 }
 
-pub(crate) fn changed_files(changes: &[SourceChange]) -> BTreeSet<FileId> {
+pub(super) fn changed_files(changes: &[SourceChange]) -> BTreeSet<FileId> {
     changes.iter().map(|change| change.file().clone()).collect()
 }
 
-pub(crate) fn metadata_delta(
+pub(super) fn metadata_delta(
     snapshot: &SourceSnapshot,
     changes: &[SourceChange],
 ) -> WorkspaceDelta {
@@ -44,7 +44,7 @@ pub(crate) fn metadata_delta(
     delta
 }
 
-pub(crate) fn dependency_delta<'a>(
+pub(super) fn dependency_delta<'a>(
     snapshot: &SourceSnapshot,
     documents: impl IntoIterator<Item = (&'a FileId, &'a Vec<DependencyRecord>)>,
 ) -> WorkspaceDelta {
@@ -57,7 +57,7 @@ pub(crate) fn dependency_delta<'a>(
     delta
 }
 
-pub(crate) fn file_graph(source: &SourceFile, dependencies: &[DependencyRecord]) -> FileGraph {
+pub(super) fn file_graph(source: &SourceFile, dependencies: &[DependencyRecord]) -> FileGraph {
     let mut edges = BTreeMap::new();
     for dependency in dependencies {
         let mut key = dependency.range().start().get();

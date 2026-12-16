@@ -9,9 +9,9 @@ use parking_lot::Mutex;
 use smallvec::SmallVec;
 
 use super::{EdgeCoverage, EdgeGeometry, IndexedEdges};
-use crate::{DisplayFilters, Selection, selection::EdgeSelection};
+use crate::canvas::{DisplayFilters, Selection, selection::EdgeSelection};
 
-pub(crate) enum Routes<'a> {
+pub(in crate::canvas) enum Routes<'a> {
     Hidden,
     Overview(&'a Selection),
     Focused {
