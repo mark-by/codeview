@@ -160,6 +160,21 @@ impl Cuts {
     }
 }
 
+fn anchor(column: &[usize], graph: &Siblings<'_>, gap: f64) -> Option<f64> {
+    let mut largest = 0.0;
+    let mut center = None;
+    let mut top = 0.0;
+    for card in column.iter().filter_map(|&index| graph.nodes.get(index)) {
+        let area = card.size.width * card.size.height;
+        if matches!(card.id, NodeId::Folder(_)) && area > largest {
+            largest = area;
+            center = Some(card.size.height.mul_add(0.5, top));
+        }
+        top += card.size.height + gap;
+    }
+    center
+}
+
 fn measure(column: &[usize], graph: &Siblings<'_>, gap: f64) -> Dimensions {
     let mut size = Dimensions::default();
     for card in column.iter().filter_map(|&index| graph.nodes.get(index)) {
@@ -183,7 +198,8 @@ pub(super) fn place(
     let mut rects = BTreeMap::new();
     let mut x = 0.0;
     for (column, size) in columns.iter().zip(metrics) {
-        let mut y = (height - size.height) * 0.5;
+        let pivot = anchor(column, graph, gap).unwrap_or(size.height * 0.5);
+        let mut y = height.mul_add(0.5, -pivot).clamp(0.0, height - size.height);
         for card in column.iter().filter_map(|&node| graph.nodes.get(node)) {
             rects.insert(
                 card.id.clone(),

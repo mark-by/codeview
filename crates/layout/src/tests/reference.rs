@@ -3,6 +3,40 @@ use super::{FileId, NodeId, ProjectionOptions, StaticGraph, content, file};
 use crate::Rect;
 
 #[test]
+fn overview_aligns_first_largest_module_after_a_smaller_sibling() {
+    let ids = ["a/a.rs", "b/b.rs", "c/c.rs", "z/z.rs"].map(file);
+    let sizes = [(12000, 400), (12000, 3000), (12000, 3000), (12000, 15000)];
+    let layout = edit_layout(&ids, &sizes, &[(0, 3), (1, 3), (2, 3)]);
+    let [a, b, c, z] = ids.map(|id| file_rect(&layout, id));
+
+    assert_eq!(a.x(), b.x());
+    assert_eq!(b.x(), c.x());
+    assert_eq!(b.y() + 1500., z.y() + 7500.);
+    assert!(a.y() < b.y() && b.y() < c.y());
+}
+
+#[test]
+fn overview_never_pushes_a_column_outside_the_tallest_rank() {
+    let ids = ["a/a.rs", "b/b.rs", "z/z.rs"].map(file);
+    let sizes = [(6000, 3000), (6000, 1000), (6000, 6000)];
+    let layout = edit_layout(&ids, &sizes, &[(0, 2), (1, 2)]);
+    let [_, b, z] = ids.map(|id| file_rect(&layout, id));
+    assert_eq!(b.y() + b.height(), z.y() + z.height());
+}
+
+#[test]
+fn overview_centers_modules_instead_of_the_column_with_an_extra_file() {
+    let ids = ["client/main.rs", "service/lib.rs", "notes.md"].map(file);
+    let layout = edit_layout(&ids, &[(6000, 2000), (6000, 7500), (650, 400)], &[(0, 1)]);
+    let [client, service, notes] = ids.map(|id| file_rect(&layout, id));
+
+    assert!(client.x() < service.x());
+    assert!(notes.y() > client.y() + client.height());
+    assert_eq!(service.y(), 500.);
+    assert_eq!(client.y() + 1000., service.y() + 3750.);
+}
+
+#[test]
 fn overview_accounts_for_the_gap_on_each_side_of_an_uneven_split() {
     let rects = edit_rects_with(&[(1700, 900), (1700, 600), (1700, 1000)], &[]);
     let [a, b, c] = rects.as_slice() else {
