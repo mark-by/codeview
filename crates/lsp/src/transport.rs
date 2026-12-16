@@ -34,12 +34,14 @@ pub(super) struct Transport {
     child: Mutex<Child>,
     reader: JoinHandle<()>,
     stderr: JoinHandle<()>,
+    scratch: Mutex<Option<tempfile::TempDir>>,
 }
 
 impl Transport {
     pub(crate) fn spawn(
         mut command: Command,
         root: &std::path::Path,
+        scratch: Option<tempfile::TempDir>,
     ) -> Result<(Self, WorkspaceReady), TransportError> {
         let mut child = command
             .current_dir(root)
@@ -64,6 +66,7 @@ impl Transport {
                 child: Mutex::new(child),
                 reader,
                 stderr,
+                scratch: Mutex::new(scratch),
             },
             workspace_ready,
         ))
@@ -105,7 +108,7 @@ impl Transport {
             Ok(result) => result?,
             Err(_) => return Err(RequestError::Closed),
         };
-        decode_response(&value)
+        decode_response(method, &value)
     }
 
     pub(crate) async fn notify<P: Serialize>(
@@ -127,6 +130,16 @@ impl Transport {
         }
         self.reader.abort();
         self.stderr.abort();
+        let scratch = self.scratch.lock().await.take();
+        if let Some(dir) = scratch {
+            match tokio::task::spawn_blocking(move || dir.close()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "Не удалось удалить временные файлы Rust LSP");
+                }
+                Err(error) => tracing::warn!(%error, "Прервана очистка временных файлов Rust LSP"),
+            }
+        }
         result
     }
 

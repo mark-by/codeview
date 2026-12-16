@@ -6,6 +6,54 @@ use std::{env, fs, os::unix::fs::PermissionsExt as _, process::Command};
 use codeview_lsp::{Language, LaunchProfile, LspClient, LspError, ServerState};
 use codeview_model::RootId;
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn standalone_rust_server_cannot_shadow_cargo_with_a_sibling()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_rust_tools("standalone", "!=").await
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn installed_rust_analyzer_uses_its_own_cargo_and_rustc()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_rust_tools("toolchain/bin", "=").await
+}
+
+#[cfg(target_os = "macos")]
+async fn check_rust_tools(bin: &str, comparison: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let bin = temp.path().join(bin);
+    let workspace = temp.path().join("workspace");
+    fs::create_dir_all(&bin)?;
+    fs::create_dir(&workspace)?;
+    let server = bin.join("rust-analyzer");
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+for tool in cargo rustc; do
+    [ "$(command -v "$tool" || true)" {comparison} "${{0%/*}}/$tool" ]
+done
+exec python3 '{manifest}/tests/fake_server.py' --mode full --external-uri file:///other.rs
+"#
+    );
+    fs::write(&server, script)?;
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o700))?;
+    for tool in ["cargo", "rustc"] {
+        std::os::unix::fs::symlink("/usr/bin/true", bin.join(tool))?;
+    }
+    let profile = LaunchProfile::local(Language::Rust, server)?;
+    let client = LspClient::new()
+        .with_cache_dir(temp.path().to_owned())
+        .with_profile(profile);
+    let root = RootId::new();
+    client.register_root(root, workspace).await?;
+    client.connect(root, Language::Rust).await?;
+    client.shutdown(root, Language::Rust).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn missing_selected_dotnet_does_not_silently_switch_to_system_sdk()
 -> Result<(), Box<dyn std::error::Error>> {

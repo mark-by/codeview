@@ -19,7 +19,12 @@ pub(super) async fn install(
     };
     ensure!(!cancel.is_cancelled(), "Installation cancelled");
     let root = super::package_root(&support, package).await?;
-    let release = root.join(version);
+    // В прежнем каталоге версии мог остаться toolchain без rust-src.
+    let release = if package == Package::Rust {
+        root.join(format!("{version}-rust-src"))
+    } else {
+        root.join(version)
+    };
     if fs::try_exists(&release).await? {
         progress.send_replace(Stage::Verify);
         return verify(package, &release).await;
@@ -36,51 +41,7 @@ pub(super) async fn install(
     let program = sdk
         .as_ref()
         .map_or_else(|| Path::new(tool), |sdk| sdk.path.as_path());
-    let mut command = process::isolated(program, dir, program.parent()).await?;
-    match package {
-        Package::CSharp => {
-            let config = dir.join("NuGet.Config");
-            fs::write(&config, br#"<configuration><packageSources><clear/><add key="nuget.org" value="https://api.nuget.org/v3/index.json"/></packageSources></configuration>"#).await?;
-            command
-                .env("DOTNET_CLI_HOME", dir)
-                .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
-                .env("DOTNET_NOLOGO", "1")
-                .args([
-                    "tool",
-                    "install",
-                    package.name(),
-                    "--version",
-                    version,
-                    "--tool-path",
-                ])
-                .arg(&output)
-                .arg("--configfile")
-                .arg(config);
-        }
-        Package::Go => {
-            command
-                .env("GOBIN", &output)
-                .env("GOPATH", dir.join("go"))
-                .arg("install")
-                .arg(format!("golang.org/x/tools/gopls@{version}"));
-        }
-        Package::Rust => {
-            command
-                .env("RUSTUP_HOME", dir.join("rustup"))
-                .env("CARGO_HOME", dir.join("cargo"))
-                .args([
-                    "toolchain",
-                    "install",
-                    version,
-                    "--no-self-update",
-                    "--profile",
-                    "minimal",
-                    "--component",
-                    "rust-analyzer",
-                ]);
-        }
-        _ => bail!("Expected a native server package"),
-    }
+    let command = install_command((package, version), program, (dir, &output)).await?;
     ensure!(!cancel.is_cancelled(), "Installation cancelled");
     progress.send_replace(Stage::Download);
     process::run(command, dir, &cancel).await?;
@@ -105,6 +66,63 @@ pub(super) async fn install(
         return Err(error.into());
     }
     verify(package, &release).await
+}
+
+async fn install_command(
+    (package, version): (Package, &str),
+    program: &Path,
+    (dir, output): (&Path, &Path),
+) -> Result<tokio::process::Command> {
+    let mut command = process::isolated(program, dir, program.parent()).await?;
+    match package {
+        Package::CSharp => {
+            // Выбранный хост сам выбирает SDK без ограничений из родительского global.json.
+            fs::write(dir.join("global.json"), br#"{"sdk":{}}"#).await?;
+            let config = dir.join("NuGet.Config");
+            fs::write(&config, br#"<configuration><packageSources><clear/><add key="nuget.org" value="https://api.nuget.org/v3/index.json"/></packageSources></configuration>"#).await?;
+            command
+                .env("DOTNET_CLI_HOME", dir)
+                .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+                .env("DOTNET_NOLOGO", "1")
+                .args([
+                    "tool",
+                    "install",
+                    package.name(),
+                    "--version",
+                    version,
+                    "--tool-path",
+                ])
+                .arg(output)
+                .arg("--configfile")
+                .arg(config);
+        }
+        Package::Go => {
+            command
+                .env("GOBIN", output)
+                .env("GOPATH", dir.join("go"))
+                .arg("install")
+                .arg(format!("golang.org/x/tools/gopls@{version}"));
+        }
+        Package::Rust => {
+            command
+                .env("RUSTUP_HOME", dir.join("rustup"))
+                .env("CARGO_HOME", dir.join("cargo"))
+                .args([
+                    "toolchain",
+                    "install",
+                    version,
+                    "--no-self-update",
+                    "--profile",
+                    "minimal",
+                    "--component",
+                    "rust-analyzer",
+                    "--component",
+                    "rust-src",
+                ]);
+        }
+        _ => bail!("Expected a native server package"),
+    }
+    Ok(command)
 }
 
 async fn verify(package: Package, release: &Path) -> Result<PathBuf> {

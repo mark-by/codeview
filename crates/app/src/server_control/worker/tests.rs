@@ -10,6 +10,21 @@ fn script(path: &Path, body: &str) -> std::io::Result<()> {
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+#[ignore = "Требуются rustup и сеть для загрузки toolchain"]
+async fn installed_rust_server_loads_standard_library() -> anyhow::Result<()> {
+    let support = tempfile::tempdir()?;
+    let target = (
+        managed_server::Package::Rust,
+        support.path().to_owned(),
+        None,
+    );
+    let (progress, _stage) = watch::channel(Stage::Download);
+    let server = managed_server::install(target, CancellationToken::new(), progress).await?;
+    super::probe(LaunchProfile::local(Language::Rust, server)?).await
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
 #[ignore = "Требуется установленный rust-analyzer"]
 async fn verify_real_rust_server_outside_open_project() -> anyhow::Result<()> {
     super::probe(LaunchProfile::standard(Language::Rust)).await

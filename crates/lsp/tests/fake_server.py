@@ -220,9 +220,13 @@ def main():
     server = Server(args)
     if args.mode == "sandbox-probe":
         subprocess.run(
-            ["/bin/sh", "-ec",
-             '! /usr/bin/touch Cargo.lock; /bin/mkdir -p "$CARGO_TARGET_DIR"; '
-             '/usr/bin/touch "$CARGO_TARGET_DIR/descendant-probe"'],
+            ["/bin/sh", "-euc",
+             'target=${CARGO_TARGET_DIR:-target}; '
+             '! /usr/bin/touch Cargo.lock; /bin/mkdir -p "$target"; '
+             '! /usr/bin/touch Cargo.toml; '
+             '! /usr/bin/touch "$CARGO_HOME/config.toml"; '
+             '/bin/mkdir -p "$CARGO_HOME/registry/src/allocator-api2-0.2.21"; '
+             '/usr/bin/touch "$target/descendant-probe"'],
             check=True,
         )
     while True:

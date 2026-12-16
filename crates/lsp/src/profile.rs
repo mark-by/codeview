@@ -88,7 +88,14 @@ impl LaunchProfile {
         &self,
     ) -> Result<(std::ffi::OsString, Option<PathBuf>), LspError> {
         let selected = self.dotnet.as_deref();
-        let path = crate::server_path(selected.and_then(Path::parent)).await;
+        let preferred = if self.language == Language::Rust
+            && self.program.ends_with("toolchain/bin/rust-analyzer")
+        {
+            self.program.parent()
+        } else {
+            selected.and_then(Path::parent)
+        };
+        let path = crate::server_path(preferred).await;
         if self.language != Language::CSharp || !self.program.ends_with("csharp-ls") {
             return Ok((path, None));
         }

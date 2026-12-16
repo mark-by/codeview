@@ -12,8 +12,11 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[tokio::test]
 async fn managed_csharp_uses_selected_sdk_and_preserves_local_server() -> Result<()> {
-    // Arrange: SDK принимает только установку в отдельный каталог.
+    // Arrange: родительский global.json требует отсутствующий SDK.
     let root = tempfile::tempdir()?;
+    let global = root.path().join("global.json");
+    let unavailable = r#"{"sdk":{"version":"99.0.100"}}"#;
+    fs::write(&global, unavailable)?;
     let sdk = root.path().join("dotnet");
     let local = root.path().join("csharp-ls");
     fs::write(&local, "local")?;
@@ -22,6 +25,12 @@ async fn managed_csharp_uses_selected_sdk_and_preserves_local_server() -> Result
         r#"#!/bin/sh
 set -eu
 if [ "$1" = "--list-sdks" ]; then echo "10.0.101 [/sdk]"; exit; fi
+dir=$PWD
+while [ "$dir" != / ] && [ ! -f "$dir/global.json" ]; do dir=$(dirname "$dir"); done
+if grep -q '99\.0\.100' "$dir/global.json"; then
+    echo "The command could not be loaded, possibly because: A compatible .NET SDK was not found." >&2
+    exit 155
+fi
 [ "$1 $2 $3" = "tool install csharp-ls" ]
 [ "$4 $5 $6" = "--version 0.28.0 --tool-path" ]
 [ "$8" = "--configfile" ] && [ -f "$9" ]
@@ -41,6 +50,27 @@ cp /usr/bin/true "$7/csharp-ls"
     assert!(path.starts_with(support.join("servers/csharp-ls")));
     assert!(std::process::Command::new(path).status()?.success());
     assert_eq!(fs::read_to_string(local)?, "local");
+    assert_eq!(fs::read_to_string(global)?, unavailable);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reinstall_uses_the_cached_rust_toolchain_with_sources() -> Result<()> {
+    let support = tempfile::tempdir()?;
+    let servers = support.path().join("servers/rust-analyzer");
+    let executable = "toolchain/bin/rust-analyzer";
+    for version in ["1.95.0", "1.95.0-rust-src"] {
+        let release = servers.join(version);
+        fs::create_dir_all(release.join("toolchain/bin"))?;
+        fs::copy("/usr/bin/true", release.join(executable))?;
+    }
+
+    let target = (Package::Rust, support.path().to_owned(), None);
+    let (progress, _stage) = watch::channel(Stage::Download);
+    let server = install(target, CancellationToken::new(), progress).await?;
+
+    assert_eq!(server, servers.join("1.95.0-rust-src").join(executable));
+    assert!(servers.join("1.95.0").join(executable).exists());
     Ok(())
 }
 

@@ -55,10 +55,10 @@ impl Session {
         cache_dir: Option<&Path>,
     ) -> Result<(Transport, WorkspaceReady), LspError> {
         let protected = profile.language() == Language::Rust;
-        let mut command = if protected {
+        let (mut command, scratch) = if protected {
             rust_sandbox::command(profile, root, cache_dir).await?
         } else {
-            Command::new(profile.program())
+            (Command::new(profile.program()), None)
         };
         let (path, dotnet) = profile.environment().await?;
         command.env("PATH", path);
@@ -66,7 +66,7 @@ impl Session {
             command.env("DOTNET_ROOT", dir);
         }
         command.args(profile.arguments());
-        Transport::spawn(command, root.path()).map_err(|error| {
+        Transport::spawn(command, root.path(), scratch).map_err(|error| {
             if protected {
                 rust_sandbox::unavailable(error)
             } else {

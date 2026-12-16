@@ -193,6 +193,9 @@ async fn verify_server(language: Language) {
         }
     }
     assert_eq!(controller.state().overlay().answers().len(), 4);
+    if language == Language::Rust {
+        assert!(fixture.root.join("target/debug").is_dir());
+    }
 
     prepared
         .session()
@@ -206,12 +209,13 @@ async fn verify_server(language: Language) {
     ));
     assert_eq!(fixture.tree(), before, "{language:?} changed fixture tree");
     if language == Language::Rust {
+        assert!(fixture.root.join("target/debug").is_dir());
         assert!(
             cache_dir
                 .read_dir()
-                .expect("Rust LSP cache")
+                .expect("Каталог временных файлов Rust")
                 .next()
-                .is_some()
+                .is_none()
         );
     }
 }
@@ -315,6 +319,10 @@ fn read_tree(root: &Path, current: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> 
     let mut tree = BTreeMap::new();
     for entry in current.read_dir().expect("read fixture directory") {
         let path = entry.expect("fixture entry").path();
+        if current == root && path.ends_with("target") && root.join("Cargo.toml").is_file() {
+            assert!(path.is_dir() && !path.is_symlink());
+            continue;
+        }
         let relative = path
             .strip_prefix(root)
             .expect("fixture relative path")

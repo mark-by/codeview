@@ -34,24 +34,62 @@ async fn rust_server_never_runs_with_cache_inside_workspace()
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+async fn rust_server_rejects_redirected_target() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new("full").await?;
+    let outside = tempfile::tempdir()?;
+    std::os::unix::fs::symlink(outside.path(), fixture.root.join("target"))?;
+    assert!(matches!(
+        fixture
+            .client
+            .connect(fixture.root_id, Language::Rust)
+            .await,
+        Err(LspError::RustSandboxUnavailable { .. })
+    ));
+    assert!(outside.path().read_dir()?.next().is_none());
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
 async fn rust_sandbox_restricts_descendant_writes() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{env, fs, process::Command};
+
+    if env::var_os("CODEVIEW_CARGO_FIXTURE").is_none() {
+        let storage = tempfile::tempdir()?;
+        let home = storage.path().join("cargo");
+        let status = Command::new(env::current_exe()?)
+            .arg("--exact")
+            .arg("wire::readiness::rust_sandbox_restricts_descendant_writes")
+            .env("CODEVIEW_CARGO_FIXTURE", "1")
+            .env("HOME", storage.path())
+            .env("CARGO_HOME", &home)
+            .env_remove("CARGO_TARGET_DIR")
+            .status()?;
+        assert!(status.success());
+        assert!(home.join("registry/src/allocator-api2-0.2.21").is_dir());
+        assert!(!home.join("config.toml").exists());
+        return Ok(());
+    }
+
     let fixture = Fixture::new("sandbox-probe").await?;
-    fixture
+    let session = fixture
         .client
         .connect(fixture.root_id, Language::Rust)
         .await?;
+    let artifact = fixture.root.join("target/descendant-probe");
+    assert!(artifact.is_file());
     fixture
         .client
         .shutdown(fixture.root_id, Language::Rust)
         .await?;
     assert!(!fixture.root.join("Cargo.lock").exists());
+    assert!(!fixture.root.join("Cargo.toml").exists());
+    assert!(artifact.is_file());
     assert!(
-        fixture
-            .cache
-            .join(format!("rust-lsp-{}", fixture.root_id.as_uuid()))
-            .join("target/descendant-probe")
-            .is_file()
+        fs::read_dir(&fixture.cache)?
+            .all(|entry| entry.is_ok_and(|e| e.path() == fixture.root || e.path().is_file()))
     );
+    drop(session);
     Ok(())
 }
 

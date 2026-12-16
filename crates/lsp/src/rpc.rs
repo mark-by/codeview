@@ -39,7 +39,10 @@ pub(super) fn outgoing(id: Option<u64>, method: &str, params: Value) -> Value {
     }
 }
 
-pub(super) fn decode_response<R: DeserializeOwned>(value: &Value) -> Result<R, RequestError> {
+pub(super) fn decode_response<R: DeserializeOwned>(
+    method: &str,
+    value: &Value,
+) -> Result<R, RequestError> {
     if let Some(error) = value.get("error") {
         let code = error
             .get("code")
@@ -51,7 +54,11 @@ pub(super) fn decode_response<R: DeserializeOwned>(value: &Value) -> Result<R, R
             .ok_or(RequestError::InvalidResponse("error.message"))?;
         return Err(RequestError::Remote {
             code,
-            message: message.to_owned(),
+            message: if code == -32603 {
+                internal_error(method, message, error)
+            } else {
+                message.to_owned()
+            },
         });
     }
     let result = value
@@ -59,6 +66,19 @@ pub(super) fn decode_response<R: DeserializeOwned>(value: &Value) -> Result<R, R
         .cloned()
         .ok_or(RequestError::InvalidResponse("result"))?;
     Ok(serde_json::from_value(result)?)
+}
+
+fn internal_error(method: &str, message: &str, error: &Value) -> String {
+    let detail = error
+        .get("data")
+        .and_then(|data| data.as_str().or_else(|| data.get("message")?.as_str()))
+        .and_then(|text| text.lines().next())
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && *text != message);
+    detail.map_or_else(
+        || format!("{method}: {message}"),
+        |reason| format!("{method}: {message}: {reason:.320}"),
+    )
 }
 
 #[cfg(test)]

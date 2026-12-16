@@ -28,13 +28,13 @@ pub enum LspError {
     #[error("timed out waiting for rust-analyzer workspace readiness")]
     WorkspaceReadyTimeout,
     /// Защищённый режим Rust LSP недоступен.
-    #[error("read-only Rust LSP sandbox unavailable: {reason}")]
+    #[error("Rust LSP sandbox unavailable: {reason}")]
     RustSandboxUnavailable {
         /// Причина отказа в запуске.
         reason: String,
     },
     /// rust-analyzer не смог полностью загрузить проект в защищённом режиме.
-    #[error("read-only Rust workspace analysis failed: {message}")]
+    #[error("Rust workspace analysis failed: {message}")]
     RustWorkspaceUnavailable {
         /// Диагностика rust-analyzer.
         message: String,

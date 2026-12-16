@@ -295,11 +295,13 @@ pub(super) async fn start_root(
         .filter_map(|(&language, profile)| Some((language, profile.executable.clone()?)))
         .collect();
     let project = (coordinator.root().id(), path);
-    let cache = directories.cache_dir();
+    let scratch_parent = std::env::temp_dir();
     let dotnet = saved
         .get(crate::app::managed_server::Dotnet::PREFERENCE)
         .and_then(|profile| profile.executable.clone());
-    let lsp = Arc::new(LspWorkspace::open_profiles(project, cache, (executables, dotnet)).await?);
+    let lsp = Arc::new(
+        LspWorkspace::open_profiles(project, &scratch_parent, (executables, dotnet)).await?,
+    );
     let servers = discover_servers(&lsp).await?;
     Ok(RootSession {
         profiles,
