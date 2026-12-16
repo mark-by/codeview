@@ -44,12 +44,23 @@ fn source_tree() -> anyhow::Result<(tempfile::TempDir, Ui)> {
     let mut ui = Ui::start(dirs, Some(&root));
     ui.wait_for(|view, cx| {
         view.canvas.read(cx).status() == CanvasStatus::Ready
-            && view.files.row_count() == 4
+            && view.files.row_count() == 2
             && view
                 .snapshot
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.status().is_terminal())
     });
+    ui.frame(|view, window, cx| {
+        assert!(window.try_find("tree-name:src/lib.rs").is_none());
+        assert_eq!(view.documents.len(), 3);
+        assert!(
+            view.documents
+                .keys()
+                .all(|id| view.canvas.read(cx).code_card(id).is_some())
+        );
+    });
+    ui.click("tree-fold:src");
+    ui.wait_for(|view, _| view.files.row_count() == 4);
     // Rust уничтожает переменные в обратном порядке. Сначала закрываем окно с наблюдателем файлов.
     Ok((workspace, ui))
 }
@@ -59,7 +70,8 @@ fn clicking_names_focuses_file_then_folder_and_root_restores_fit() -> anyhow::Re
     let (_workspace, mut ui) = source_tree()?;
 
     ui.click("tree-name:src/lib.rs");
-    let file_camera = ui.frame(|view, _, cx| {
+    let file_camera = ui.frame(|view, window, cx| {
+        assert_eq!(window.find("tree-row:src/lib.rs").selected(), Some(true));
         let canvas = view.canvas.read(cx);
         let file = canvas
             .state()
@@ -82,6 +94,8 @@ fn clicking_names_focuses_file_then_folder_and_root_restores_fit() -> anyhow::Re
             .next()
             .expect("выбрана папка");
         assert_eq!(folder.path().as_str(), "src");
+        assert_eq!(window.find("tree-row:src").selected(), Some(true));
+        assert_eq!(window.find("tree-row:src/lib.rs").selected(), Some(false));
         assert_ne!(*canvas.state().camera(), file_camera);
         assert!(!canvas.is_fitted());
         assert_eq!(window.find("tree-check:src/lib.rs").checked(), Some(true));
@@ -172,8 +186,10 @@ fn resetting_filters_keeps_canvas_exclusions_and_restores_dotfiles() -> anyhow::
     );
     let mut ui = Ui::start(dirs, Some(root));
     ui.wait_for(|view, cx| {
-        view.canvas.read(cx).status() == CanvasStatus::Ready && view.files.row_count() == 5
+        view.canvas.read(cx).status() == CanvasStatus::Ready && view.files.row_count() == 3
     });
+    ui.click("tree-fold:src");
+    ui.wait_for(|view, _| view.files.row_count() == 5);
     ui.click("tree-check:src/lib.rs");
     choose_filter(&mut ui, "Show hidden files")?;
     ui.wait_for(|view, _| view.files.row_count() == 4);
@@ -269,6 +285,8 @@ fn hiding_a_folder_removes_its_cards_and_edges_and_survives_restart() -> anyhow:
     ui.wait_for(|view, cx| {
         view.canvas.read(cx).status() == CanvasStatus::Ready && view.documents.len() == 2
     });
+    ui.click("tree-fold:src");
+    ui.wait_for(|view, _| view.files.row_count() == 3);
     ui.frame(|_, window, _| {
         assert_eq!(window.find("tree-check:src/lib.js").checked(), Some(true));
     });
@@ -325,6 +343,65 @@ fn multi_root_fixture() -> (WorkspaceRoot, WorkspaceRoot, Arc<Tree>) {
 }
 
 #[test]
+fn canvas_focus_scrolls_to_the_file_and_preserves_manual_branches() -> anyhow::Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path().join("project");
+    for folder in ["manual", "src/deep", "src/another"] {
+        fs::create_dir_all(root.join(folder))?;
+        fs::write(root.join(folder).join("lib.rs"), "pub fn f() {}")?;
+    }
+    for index in 0..60 {
+        fs::write(root.join(format!("manual/{index}.rs")), "fn f() {}")?;
+    }
+    let dirs = AppDirectories::from_roots(
+        &workspace.path().join("support"),
+        &workspace.path().join("cache"),
+    );
+    let mut ui = Ui::start(dirs, Some(&root));
+    ui.wait_for(|view, cx| {
+        view.canvas.read(cx).status() == CanvasStatus::Ready && view.documents.len() == 63
+    });
+    ui.click("tree-fold:manual");
+    ui.wait_for(|view, _| view.files.row_count() == 63);
+    let file = ui.frame(|view, _, _| {
+        view.documents
+            .keys()
+            .find(|file| file.path().as_str() == "src/deep/lib.rs")
+            .expect("вложенный файл")
+            .clone()
+    });
+
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            view.canvas.update(cx, |canvas, cx| {
+                canvas.reveal(&codeview_graph::NodeId::File(file), cx);
+            });
+        });
+    });
+
+    ui.wait_for(|view, _| view.files.row_count() == 66);
+    ui.frame(|view, window, _| {
+        let row = window.find("tree-row:src/deep/lib.rs");
+        assert!(row.visible());
+        assert_eq!(row.selected(), Some(true));
+        assert!(window.try_find("tree-row:src/another/lib.rs").is_none());
+        let settings = view.settings.as_ref().expect("настройки");
+        let manual = RelativePath::new("manual").expect("папка");
+        assert_eq!(settings.file_tree().expanded(), &BTreeSet::from([manual]));
+    });
+    ui.click("tree-fold:src/another");
+    ui.wait_for(|view, _| view.files.row_count() == 67);
+    ui.click("tree-name:");
+    ui.wait_for(|view, _| view.files.row_count() == 66);
+    ui.frame(|view, _, _| {
+        let rows = view.files.row_keys();
+        assert!(rows.iter().any(|key| key.ends_with(":src/another/lib.rs")));
+        assert!(!rows.iter().any(|key| key.ends_with(":src/deep/lib.rs")));
+    });
+    Ok(())
+}
+
+#[test]
 fn identical_paths_have_independent_visibility_and_qualified_rows() {
     let (first, second, tree) = multi_root_fixture();
     let hidden = [RelativePath::new("src/lib.rs").expect("путь")].into();
@@ -340,6 +417,11 @@ fn identical_paths_have_independent_visibility_and_qualified_rows() {
     assert!(!visibility.hides(second.id(), "src/lib.rs"));
     assert!(files.is_root_path_hidden(first.id(), "src/lib.rs"));
     assert!(!files.is_root_path_hidden(second.id(), "src/lib.rs"));
+    assert_eq!(files.row_count(), 4);
+    for root in [first.id(), second.id()] {
+        files.install_root_visibility(root, files.fold(root, Some("src")));
+    }
+    files.rebuild_rows("");
     assert_eq!(
         files.row_keys(),
         [
@@ -364,7 +446,7 @@ fn collapsing_one_root_does_not_collapse_the_other() {
         (second.clone(), Arc::clone(&tree), FileTreeState::default()),
     ]);
     let first_state = files.fold(first.id(), None);
-    let second_state = files.state_for(second.id()).expect("состояние").clone();
+    let second_state = files.fold(second.id(), Some("src"));
     assert!(first_state.root_collapsed());
     assert!(!second_state.root_collapsed());
 
@@ -405,7 +487,7 @@ fn workspace_ui_toggles_only_the_selected_root() -> anyhow::Result<()> {
         ui.view
             .update(cx, |view, cx| view.add_folder(second.clone(), cx));
     });
-    ui.wait_for(|view, _| view.files.is_multi_root() && view.files.row_count() == 6);
+    ui.wait_for(|view, _| view.files.is_multi_root() && view.files.row_count() == 4);
     let (first_id, second_id) = ui.frame(|view, _, _| {
         let roots = &view.settings.as_ref().expect("настройки").roots();
         let mut roots = roots.iter();
@@ -416,6 +498,24 @@ fn workspace_ui_toggles_only_the_selected_root() -> anyhow::Result<()> {
     });
     let key = |root: RootId, path: &str| format!("{}:{path}", root.as_uuid());
 
+    let second_file = codeview_model::FileId::new(second_id, RelativePath::new("src/lib.rs")?);
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            view.navigate_node(codeview_graph::NodeId::File(second_file), cx);
+        });
+    });
+    ui.wait_for(|view, _| view.files.row_count() == 5);
+    ui.frame(|_, window, _| {
+        let row = |root| SharedString::from(format!("tree-row:{}", key(root, "src/lib.rs")));
+        assert!(window.try_find(row(first_id)).is_none());
+        assert_eq!(window.find(row(second_id)).selected(), Some(true));
+    });
+    ui.click(&format!("tree-fold:{}", key(first_id, "src")));
+    ui.wait_for(|view, _| view.files.row_count() == 6);
+    ui.click(&format!("tree-name:{}", key(first_id, "src/lib.rs")));
+    ui.wait_for(|view, _| view.files.row_count() == 5);
+    ui.click(&format!("tree-fold:{}", key(second_id, "src")));
+    ui.wait_for(|view, _| view.files.row_count() == 6);
     ui.click(&format!("tree-check:{}", key(first_id, "src/lib.rs")));
     ui.frame(|_, window, _| {
         assert_eq!(

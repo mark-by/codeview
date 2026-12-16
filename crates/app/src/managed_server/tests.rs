@@ -10,6 +10,55 @@ const FIXTURE_HASH: &str = concat!(
 );
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+#[tokio::test]
+async fn managed_csharp_uses_selected_sdk_and_preserves_local_server() -> Result<()> {
+    // Arrange: SDK принимает только установку в отдельный каталог.
+    let root = tempfile::tempdir()?;
+    let sdk = root.path().join("dotnet");
+    let local = root.path().join("csharp-ls");
+    fs::write(&local, "local")?;
+    fs::write(
+        &sdk,
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = "--list-sdks" ]; then echo "10.0.101 [/sdk]"; exit; fi
+[ "$1 $2 $3" = "tool install csharp-ls" ]
+[ "$4 $5 $6" = "--version 0.28.0 --tool-path" ]
+[ "$8" = "--configfile" ] && [ -f "$9" ]
+cp /usr/bin/true "$7/csharp-ls"
+"#,
+    )?;
+    fs::set_permissions(&sdk, fs::Permissions::from_mode(0o700))?;
+    let support = root.path().join("Application Support");
+    let (progress, stage) = watch::channel(Stage::Download);
+
+    // Act: подменный SDK не обращается к NuGet.
+    let target = (Package::CSharp, support.clone(), Some(sdk.as_path()));
+    let path = install(target, CancellationToken::new(), progress).await?;
+
+    // Assert: опубликован исполняемый файл, локальная установка не изменилась.
+    assert_eq!(*stage.borrow(), Stage::Verify);
+    assert!(path.starts_with(support.join("servers/csharp-ls")));
+    assert!(std::process::Command::new(path).status()?.success());
+    assert_eq!(fs::read_to_string(local)?, "local");
+    Ok(())
+}
+
+#[tokio::test]
+async fn runtime_without_sdk_is_not_a_valid_install_source() -> Result<()> {
+    // Arrange: dotnet существует, но не выводит ни одного SDK.
+    let root = tempfile::tempdir()?;
+    let host = root.path().join("dotnet");
+    std::os::unix::fs::symlink("/usr/bin/true", &host)?;
+
+    // Act: проверяем выбранный файл, а не системный dotnet.
+    let result = Dotnet::detect(Some(&host)).await;
+
+    // Assert: сообщение объясняет, чего не хватает для установки.
+    assert!(result.is_err_and(|error| error.to_string().contains(".NET SDK")));
+    Ok(())
+}
+
 fn fake_npm(root: &Path, install: &str) -> Result<PathBuf> {
     let npm = root.join("npm");
     let script = format!(
@@ -91,11 +140,12 @@ async fn cached_release_cannot_redirect_to_an_external_directory() -> Result<()>
         "../pyright/langserver.index.js",
         external.join(".bin/pyright-langserver"),
     )?;
-    std::os::unix::fs::symlink(&external, parent.join(package.release().0))?;
+    let (version, _) = package.npm_release().context("Нет версии npm")?;
+    std::os::unix::fs::symlink(&external, parent.join(version))?;
     let (progress, _) = watch::channel(Stage::Download);
 
     // Act: проверяем существующую версию без обращения к реестру.
-    let result = install((package, support), CancellationToken::new(), progress).await;
+    let result = install((package, support, None), CancellationToken::new(), progress).await;
 
     // Assert: приложение не возвращает путь к внешнему файлу.
     assert!(result.is_err());
@@ -109,7 +159,7 @@ async fn corrupt_download_stops_before_installation() -> Result<()> {
     let npm = fake_npm(root.path(), "exit 14")?;
     let (mut installer, progress) = installer(&npm);
     let target = (Package::Pyright, root.path().join("CodeView"));
-    installer.sha512 = target.0.release().1;
+    installer.sha512 = target.0.npm_release().context("Нет версии npm")?.1;
 
     // Act: контрольная сумма не совпадает.
     let result = installer.run(target).await;

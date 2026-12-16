@@ -49,32 +49,34 @@ impl CodeView {
                     .gap_3()
                     .child(div().flex_shrink_0().child("Diff"))
                     .child(toggle)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(self.history.label()),
-                    ),
+                    .child(self.revision_menu(cx)),
             )
-            .when(self.history.previewing(), |bar| {
-                bar.child(
-                    Button::new("git-compare-revisions")
-                        .small()
-                        .label("Compare…")
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.compare_dialog(window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("git-exit-comparison")
-                        .small()
-                        .label("Exit comparison")
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.history_action(crate::history::HistoryAction::Exit, cx);
-                        })),
-                )
-            })
+            .when(
+                self.history.previewing() && self.history.snapshot_commit.is_none(),
+                |bar| {
+                    bar.child(
+                        Button::new("git-compare-revisions")
+                            .small()
+                            .label("Compare…")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.compare_dialog(window, cx);
+                            })),
+                    )
+                },
+            )
+            .when(
+                self.history.previewing() || self.history.live_branch.is_some(),
+                |bar| {
+                    bar.child(
+                        Button::new("git-exit-comparison")
+                            .small()
+                            .label("Back to live")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.history_action(crate::history::HistoryAction::Exit, cx);
+                            })),
+                    )
+                },
+            )
             .when(visible, |bar| {
                 bar.child(self.diff_modes(cx)).child(
                     h_flex()
@@ -86,6 +88,20 @@ impl CodeView {
             })
             .child(div().flex_1())
             .child(self.changed_files_menu(cx))
+            .when_some(self.history.snapshot_commit.as_ref(), |bar, commit| {
+                bar.child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .text_xs()
+                        .child(div().truncate().child(format!(
+                            "Read-only snapshot   ·   {}   ·   {}",
+                            &commit.oid[..7],
+                            commit.subject
+                        )))
+                        .child(div().text_color(cx.theme().muted_foreground).child("Esc")),
+                )
+            })
     }
 
     fn change_block_controls(&self, cx: &Context<'_, Self>) -> impl IntoElement {

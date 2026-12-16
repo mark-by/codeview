@@ -33,6 +33,7 @@ mod mcp;
 mod note_explanations;
 mod note_links;
 mod notes;
+mod panel_resize;
 mod preferences;
 #[path = "../searching/quick_ui.rs"]
 mod quick_ui;

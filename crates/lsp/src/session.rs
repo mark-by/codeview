@@ -60,6 +60,11 @@ impl Session {
         } else {
             Command::new(profile.program())
         };
+        let (path, dotnet) = profile.environment().await?;
+        command.env("PATH", path);
+        if let Some(dir) = dotnet {
+            command.env("DOTNET_ROOT", dir);
+        }
         command.args(profile.arguments());
         Transport::spawn(command, root.path()).map_err(|error| {
             if protected {

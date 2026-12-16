@@ -29,6 +29,10 @@ impl ServerEditor {
     ) -> Div {
         let (root, language) = detail.server;
         let info = owner.server_info(root, language);
+        let initial = Choice::initial(language, detail.detected.is_some());
+        let back_to_choices = detail.page == Page::Choose
+            && detail.choice == Choice::Local
+            && initial != Choice::Local;
         let heading = h_flex()
             .gap_2()
             .items_center()
@@ -37,11 +41,19 @@ impl ServerEditor {
                     .small()
                     .ghost()
                     .icon(IconName::ChevronLeft)
-                    .accessibility_label("Back to language servers")
+                    .accessibility_label(if back_to_choices {
+                        "Back to server choices"
+                    } else {
+                        "Back to language servers"
+                    })
                     .disabled(info.busy)
-                    .on_click(cx.listener(|editor, _, _, cx| {
-                        editor.detail = None;
-                        cx.notify();
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        if back_to_choices {
+                            editor.set_page(Page::Choose, cx);
+                        } else {
+                            editor.detail = None;
+                            cx.notify();
+                        }
                     })),
             )
             .child(
@@ -135,17 +147,20 @@ impl ServerEditor {
             .gap_2()
             .children(name.map(|name| div().font_semibold().child(name)))
             .child(text_label("language-server-detail-status", status).text_color(color))
-            .when(info.error.is_some(), |panel| {
-                panel.child(
-                    text_label(
-                        "language-server-operation-error",
-                        "Operation failed. Open Diagnostics for details.",
-                    )
-                    .text_color(cx.theme().danger),
-                )
-            })
+            .children(info.error.as_ref().map(|message| {
+                text_label("language-server-operation-error", message.clone())
+                    .text_color(cx.theme().danger)
+            }))
             .child(setting_row("Start when selecting a symbol", toggle, cx))
-            .child(setting_row("Installation", installation, cx))
+            .child(setting_row(
+                if info.managed.is_some() {
+                    "Installation · CodeView managed"
+                } else {
+                    "Installation"
+                },
+                installation,
+                cx,
+            ))
             .when(detail.installation, |panel| {
                 panel.child(installation_details(info, cx))
             })
@@ -159,8 +174,7 @@ impl ServerEditor {
             .outline()
             .label("Change…")
             .disabled(busy)
-            .on_click(cx.listener(|editor, _, window, cx| {
-                editor.set_path(None, (window, cx));
+            .on_click(cx.listener(|editor, _, _, cx| {
                 editor.set_page(Page::Choose, cx);
             }));
         let controls = h_flex().gap_2().flex_wrap().pt_2();
@@ -263,7 +277,7 @@ impl ServerEditor {
 fn installation_details(info: &ServerInfo, cx: &App) -> Div {
     let source = info.managed.as_ref().map_or_else(
         || "Local executable".to_owned(),
-        |package| format!("CodeView / npm / {package}"),
+        |package| format!("CodeView managed / {package}"),
     );
     let path = executable(info).map(|path| path.display().to_string());
     v_flex()
@@ -274,7 +288,7 @@ fn installation_details(info: &ServerInfo, cx: &App) -> Div {
         .children(path.map(|path| text_label("language-server-executable-path", path)))
 }
 
-fn executable(info: &ServerInfo) -> Option<&Path> {
+pub(super) fn executable(info: &ServerInfo) -> Option<&Path> {
     info.executable.as_deref().or(match &info.state {
         ServerState::Ready { executable } => Some(executable.as_path()),
         _ => None,

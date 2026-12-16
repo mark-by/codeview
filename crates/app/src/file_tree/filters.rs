@@ -98,17 +98,18 @@ impl CodeView {
             FilterAction::ShowHidden => filters.hide_dotfiles = !filters.hide_dotfiles,
             FilterAction::Expand | FilterAction::Collapse => {
                 let collapse = matches!(action, FilterAction::Collapse);
+                self.files.reveal = None;
                 filters.fold_matches = collapse;
                 for root in &mut self.files.roots {
                     let state = &root.state;
-                    let collapsed = if collapse {
-                        root.tree.folders.clone()
-                    } else {
+                    let expanded = if collapse {
                         BTreeSet::default()
+                    } else {
+                        root.tree.folders.clone()
                     };
                     root.install_visibility(FileTreeState::new(
                         state.hidden().clone(),
-                        collapsed,
+                        expanded,
                         (state.root_hidden(), false),
                     ));
                 }

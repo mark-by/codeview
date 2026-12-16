@@ -14,6 +14,7 @@ pub(super) struct NoteLink {
     pub(super) start: usize,
     pub(super) label: SharedString,
     pub(super) bounds: Option<AnyElement>,
+    pub(super) pinned: bool,
 }
 
 struct LinkFocus {
@@ -72,6 +73,15 @@ impl RenderOnce for NoteLink {
         let hover_owner = owner.clone();
         div()
             .id(SharedString::from(format!("note-link-{id}-{index}")))
+            .aria_selected(self.pinned)
+            .rounded_sm()
+            .bg(
+                crate::notes::connector::note_ink(cx).opacity(if self.bounds.is_some() {
+                    0.3
+                } else {
+                    0.
+                }),
+            )
             .relative()
             .children(self.bounds)
             .on_hover(move |enabled, _, cx| {
@@ -79,10 +89,13 @@ impl RenderOnce for NoteLink {
                 dispatch_note(&hover_owner, NoteAction::Hover(id, index, *enabled), cx);
             })
             .child(button.on_click(move |event, _, cx| {
+                cx.stop_propagation();
                 let action = if event.click_count() == 2 {
                     NoteAction::Fit(id, index)
-                } else {
+                } else if matches!(event, ClickEvent::Keyboard(_)) {
                     NoteAction::Follow(id, index)
+                } else {
+                    NoteAction::FollowAndPin((id, index))
                 };
                 dispatch_note(&owner, action, cx);
             }))

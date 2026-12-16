@@ -53,9 +53,17 @@ mod status;
 mod tests;
 
 pub(crate) fn collect(snapshot: &RevisionSnapshot) -> WorkingChanges {
+    collect_against(snapshot, None)
+}
+
+pub(crate) fn collect_against(
+    snapshot: &RevisionSnapshot,
+    branch: Option<&history::picker::Branch>,
+) -> WorkingChanges {
     let mut changes = WorkingChanges::default();
     for root in snapshot.roots() {
-        if let Err(error) = collect_worktree(snapshot, root, &mut changes) {
+        let base = branch.filter(|branch| branch.root == root.id());
+        if let Err(error) = collect_worktree(snapshot, (root, base), &mut changes) {
             changes.errors.insert(root.id(), error.to_string());
         }
     }
@@ -64,7 +72,10 @@ pub(crate) fn collect(snapshot: &RevisionSnapshot) -> WorkingChanges {
 
 fn collect_worktree(
     snapshot: &RevisionSnapshot,
-    folder: &codeview_persistence::WorkspaceRoot,
+    (folder, branch): (
+        &codeview_persistence::WorkspaceRoot,
+        Option<&history::picker::Branch>,
+    ),
     changes: &mut WorkingChanges,
 ) -> anyhow::Result<()> {
     let root = folder.path();
@@ -72,6 +83,14 @@ fn collect_worktree(
         return Ok(());
     };
     changes.repositories.insert(folder.id(), status.repository);
+    if let Some(branch) = branch {
+        let base = branch.resolve(folder)?;
+        let sides = (&base, &history::Revision::Working);
+        let diff = history::compare(folder, sides, snapshot)?.changes;
+        changes.dirty_folders.extend(diff.dirty_folders);
+        changes.files.extend(diff.files);
+        return Ok(());
+    }
     changes.dirty_folders.extend(status.folders);
     if !status.files.is_empty() {
         let files = with_blob_reader(root, |reader| {

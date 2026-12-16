@@ -36,6 +36,7 @@ mod symbol_targets;
 mod symbols;
 mod theme;
 mod title_bar;
+mod updates;
 mod view_state;
 mod welcome;
 mod workspace;

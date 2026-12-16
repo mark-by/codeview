@@ -1,0 +1,85 @@
+use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
+
+use super::*;
+use crate::managed_server::Dotnet;
+
+fn script(path: &Path, body: &str) -> std::io::Result<()> {
+    fs::write(path, format!("#!/bin/sh\nset -eu\n{body}"))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "Требуется установленный rust-analyzer"]
+async fn verify_real_rust_server_outside_open_project() -> anyhow::Result<()> {
+    super::probe(LaunchProfile::standard(Language::Rust)).await
+}
+
+#[tokio::test]
+#[ignore = "Требуются установленные csharp-ls и .NET SDK"]
+async fn verify_real_csharp_server_outside_open_project() -> anyhow::Result<()> {
+    super::probe(LaunchProfile::standard(Language::CSharp)).await
+}
+
+#[tokio::test]
+async fn manual_csharp_verification_restores_selected_sdk_after_reopening() -> anyhow::Result<()> {
+    // Arrange: сервер требует SDK из каталога, которого нет в PATH.
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    let project = home.join("project");
+    fs::create_dir(&project)?;
+    let dirs = AppDirectories::from_roots(&home.join("support"), &home.join("cache"));
+    let host = home.join("dotnet");
+    let server = home.join("csharp-ls");
+    script(&host, r#"echo '10.0.101 [/sdk]'"#)?;
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lsp/tests/fake_server.py");
+    let body = format!(
+        r#"[ "$(command -v dotnet)" = "{}" ]
+exec python3 "{}" --mode full --external-uri file:///other.cs"#,
+        host.display(),
+        fake.display()
+    );
+    script(&server, &body)?;
+    let root = RootId::new();
+    let lsp = LspWorkspace::open(root, project.clone(), dirs.cache_dir()).await?;
+    let language = Language::CSharp;
+    let operation = Operation {
+        dotnet: Some(host.clone()),
+        lsp: Arc::new(lsp),
+        project: project.clone(),
+        directories: dirs.clone(),
+        language,
+        profile: ServerPreference::default(),
+        cancel: CancellationToken::new(),
+        progress: watch::channel(Stage::Download).0,
+    };
+
+    // Act: проверяем через initialize, затем заново открываем проект.
+    let report = operation.run(ServerAction::Verify(server.clone())).await;
+    report.status.map_err(anyhow::Error::msg)?;
+    assert_eq!(
+        report.state,
+        ServerState::Ready {
+            executable: server.clone()
+        }
+    );
+    let saved = WorkspaceStore::open(&dirs)?.load_servers(&project)?;
+    let executable = saved
+        .get(language.lsp_id())
+        .and_then(|p| p.executable.clone());
+    let sdk = saved
+        .get(Dotnet::PREFERENCE)
+        .and_then(|p| p.executable.clone());
+    assert_eq!(executable, Some(server.clone()));
+    assert_eq!(sdk, Some(host));
+    let profiles = (std::collections::BTreeMap::from([(language, server)]), sdk);
+    let restored =
+        LspWorkspace::open_profiles((root, project.clone()), dirs.cache_dir(), profiles).await?;
+
+    // Assert: реальный дочерний процесс получил сохранённый путь к SDK.
+    restored.start(language).await?;
+    assert_eq!(restored.state(language).await?, ServerState::Running);
+    restored.shutdown(language).await?;
+    assert_eq!(fs::read_dir(project)?.count(), 0);
+    Ok(())
+}

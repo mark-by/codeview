@@ -20,6 +20,7 @@ fn main() -> anyhow::Result<()> {
     let app_startup_error = Rc::clone(&startup_error);
     application().with_assets(assets::AllAssets).run(move |cx| {
         init(cx);
+        cx.set_quit_mode(QuitMode::LastWindowClosed);
         install_theme(cx);
         bind_keys(cx);
         let directories = directories.clone();

@@ -433,7 +433,15 @@ impl CodeView {
                 .canvas
                 .update(cx, codeview_canvas::CanvasView::focus_selection),
             AppCommand::Canvas(CanvasCommand::Clear)
-                if self.dismiss_note_excerpt(cx) || self.leave_note_focus(cx) => {}
+                if self.dismiss_note_excerpt(cx)
+                    || self.dismiss_note_links(cx)
+                    || self.leave_note_focus(cx) => {}
+            AppCommand::Canvas(CanvasCommand::Clear)
+                if origin == CommandOrigin::Human(HumanOrigin::Shortcut)
+                    && (self.history.previewing() || self.history.live_branch.is_some()) =>
+            {
+                self.history_action(crate::history::HistoryAction::Exit, cx);
+            }
             AppCommand::Canvas(command) => self.canvas.update(cx, |canvas, cx| {
                 if command == CanvasCommand::MaximumZoom
                     && origin == CommandOrigin::Human(HumanOrigin::Palette)

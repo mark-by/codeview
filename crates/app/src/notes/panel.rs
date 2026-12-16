@@ -14,7 +14,6 @@ mod chrome;
 mod dialog;
 mod menu;
 
-use card::card_height;
 pub(super) use card::visible_rows;
 
 impl CodeView {
@@ -54,17 +53,7 @@ impl CodeView {
             visible
                 .iter()
                 .filter_map(|index| notes.get(*index))
-                .map(|note| {
-                    let height = card_height(
-                        note,
-                        self.notes.collapsed.contains(&note.id()),
-                        self.notes
-                            .content
-                            .get(&note.id())
-                            .map_or(1, |content| content.rows),
-                    );
-                    size(px(0.), px(height))
-                })
+                .map(|note| size(px(0.), px(self.card_height(note))))
                 .collect::<Vec<_>>(),
         );
         let count = notes.iter().filter(|note| !note.trashed()).count();
@@ -74,12 +63,9 @@ impl CodeView {
         v_flex()
             .id("notes-panel")
             .test_support()
-            .w(rems(25.))
-            .max_w_full()
+            .w_full()
             .h_full()
             .flex_shrink_0()
-            .border_l_1()
-            .border_color(cx.theme().sidebar_border)
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
             .child(self.notes_header(count, cx))

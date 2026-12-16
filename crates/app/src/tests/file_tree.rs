@@ -24,13 +24,22 @@ fn project() -> Tree {
 fn folders_come_first_and_disclosure_does_not_change_visibility() {
     let tree = project();
     let mut state = FileTreeState::default();
+    assert_eq!(tree.labels(&state, ""), ["src", "src2", "z.md"]);
+    assert!(tree.excluded(&state).is_empty());
+    state = tree.fold(&state, Some("src"));
+    assert_eq!(
+        tree.labels(&state, ""),
+        ["src", "inner", "a.txt", "lib.rs", "src2", "z.md"]
+    );
+    state = tree.fold(&state, Some("src/inner"));
+    state = tree.fold(&state, Some("src2"));
     assert_eq!(
         tree.labels(&state, ""),
         [
             "src", "inner", "run.rs", "a.txt", "lib.rs", "src2", "main.ts", "z.md"
         ]
     );
-    state = Tree::fold(&state, Some("src"));
+    state = tree.fold(&state, Some("src"));
     assert_eq!(tree.labels(&state, ""), ["src", "src2", "main.ts", "z.md"]);
     assert!(tree.excluded(&state).is_empty());
     assert_eq!(

@@ -1,6 +1,7 @@
 use std::{fs, path::Path, process::Command};
 
 use codeview_persistence::AppDirectories;
+use gpui_kit::test::TestWindowExt as _;
 
 use super::Ui;
 use crate::{git_lines::history::Revision, history::HistoryAction, tests::git_lines::git};
@@ -22,6 +23,119 @@ fn request(ui: &mut Ui, action: HistoryAction) {
     });
     ui.wait_for(|view, _| !view.history.busy);
     ui.frame(|view, _, _| assert_eq!(view.history.error, None));
+}
+
+fn search(ui: &mut Ui, picker: &str, query: &str) -> anyhow::Result<()> {
+    ui.click("git-diff-base");
+    ui.click(picker);
+    ui.cx.update_window(ui.window, |_, window, cx| {
+        window.click("git-revision-search", cx);
+        window.input(query, cx);
+    })?;
+    ui.wait_for(|view, _| !view.history.busy);
+    Ok(())
+}
+
+#[test]
+fn diff_picker_tracks_live_edits_then_shows_parent_diff_until_escape() -> anyhow::Result<()> {
+    // Arrange: HEAD, база ветки и рабочий файл содержат разные версии.
+    let project = tempfile::tempdir()?;
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let root = project.path();
+    let file = root.join("lib.rs");
+    git(root, &["init", "-q", "-b", "main"]);
+    for version in ["base", "middle", "tip"] {
+        fs::write(&file, format!("fn {version}() {{}}\n"))?;
+        git(root, &["add", "--all"]);
+        git(root, &["commit", "-qm", version]);
+    }
+    git(
+        root,
+        &["update-ref", "refs/remotes/origin/release", "HEAD~2"],
+    );
+    let middle = String::from_utf8(inspect(root, &["rev-parse", "HEAD^"]))?;
+    let tip = inspect(root, &["rev-parse", "HEAD"]);
+    fs::write(&file, "fn local() {}\n")?;
+    let mut ui = Ui::start(dirs, Some(root));
+    ui.wait_for(|view, _| view.documents.len() == 1);
+    let id = ui.frame(|view, _, _| view.documents.keys().next().unwrap().clone());
+    let wait_for_document = |ui: &mut Ui, expected: &str| {
+        ui.wait_for(|view, _| {
+            view.documents
+                .get(&id)
+                .is_some_and(|text| text.as_ref() == expected)
+        });
+    };
+    let wait_for_base = |ui: &mut Ui, expected: &str| {
+        ui.wait_for(|view, _| {
+            view.changes
+                .data
+                .files
+                .get(&id)
+                .and_then(|change| change.base.as_deref())
+                == Some(expected)
+        });
+    };
+    ui.frame(|view, window, _| {
+        assert!(window.try_find("git-compare-revisions").is_none());
+        assert!(window.try_find("git-exit-comparison").is_none());
+        assert_eq!(
+            view.changes.data.files.get(&id).unwrap().base.as_deref(),
+            Some("fn tip() {}\n")
+        );
+    });
+
+    // Act: сравниваем с веткой, меняем файл и открываем прежний коммит.
+    ui.click("git-diff");
+    ui.click("git-diff-mode-split");
+    search(&mut ui, "git-pick-branch", "release")?;
+    ui.frame(|_, window, _| {
+        assert!(window.try_find("git-branch:refs/heads/main").is_none());
+    });
+    ui.click("git-branch:refs/remotes/origin/release");
+    wait_for_base(&mut ui, "fn base() {}\n");
+    fs::write(&file, "fn latest() {}\n")?;
+    wait_for_document(&mut ui, "fn latest() {}\n");
+    ui.frame(|view, window, cx| {
+        assert!(window.try_find("git-compare-revisions").is_none());
+        assert!(window.find("git-exit-comparison").visible());
+        assert_eq!(
+            view.changes.data.files.get(&id).unwrap().base.as_deref(),
+            Some("fn base() {}\n")
+        );
+        assert_eq!(
+            view.canvas.read(cx).diff_options().mode,
+            codeview_canvas::DiffMode::Split
+        );
+    });
+    ui.click("git-exit-comparison");
+    wait_for_base(&mut ui, "fn tip() {}\n");
+    search(&mut ui, "git-pick-commit", "MIDDLE")?;
+    ui.frame(|_, window, _| {
+        let tip = std::str::from_utf8(&tip).unwrap().trim();
+        assert!(window.try_find(format!("git-commit:{tip}")).is_none());
+    });
+    ui.click(&format!("git-commit:{}", middle.trim()));
+
+    // Assert: снимок сравнивается с родителем, а Esc возвращает последние правки.
+    wait_for_document(&mut ui, "fn middle() {}\n");
+    ui.frame(|view, window, _| {
+        assert!(window.try_find("git-compare-revisions").is_none());
+        assert!(window.find("git-exit-comparison").visible());
+        assert_eq!(
+            view.changes.data.files.get(&id).unwrap().base.as_deref(),
+            Some("fn base() {}\n")
+        );
+    });
+    ui.press(&["escape"]);
+    wait_for_document(&mut ui, "fn latest() {}\n");
+    assert_eq!(inspect(root, &["rev-parse", "HEAD"]), tip);
+    assert_eq!(fs::read_to_string(&file)?, "fn latest() {}\n");
+    Ok(())
 }
 
 #[test]

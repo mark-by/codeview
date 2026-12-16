@@ -16,6 +16,7 @@ use crate::{
 };
 
 mod detail;
+mod discovery;
 mod install;
 mod list;
 #[cfg(test)]
@@ -25,6 +26,7 @@ type Server = (RootId, Language);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
+    Detected,
     Package(Package),
     Local,
 }
@@ -39,6 +41,10 @@ enum Page {
 }
 
 struct Detail {
+    detected: Option<PathBuf>,
+    selected_sdk: Option<PathBuf>,
+    sdk: Option<Result<crate::managed_server::Dotnet, String>>,
+    discovery: Option<gpui_kit::Task<()>>,
     server: Server,
     page: Page,
     choice: Choice,
@@ -141,24 +147,35 @@ impl ServerEditor {
             return;
         };
         let info = owner.read(cx).server_info(server.0, server.1);
-        let choice = if server.1 == Language::Python {
-            Choice::Package(Package::Pyright)
+        let current = detail::executable(&info).map(std::path::Path::to_owned);
+        let detected = if info.configured {
+            None
         } else {
-            Choice::Local
+            current.clone()
         };
-        let page = if matches!(info.state, ServerState::NotInstalled) {
+        let choice = Choice::initial(server.1, detected.is_some());
+        let page = if matches!(info.state, ServerState::NotInstalled)
+            || (server.1 == Language::CSharp
+                && detected.is_some()
+                && matches!(info.state, ServerState::Ready { .. }))
+        {
             Page::Choose
         } else {
             Page::Status
         };
-        self.set_path(None, (window, cx));
+        self.set_path(current, (window, cx));
         self.detail = Some(Detail {
+            detected,
+            selected_sdk: None,
+            sdk: None,
+            discovery: None,
             server,
             page,
             choice,
             installation: false,
             pending: None,
         });
+        self.discover(None, cx);
         cx.notify();
     }
 
@@ -175,13 +192,20 @@ impl ServerEditor {
         self.picker_error = false;
     }
 
-    fn browse(&self, window: &Window, cx: &Context<'_, Self>) {
+    fn browse(&self, sdk: bool, (window, cx): (&Window, &Context<'_, Self>)) {
         let server = self.detail.as_ref().map(|detail| detail.server);
         let paths = cx.prompt_for_paths(PathPromptOptions {
             directories: false,
             files: true,
             multiple: false,
-            prompt: Some("Choose a language server executable".into()),
+            prompt: Some(
+                if sdk {
+                    "Locate dotnet"
+                } else {
+                    "Choose a language server executable"
+                }
+                .into(),
+            ),
         });
         cx.spawn_in(window, async move |editor, cx| {
             let result = paths
@@ -195,7 +219,11 @@ impl ServerEditor {
                 match result {
                     Ok(Some(paths)) => {
                         if let Some(path) = paths.into_iter().next() {
-                            editor.set_path(Some(path), (window, cx));
+                            if sdk {
+                                editor.discover(Some(path), cx);
+                            } else {
+                                editor.set_path(Some(path), (window, cx));
+                            }
                         }
                     }
                     Ok(None) => {}
@@ -239,16 +267,39 @@ impl ServerEditor {
                 choice,
             });
         }
-        owner.update(cx, |owner, cx| owner.server_action((server, action), cx));
+        let dotnet = detail.selected_sdk.clone();
+        owner.update(cx, |owner, cx| {
+            if dotnet.is_some() {
+                owner.server_action_with_sdk((server, action, dotnet), cx);
+            } else {
+                owner.server_action((server, action), cx);
+            }
+        });
         self.owner_changed(&owner, cx);
         cx.notify();
     }
 
     fn set_page(&mut self, page: Page, cx: &mut Context<'_, Self>) {
         if let Some(detail) = &mut self.detail {
+            if page == Page::Choose && detail.choice == Choice::Local {
+                detail.choice = Choice::initial(detail.server.1, detail.detected.is_some());
+            }
             detail.page = page;
         }
         cx.notify();
+    }
+}
+
+impl Choice {
+    fn initial(language: Language, detected: bool) -> Self {
+        if detected {
+            Choice::Detected
+        } else {
+            Package::choices(language)
+                .first()
+                .copied()
+                .map_or(Choice::Local, Choice::Package)
+        }
     }
 }
 

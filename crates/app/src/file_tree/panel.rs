@@ -57,7 +57,7 @@ impl CodeView {
                 .files
                 .roots
                 .first()
-                .is_some_and(|root| root.state.root_collapsed())
+                .is_some_and(|root| !self.files.open(root.id, None))
             && !self.files.filters.expand_matches(&query)
         {
             return panel;
@@ -148,13 +148,7 @@ impl CodeView {
             .files
             .filters
             .expand_matches(&self.tree_query.read(cx).value());
-        let expanded = filtering
-            || self.files.state_for(root).is_some_and(|state| {
-                node.map_or_else(
-                    || !state.root_collapsed(),
-                    |node| !state.collapsed().contains(&node.path),
-                )
-            });
+        let expanded = filtering || self.files.open(root, node.map(|node| &node.path));
         let chevron = if expanded {
             IconName::ChevronDown
         } else {
@@ -174,11 +168,7 @@ impl CodeView {
             .text_color(cx.theme().muted_foreground)
             .child(Icon::new(chevron).xsmall())
             .on_click(cx.listener(move |view, _, _, cx| {
-                if multi_root {
-                    view.fold_root_tree((root, path.as_ref().map(RelativePath::as_str)), cx);
-                } else {
-                    view.fold_tree(path.as_ref().map(RelativePath::as_str), cx);
-                }
+                view.fold_root_tree((root, path.clone()), cx);
             }))
             .into_any_element()
     }
@@ -237,7 +227,6 @@ impl CodeView {
             .overflow_hidden()
             .text_sm()
             .pl(px(f32::from(indent) * 12.))
-            .hover(|style| style.bg(cx.theme().list_hover))
             .child(self.tree_disclosure((root, node, &accessible_label, multi_root), cx));
         let target = match node {
             None => CanvasContextTarget::Background,
@@ -247,6 +236,17 @@ impl CodeView {
             Some(node) => CanvasContextTarget::File(FileId::new(root, node.path.clone())),
         };
         let selection = target.clone();
+        let selected = self.canvas.read(cx).state().selection();
+        let active = match &target {
+            CanvasContextTarget::File(file) => {
+                self.files.focus.as_ref() == Some(file)
+                    || selected.is_node_selected(&codeview_graph::NodeId::File(file.clone()))
+            }
+            CanvasContextTarget::Folder(folder) => {
+                selected.is_node_selected(&codeview_graph::NodeId::Folder(folder.clone()))
+            }
+            CanvasContextTarget::Background | CanvasContextTarget::Symbol { .. } => false,
+        };
         let name = h_flex()
             .id(SharedString::from(format!("tree-name:{key}")))
             .role(Role::Button)
@@ -280,6 +280,13 @@ impl CodeView {
         let owner = cx.weak_entity();
         let row = row
             .id(SharedString::from(format!("tree-row:{key}")))
+            .role(Role::ListBoxOption)
+            .aria_selected(active)
+            .test_support()
+            .when(active, |row| row.bg(cx.theme().accent).font_semibold())
+            .when(!active, |row| {
+                row.hover(|style| style.bg(cx.theme().list_hover))
+            })
             .child(check)
             .child(name)
             .when(workspace && node.is_none(), |row| {

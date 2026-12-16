@@ -25,9 +25,9 @@ impl ServerEditor {
         (detail, info): (&Detail, &ServerInfo),
         cx: &Context<'_, Self>,
     ) -> Div {
-        let python = detail.server.1 == Language::Python;
+        let language = detail.server.1;
         let busy = info.busy;
-        let buttons = h_flex().flex_wrap().gap_2().child(
+        let buttons = h_flex().justify_end().flex_wrap().gap_2().child(
             Button::new("language-server-choose-cancel")
                 .small()
                 .ghost()
@@ -35,47 +35,139 @@ impl ServerEditor {
                 .disabled(busy)
                 .on_click(cx.listener(|editor, _, _, cx| editor.leave_chooser(cx))),
         );
+        let options = if detail.choice == Choice::Local {
+            v_flex()
+        } else {
+            Self::choices(detail, busy, cx)
+        };
+        options
+            .gap_2()
+            .when(
+                language == Language::CSharp && detail.choice == Choice::Detected,
+                |panel| panel.child(Self::sdk_info(detail, busy, cx)),
+            )
+            .child(self.choice_body((detail, info), (buttons, cx)))
+    }
+
+    fn choices(detail: &Detail, busy: bool, cx: &Context<'_, Self>) -> Div {
         v_flex()
-            .gap_3()
+            .gap_2()
             .child(div().text_sm().font_semibold().child("Choose a server"))
-            .when(python, |panel| {
-                panel
-                    .child(choice_button(
-                        Choice::Package(Package::Pyright),
-                        (detail.choice, busy),
-                        cx,
-                    ))
-                    .child(choice_button(
-                        Choice::Package(Package::Basedpyright),
-                        (detail.choice, busy),
-                        cx,
-                    ))
-                    .child(choice_button(Choice::Local, (detail.choice, busy), cx))
-            })
-            .child(match detail.choice {
-                Choice::Package(package) => {
-                    v_flex().gap_3().child(package_source(package, cx)).child(
-                        buttons.child(
-                            Button::new("language-server-install")
-                                .small()
-                                .primary()
-                                .label("Install")
-                                .disabled(busy)
-                                .on_click(cx.listener(move |editor, _, _, cx| {
-                                    editor.dispatch(ServerAction::Install(package), cx);
-                                })),
+            .children(detail.detected.as_ref().map(|path| {
+                choice_button(Choice::Detected, (detail, busy), cx)
+                    .accessibility_label("Use detected server")
+                    .child(choice_text(
+                        format!(
+                            "{} · Found on this Mac",
+                            path.file_name().unwrap_or_default().to_string_lossy()
                         ),
-                    )
-                }
-                Choice::Local => v_flex()
-                    .gap_3()
-                    .child(self.executable_field(busy, cx))
+                        path.display().to_string(),
+                        cx,
+                    ))
+            }))
+            .children(Package::choices(detail.server.1).iter().map(|package| {
+                let label = match package {
+                    Package::Pyright => "Pyright",
+                    Package::Basedpyright => "Basedpyright",
+                    _ => "Install in CodeView",
+                };
+                choice_button(Choice::Package(*package), (detail, busy), cx)
+                    .accessibility_label(label)
+                    .child(choice_text(label.into(), source_text(*package), cx))
+            }))
+            .child(
+                choice_button(Choice::Local, (detail, busy), cx)
+                    .accessibility_label("Local executable")
+                    .child(choice_text(
+                        "Local executable".into(),
+                        "Choose a different file…".into(),
+                        cx,
+                    )),
+            )
+    }
+
+    fn choice_body(
+        &self,
+        (detail, info): (&Detail, &ServerInfo),
+        (buttons, cx): (Div, &Context<'_, Self>),
+    ) -> Div {
+        let busy = info.busy;
+        let language = detail.server.1;
+        match detail.choice {
+            Choice::Detected => {
+                let path = detail.detected.clone();
+                v_flex()
+                    .gap_2()
                     .children(info.error.as_ref().map(|error| {
                         text_label("language-server-verify-error", error.clone())
                             .text_color(cx.theme().danger)
                     }))
-                    .child(buttons.child(self.verify_button(("Verify", busy), cx))),
-            })
+                    .child(
+                        buttons.child(
+                            Button::new("language-server-use")
+                                .small()
+                                .primary()
+                                .disabled(busy || path.is_none())
+                                .label(if busy {
+                                    "Verifying…"
+                                } else if info.error.is_some() {
+                                    "Retry"
+                                } else {
+                                    "Use server"
+                                })
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    if let Some(path) = path.clone() {
+                                        editor.dispatch(ServerAction::Verify(path), cx);
+                                    }
+                                })),
+                        ),
+                    )
+            }
+            Choice::Package(package) => v_flex()
+                .gap_2()
+                .when(
+                    language == Language::CSharp && matches!(detail.sdk, Some(Err(_))),
+                    |panel| panel.child(Self::sdk_info(detail, busy, cx)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .child("The local installation will not change."),
+                )
+                .child(
+                    buttons.child(
+                        Button::new("language-server-install")
+                            .small()
+                            .primary()
+                            .label("Install")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                editor.dispatch(ServerAction::Install(package), cx);
+                            })),
+                    ),
+                ),
+            Choice::Local => v_flex()
+                .gap_3()
+                .child(self.executable_field(busy, cx))
+                .when(language == Language::CSharp, |panel| {
+                    panel.child(Self::sdk_info(detail, busy, cx))
+                })
+                .children(info.error.as_ref().map(|error| {
+                    text_label("language-server-verify-error", error.clone())
+                        .text_color(cx.theme().danger)
+                }))
+                .child(buttons.child(self.verify_button(
+                    (
+                        if info.error.is_some() {
+                            "Retry"
+                        } else {
+                            "Verify"
+                        },
+                        busy,
+                    ),
+                    cx,
+                ))),
+        }
     }
 
     pub(super) fn executable_field(&self, busy: bool, cx: &Context<'_, Self>) -> Div {
@@ -101,9 +193,9 @@ impl ServerEditor {
                             .label("Browse…")
                             .accessibility_label("Browse for a local executable")
                             .disabled(busy)
-                            .on_click(
-                                cx.listener(|editor, _, window, cx| editor.browse(window, cx)),
-                            ),
+                            .on_click(cx.listener(|editor, _, window, cx| {
+                                editor.browse(false, (window, cx));
+                            })),
                     ),
             )
             .when(self.picker_error, |form| {
@@ -139,7 +231,7 @@ impl ServerEditor {
         };
         let package = detail.pending.and_then(|attempt| match attempt.choice {
             Choice::Package(package) => Some(package),
-            Choice::Local => None,
+            Choice::Local | Choice::Detected => None,
         });
         v_flex()
             .gap_3()
@@ -225,22 +317,43 @@ impl ServerEditor {
 
 fn choice_button(
     choice: Choice,
-    (selected, busy): (Choice, bool),
+    (detail, busy): (&Detail, bool),
     cx: &Context<'_, ServerEditor>,
 ) -> Button {
-    let (id, label) = match choice {
-        Choice::Package(Package::Pyright) => ("language-server-choice-pyright", "Pyright"),
-        Choice::Package(Package::Basedpyright) => {
-            ("language-server-choice-basedpyright", "Basedpyright")
-        }
-        Choice::Local => ("language-server-choice-local", "Local executable"),
+    let id = match choice {
+        Choice::Detected => "language-server-choice-detected",
+        Choice::Package(Package::CSharp) => "language-server-choice-csharp",
+        Choice::Package(Package::Rust) => "language-server-choice-rust",
+        Choice::Package(Package::Go) => "language-server-choice-go",
+        Choice::Package(Package::TypeScript) => "language-server-choice-typescript",
+        Choice::Package(Package::Pyright) => "language-server-choice-pyright",
+        Choice::Package(Package::Basedpyright) => "language-server-choice-basedpyright",
+        Choice::Local => "language-server-choice-local",
     };
+    let selected = detail.choice == choice;
     Button::new(id)
         .small()
         .outline()
         .w_full()
-        .label(label)
-        .selected(selected == choice)
+        .h(gpui_kit::rems(3.5))
+        .justify_start()
+        .child(
+            h_flex()
+                .size_4()
+                .rounded_full()
+                .border_1()
+                .border_color(if selected {
+                    cx.theme().primary
+                } else {
+                    cx.theme().border
+                })
+                .justify_center()
+                .items_center()
+                .when(selected, |ring| {
+                    ring.child(div().size_2().rounded_full().bg(cx.theme().primary))
+                }),
+        )
+        .selected(selected)
         .disabled(busy)
         .on_click(cx.listener(move |editor, _, _, cx| {
             if let Some(detail) = &mut editor.detail {
@@ -251,15 +364,36 @@ fn choice_button(
 }
 
 fn package_source(package: Package, cx: &App) -> Div {
+    choice_text(package.executable().into(), source_text(package), cx)
+}
+
+fn choice_text(title: String, subtitle: String, cx: &App) -> Div {
     v_flex()
+        .min_w_0()
         .gap_1()
-        .child(div().text_sm().font_semibold().child(package.executable()))
+        .child(div().text_sm().font_semibold().truncate().child(title))
         .child(
             div()
                 .text_xs()
+                .truncate()
                 .text_color(cx.theme().muted_foreground)
-                .child(format!("npm / {} · CodeView", package.name())),
+                .child(subtitle),
         )
+}
+
+fn source_text(package: Package) -> String {
+    format!(
+        "{} / {} · {}",
+        package.source(),
+        package.name(),
+        match package {
+            Package::CSharp => "Requires the .NET 10 SDK",
+            Package::Go => "Requires Go",
+            Package::Rust => "Requires rustup · Includes a minimal Rust toolchain",
+            Package::TypeScript => "Requires Node.js and npm · Includes TypeScript",
+            Package::Pyright | Package::Basedpyright => "Requires Node.js and npm",
+        }
+    )
 }
 
 fn log_lines_toggle(

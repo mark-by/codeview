@@ -19,10 +19,19 @@ impl LspWorkspace {
         Self::open_configured((root, path), cache_dir, BTreeMap::new()).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn open_configured(
-        (root, path): (RootId, PathBuf),
+        project: (RootId, PathBuf),
         cache_dir: &Path,
         executables: BTreeMap<Language, PathBuf>,
+    ) -> anyhow::Result<Self> {
+        Self::open_profiles(project, cache_dir, (executables, None)).await
+    }
+
+    pub(crate) async fn open_profiles(
+        (root, path): (RootId, PathBuf),
+        cache_dir: &Path,
+        (executables, dotnet): (BTreeMap<Language, PathBuf>, Option<PathBuf>),
     ) -> anyhow::Result<Self> {
         let mut client = LspClient::new().with_cache_dir(cache_dir.to_owned());
         for (language, program) in executables {
@@ -30,7 +39,8 @@ impl LspWorkspace {
                 program.is_absolute(),
                 "Сохранённый путь к серверу должен быть абсолютным"
             );
-            client = client.with_profile(LaunchProfile::local(language, program)?);
+            let profile = LaunchProfile::local(language, program)?.with_dotnet(dotnet.clone());
+            client = client.with_profile(profile);
         }
         Self::with_client(root, path, client).await
     }
@@ -53,7 +63,17 @@ impl LspWorkspace {
     }
 
     pub(crate) async fn verify(language: Language, program: PathBuf) -> anyhow::Result<PathBuf> {
-        Ok(LaunchProfile::local(language, program)?.verify().await?)
+        let program = match (program.strip_prefix("~"), std::env::var_os("HOME")) {
+            (Ok(relative), Some(home)) => PathBuf::from(home).join(relative),
+            _ => program,
+        };
+        let profile = LaunchProfile::local(language, program)?;
+        profile.verify().await.map_err(|error| {
+            anyhow::anyhow!(
+                "Cannot run {}. Check the path and execute permission. ({error})",
+                profile.program().display()
+            )
+        })
     }
 
     pub(crate) async fn state(&self, language: Language) -> Result<ServerState, LspError> {
@@ -72,15 +92,19 @@ impl LspWorkspace {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) async fn replace(
         &self,
         language: Language,
         executable: PathBuf,
     ) -> anyhow::Result<()> {
-        let mut documents = self.bindings(language).await?;
-        self.client
-            .replace((self.root, language), executable)
-            .await?;
+        self.replace_profile(LaunchProfile::local(language, executable)?)
+            .await
+    }
+
+    pub(crate) async fn replace_profile(&self, profile: LaunchProfile) -> anyhow::Result<()> {
+        let mut documents = self.bindings(profile.language()).await?;
+        self.client.replace_profile(self.root, profile).await?;
         documents.clear();
         drop(documents);
         Ok(())

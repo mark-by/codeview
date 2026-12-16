@@ -8,10 +8,22 @@ use crate::PersistenceError;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AppPreferences {
+    /// Ширина левой панели в логических пикселях после перетаскивания.
+    #[serde(default)]
+    pub navigation_width: Option<u16>,
+    /// Ширина правой панели в логических пикселях после перетаскивания.
+    #[serde(default)]
+    pub notes_width: Option<u16>,
     /// Оформление интерфейса и кода.
     pub appearance: Appearance,
     /// Сочетания GPUI по стабильному идентификатору команды. Пустая строка отключает сочетание.
     pub shortcuts: BTreeMap<String, String>,
+    /// Явный выбор пользователя. По умолчанию проверяем при запуске настроенной сборки.
+    #[serde(default)]
+    pub automatic_updates: Option<bool>,
+    /// Время последнего успешного ответа сервера в секундах Unix.
+    #[serde(default)]
+    pub updates_checked_at: Option<i64>,
 }
 
 /// Оформление, которое можно сбросить независимо от сочетаний клавиш.

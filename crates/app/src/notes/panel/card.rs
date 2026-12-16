@@ -1,5 +1,6 @@
 use codeview_persistence::Note;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, h_flex, menu::ContextMenuExt as _, switch::Switch, v_flex,
 };
@@ -19,13 +20,16 @@ impl CodeView {
     pub(super) fn note_card(&self, note: &Note, cx: &mut Context<'_, Self>) -> AnyElement {
         let id = note.id();
         let collapsed = self.notes.collapsed.contains(&id);
-        let highlighted = self.notes.highlighted == Some(id);
-        let rows = self
-            .notes
-            .content
-            .get(&id)
-            .map_or(1, |content| content.rows);
-        let height = card_height(note, collapsed, rows);
+        let pinned = self.notes.pinned.range((id, 0)..=(id, usize::MAX)).count();
+        let selected = pinned > 0
+            && pinned
+                == self
+                    .note_links(id)
+                    .iter()
+                    .filter(|link| link.target.is_some())
+                    .count();
+        let highlighted = self.notes.highlighted == Some(id) || selected;
+        let height = self.card_height(note);
         let border = if highlighted {
             crate::notes::connector::note_ink(cx)
         } else if self.notes.active == Some(id) {
@@ -45,6 +49,12 @@ impl CodeView {
             .py_2()
             .child(
                 v_flex()
+                    .id(SharedString::from(format!("note-card-{id}")))
+                    .when(!collapsed && !note.trashed(), |card| {
+                        card.on_click(cx.listener(move |view, _, _, cx| {
+                            view.run_note_action(NoteAction::SelectLinks(id), cx);
+                        }))
+                    })
                     .size_full()
                     .overflow_hidden()
                     .p_3()
@@ -54,12 +64,40 @@ impl CodeView {
                     .bg(cx.theme().popover)
                     .when(highlighted, |card| card.bg(cx.theme().list_active))
                     .text_sm()
-                    .when(!note.title().trim().is_empty(), |card| {
+                    .when(!note.title().trim().is_empty() || pinned > 0, |card| {
                         card.child(
-                            div()
+                            h_flex()
                                 .flex_shrink_0()
-                                .truncate()
-                                .child(super::menu::note_menu_title(note.title())),
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(SharedString::from(note.title().to_owned())),
+                                )
+                                .when(pinned > 0, |row| {
+                                    row.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(crate::notes::connector::note_ink(cx))
+                                            .child(format!("{pinned} pinned ·")),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!("note-clear-{id}")))
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Clear")
+                                            .tooltip("Clear pinned links (Esc)")
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                cx.stop_propagation();
+                                                view.run_note_action(
+                                                    NoteAction::ClearLinks(id),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                }),
                         )
                     })
                     .child(self.note_body(note, cx))
@@ -77,6 +115,7 @@ impl CodeView {
         let active = self.notes.active == Some(id);
         h_flex()
             .id(SharedString::from(format!("note-follow-{id}")))
+            .on_click(|_, _, cx| cx.stop_propagation())
             .w_full()
             .flex_shrink_0()
             .gap_2()
@@ -111,23 +150,38 @@ fn has_switch(note: &Note) -> bool {
     !note.trashed() && !note.files().is_empty()
 }
 
-pub(super) fn card_height(note: &Note, collapsed: bool, lines: usize) -> f32 {
-    let omitted = if note.title().trim().is_empty() {
-        CARD_LINE_HEIGHT
-    } else {
-        0.
-    };
-    if collapsed {
-        return COLLAPSED_CARD_HEIGHT - omitted;
+impl CodeView {
+    pub(super) fn card_height(&self, note: &Note) -> f32 {
+        let id = note.id();
+        let omitted = if note.title().trim().is_empty()
+            && self
+                .notes
+                .pinned
+                .range((id, 0)..=(id, usize::MAX))
+                .next()
+                .is_none()
+        {
+            CARD_LINE_HEIGHT
+        } else {
+            0.
+        };
+        if self.notes.collapsed.contains(&id) {
+            return COLLAPSED_CARD_HEIGHT - omitted;
+        }
+        let lines = self
+            .notes
+            .content
+            .get(&id)
+            .map_or(1, |content| content.rows);
+        let text_height =
+            f32::from(u16::try_from(lines.max(1)).unwrap_or(u16::MAX)) * CARD_LINE_HEIGHT;
+        let footer = if has_switch(note) {
+            CARD_FOOTER_HEIGHT
+        } else {
+            0.
+        };
+        CARD_HEADER_HEIGHT - omitted + text_height + footer
     }
-    let text_height =
-        u16::try_from(lines.max(1)).map_or(f32::from(u16::MAX), f32::from) * CARD_LINE_HEIGHT;
-    let footer = if has_switch(note) {
-        CARD_FOOTER_HEIGHT
-    } else {
-        0.
-    };
-    CARD_HEADER_HEIGHT - omitted + text_height + footer
 }
 
 pub(in crate::notes) fn visible_rows(body: &str, links: &[Link]) -> usize {

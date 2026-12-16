@@ -4,6 +4,70 @@ use gpui_kit::test::TestWindowExt as _;
 use super::Ui;
 
 #[test]
+fn manual_update_check_remains_available_when_automatic_checks_are_off() -> anyhow::Result<()> {
+    // Arrange: настройки загружены без открытого проекта.
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let mut ui = Ui::start(dirs, None);
+    ui.wait_for(|view, _| view.preferences_ready && !view.opening);
+    ui.click("open-settings");
+    ui.click("settings-nav-updates");
+
+    // Act: отключаем фоновую проверку и запускаем ручную в тестовой сборке без сервера.
+    ui.click("updates-automatic");
+    ui.click("updates-check");
+
+    // Assert: ошибка конфигурации не блокирует повторную проверку.
+    ui.frame(|view, window, _| {
+        assert_eq!(view.preferences.automatic_updates, Some(false));
+        assert!(window.find("updates-retry").visible());
+    });
+    Ok(())
+}
+
+#[test]
+fn view_update_opens_the_toolbar_and_later_preserves_the_offer() -> anyhow::Result<()> {
+    // Arrange: проверка нашла пакет, но не должна открывать окно самостоятельно.
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let mut ui = Ui::start(dirs, None);
+    ui.wait_for(|view, _| view.preferences_ready && !view.opening);
+    let offer = crate::updates::Updates::available_fixture()?;
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            view.updates = offer;
+            cx.notify();
+        });
+    });
+    ui.frame(|_, window, _| {
+        assert!(window.find("updates-toolbar").visible());
+        assert!(window.try_find("updates-confirm").is_none());
+    });
+
+    // Act: переходим к предложению из настроек и откладываем установку.
+    ui.click("open-settings");
+    ui.click("settings-nav-updates");
+    ui.click("updates-view");
+    ui.frame(|_, window, _| {
+        assert!(window.try_find("settings-content").is_none());
+        assert!(window.find("updates-confirm").visible());
+    });
+    ui.click("updates-later");
+
+    // Assert: предложение снова открывается из панели без запроса к серверу.
+    ui.frame(|_, window, _| assert!(window.try_find("updates-confirm").is_none()));
+    ui.click("updates-toolbar");
+    ui.frame(|_, window, _| assert!(window.find("updates-confirm").visible()));
+    Ok(())
+}
+
+#[test]
 fn enter_records_a_shortcut_without_dismissing_settings() -> anyhow::Result<()> {
     let storage = tempfile::tempdir()?;
     let dirs = AppDirectories::from_roots(

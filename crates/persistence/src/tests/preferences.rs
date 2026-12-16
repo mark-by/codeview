@@ -7,6 +7,10 @@ use crate::{AppPreferences, Appearance, PersistenceError, WorkspaceStore};
 
 fn custom_preferences() -> AppPreferences {
     AppPreferences {
+        navigation_width: Some(352),
+        notes_width: Some(472),
+        automatic_updates: Some(false),
+        updates_checked_at: Some(1_797_414_932),
         appearance: Appearance {
             light: true,
             interface_font: Some("SF Pro".into()),
@@ -49,6 +53,10 @@ fn legacy_database_keeps_workspace_and_starts_with_default_preferences() {
     assert_eq!(
         store.load_preferences().unwrap(),
         AppPreferences {
+            navigation_width: None,
+            notes_width: None,
+            automatic_updates: None,
+            updates_checked_at: None,
             appearance: Appearance {
                 light: false,
                 interface_font: None,

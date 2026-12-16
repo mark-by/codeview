@@ -1,70 +1,141 @@
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 use codeview_canvas::{CanvasRect, CanvasView};
 use gpui_kit::{component::ActiveTheme as _, *};
 
-use super::{CodeView, Target};
+use super::{CodeView, LinkKey, NoteAction, Notes, Target};
 
-const DOT_PERIOD: f32 = 6.;
-const DOT_RADIUS: f32 = 1.;
+mod curve;
+use curve::Curve;
 
 pub(super) fn note_ink(cx: &App) -> Hsla {
     if cx.theme().is_dark() {
-        rgb(0x00b8_a1ff).into()
+        rgb(0x00c0_abff).into()
     } else {
         rgb(0x006a_3cca).into()
     }
 }
 
-/// Измеряет элемент в координатах окна до отрисовки общей линии.
-pub(super) fn capture_note_link_bounds(
-    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-) -> impl IntoElement {
-    canvas(
-        move |link, _, _| {
-            bounds.set(Some(link));
-        },
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .size_full()
+impl Notes {
+    fn preview(&self) -> Option<LinkKey> {
+        self.curve_hover.or(self.hovered)
+    }
+
+    fn has_connectors(&self) -> bool {
+        self.highlights && (self.preview().is_some() || !self.pinned.is_empty())
+    }
+
+    pub(super) fn link_measurement(&self, key: LinkKey) -> Option<AnyElement> {
+        if !self.highlights || !(self.preview() == Some(key) || self.pinned.contains(&key)) {
+            return None;
+        }
+        let bounds = Rc::clone(&self.bounds);
+        Some(
+            canvas(
+                move |link, window, _| {
+                    if window.content_mask().bounds.contains(&link.center()) {
+                        bounds.borrow_mut().push((key, link));
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .size_full()
+            .into_any_element(),
+        )
+    }
 }
 
 impl CodeView {
     pub(crate) fn note_viewport(&self) -> Option<impl IntoElement> {
-        self.notes.hovered?;
-        Some(capture_note_link_bounds(Rc::clone(&self.notes.viewport)))
+        self.notes.has_connectors().then(|| {
+            let area = Rc::clone(&self.notes.viewport);
+            canvas(
+                move |viewport, _, _| area.set(Some(viewport)),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .size_full()
+        })
     }
 
-    /// Рисует одну временную связь hovered-ссылки без изменения состояния canvas.
+    /// Используем измерения только видимых ссылок текущего кадра.
     pub(crate) fn note_connector(&self, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
-        if !self.notes.highlights {
+        if !self.notes.has_connectors() {
             return None;
         }
-        let key = self.notes.hovered?;
-        let view = self.canvas.read(cx);
-        let target = note_anchor(view, self.note_target(key).ok()?, cx)?;
-        let link = Rc::clone(&self.notes.bounds);
-        link.set(None);
+        let owner = cx.weak_entity();
+        let links = Rc::clone(&self.notes.bounds);
+        links.borrow_mut().clear();
         let area = Rc::clone(&self.notes.viewport);
         area.set(None);
         let ink = note_ink(cx);
         Some(
             canvas(
                 |_, _, _| (),
-                move |_, (), window, _| {
-                    let (Some(link), Some(viewport)) = (link.get(), area.get()) else {
+                move |_, (), window, cx| {
+                    let (Some(view), Some(viewport)) = (owner.upgrade(), area.get()) else {
                         return;
                     };
-                    let target = visible_target(window_bounds(target, viewport.origin), viewport);
-                    paint_highlight(target, ink, window);
-                    paint_dots(connector_ends(link, target), ink, window);
+                    let view = view.read(cx);
+                    for &(key, link) in links.borrow().iter() {
+                        let Some(anchor) = view
+                            .note_target(key)
+                            .ok()
+                            .and_then(|target| note_anchor(view.canvas.read(cx), target, cx))
+                        else {
+                            continue;
+                        };
+                        let target =
+                            visible_target(window_bounds(anchor, viewport.origin), viewport);
+                        let curve = Curve(connector_ends(link, target));
+                        paint_highlight(target, ink, window);
+                        let pinned = view.notes.pinned.contains(&key);
+                        curve.paint((pinned, ink), window);
+                        bind_curve((curve, key, link), owner.clone(), window);
+                    }
                 },
             )
             .absolute()
             .size_full(),
         )
     }
+}
+
+fn bind_curve(
+    (curve, key, link): (Curve, LinkKey, Bounds<Pixels>),
+    owner: WeakEntity<CodeView>,
+    window: &mut Window,
+) {
+    let hover_owner = owner.clone();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        if !phase.capture() {
+            return;
+        }
+        let Some(view) = hover_owner.upgrade() else {
+            return;
+        };
+        let notes = &view.read(cx).notes;
+        let was_hovered = notes.curve_hover == Some(key);
+        let hovered = !link.contains(&event.position) && curve.contains(event.position);
+        if hovered != was_hovered {
+            view.update(cx, |view, cx| {
+                view.notes.curve_hover = hovered.then_some(key);
+                cx.notify();
+            });
+        }
+    });
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+        if phase.capture()
+            && event.button == MouseButton::Left
+            && !link.contains(&event.position)
+            && curve.contains(event.position)
+        {
+            cx.stop_propagation();
+            window.prevent_default();
+            super::panel::dispatch_note(&owner, NoteAction::Pin(key), cx);
+        }
+    });
 }
 
 fn note_anchor(canvas: &CanvasView, target: &Target, cx: &App) -> Option<CanvasRect> {
@@ -100,14 +171,19 @@ fn visible_target(target: Bounds<Pixels>, viewport: Bounds<Pixels>) -> Bounds<Pi
 }
 
 fn connector_ends(link: Bounds<Pixels>, target: Bounds<Pixels>) -> [Point<Pixels>; 2] {
+    let y = if target.center().y < link.center().y {
+        link.top()
+    } else {
+        link.bottom()
+    };
     if target.center().x <= link.center().x {
         [
-            point(link.left(), link.center().y),
+            point(link.left(), y),
             point(target.right(), target.center().y),
         ]
     } else {
         [
-            point(link.right(), link.center().y),
+            point(link.right(), y),
             point(target.left(), target.center().y),
         ]
     }
@@ -121,41 +197,8 @@ fn paint_highlight(target: Bounds<Pixels>, ink: Hsla, window: &mut Window) {
     );
 }
 
-fn paint_dots([from, to]: [Point<Pixels>; 2], ink: Hsla, window: &mut Window) {
-    let delta = to - from;
-    let length = px(f32::from(delta.x).hypot(f32::from(delta.y)));
-    if length <= px(0.) {
-        paint_dot(from, ink, window);
-        return;
-    }
-    let mut traveled = px(0.);
-    let mut previous = from;
-    while traveled <= length {
-        previous = dot_center(from, delta, traveled / length);
-        paint_dot(previous, ink, window);
-        traveled += px(DOT_PERIOD);
-    }
-    if previous != to {
-        paint_dot(to, ink, window);
-    }
-}
-
 fn dot_center(from: Point<Pixels>, delta: Point<Pixels>, ratio: f32) -> Point<Pixels> {
     point(from.x + delta.x * ratio, from.y + delta.y * ratio)
-}
-
-fn paint_dot(center: Point<Pixels>, ink: Hsla, window: &mut Window) {
-    let radius = px(DOT_RADIUS);
-    window.paint_quad(
-        fill(
-            Bounds::new(
-                center - point(radius, radius),
-                size(radius * 2., radius * 2.),
-            ),
-            ink.opacity(0.75),
-        )
-        .corner_radii(radius),
-    );
 }
 
 #[cfg(test)]
@@ -181,11 +224,16 @@ mod tests {
 
         assert_eq!(
             connector_ends(link, left),
-            [point(px(500.), px(30.)), point(px(160.), px(90.))],
+            [point(px(500.), px(40.)), point(px(160.), px(90.))],
         );
         assert_eq!(
             connector_ends(link, right),
-            [point(px(540.), px(30.)), point(px(700.), px(90.))],
+            [point(px(540.), px(40.)), point(px(700.), px(90.))],
+        );
+        let above = Bounds::new(point(px(100.), px(0.)), left.size);
+        assert_eq!(
+            connector_ends(link, above),
+            [point(px(500.), px(20.)), point(px(160.), px(10.))],
         );
     }
 }

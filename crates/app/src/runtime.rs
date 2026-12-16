@@ -296,7 +296,10 @@ pub(crate) async fn start_root(
         .collect();
     let project = (coordinator.root().id(), path);
     let cache = directories.cache_dir();
-    let lsp = Arc::new(LspWorkspace::open_configured(project, cache, executables).await?);
+    let dotnet = saved
+        .get(crate::managed_server::Dotnet::PREFERENCE)
+        .and_then(|profile| profile.executable.clone());
+    let lsp = Arc::new(LspWorkspace::open_profiles(project, cache, (executables, dotnet)).await?);
     let servers = discover_servers(&lsp).await?;
     Ok(RootSession {
         profiles,

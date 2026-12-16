@@ -65,6 +65,7 @@ pub struct CodeView {
     pub(super) runtime: WorkspaceRuntime,
     pub(crate) preferences: AppPreferences,
     pub(crate) preferences_ready: bool,
+    pub(super) updates: crate::updates::Updates,
     pub(crate) shortcuts: crate::shortcuts::Shortcuts,
     pub(super) coordinator: Option<Arc<WorkspaceCoordinator>>,
     pub(crate) roots: crate::roots::RootSessions,
@@ -187,6 +188,7 @@ impl CodeView {
                 view.select_block(event, cx);
             }),
             cx.observe(&canvas, |view, _, cx| {
+                view.sync_tree_focus(cx);
                 view.sync_lens(cx);
                 view.synchronize_symbol_selection(cx);
                 if !view.file_query.read(cx).value().is_empty()
@@ -210,6 +212,7 @@ impl CodeView {
             runtime: WorkspaceRuntime::new(directories),
             preferences: AppPreferences::default(),
             preferences_ready: false,
+            updates: Default::default(),
             shortcuts: Default::default(),
             coordinator: None,
             roots: Default::default(),
@@ -278,6 +281,7 @@ impl CodeView {
                     Ok(preferences) => {
                         view.preferences_ready = true;
                         view.preferences = preferences;
+                        view.check_updates_at_startup(cx);
                         super::theme::apply(&view.preferences.appearance, window, cx);
                         view.apply_shortcuts(window, cx);
                     }

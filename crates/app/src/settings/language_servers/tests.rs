@@ -11,6 +11,40 @@ use gpui_kit::{
 use crate::CodeView;
 
 #[test]
+fn csharp_chooser_offers_detected_local_and_managed_without_installing() -> anyhow::Result<()> {
+    // Arrange: приложение обнаружило сервер, но пользователь его ещё не выбрал.
+    let path = "/opt/tools/csharp-ls";
+    let state = ServerState::Ready {
+        executable: path.into(),
+    };
+    with_server_settings(state, |window, cx| {
+        window.click("language-server-open:csharp", cx);
+        window.render_frame(cx);
+        assert!(window.find("language-server-use").visible());
+
+        // Act: пользователь смотрит источник установки и переходит к ручному пути.
+        window.click("language-server-choice-csharp", cx);
+        window.render_frame(cx);
+        assert!(window.find("language-server-install").visible());
+        assert!(window.try_find("language-server-stage").is_none());
+        window.click("language-server-choice-local", cx);
+        window.render_frame(cx);
+
+        // Assert: исходный путь можно изменить и проверить до сохранения.
+        assert_eq!(
+            window.find("language-server-executable").value(),
+            Some(path)
+        );
+        assert!(window.find("language-server-browse").visible());
+        assert!(window.find("language-server-verify").visible());
+        window.click("language-server-back", cx);
+        window.render_frame(cx);
+        assert!(window.find("language-server-use").visible());
+        assert!(window.try_find("language-server-stage").is_none());
+    })
+}
+
+#[test]
 fn python_row_opens_chooser_without_starting_installation() -> anyhow::Result<()> {
     // Arrange: открыт один проект, Python-сервер не установлен.
     with_server_settings(ServerState::NotInstalled, |window, cx| {
@@ -68,6 +102,7 @@ fn with_server_settings(
                 cx.new(|cx| {
                     let mut view = CodeView::new(window, cx, dirs, None);
                     view.settings = Some(WorkspaceSettings::new(root));
+                    view.servers.insert(Language::CSharp, state.clone());
                     view.servers.insert(Language::Python, state);
                     view
                 })

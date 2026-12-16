@@ -12,6 +12,7 @@ pub struct LaunchProfile {
     program: PathBuf,
     arguments: Box<[String]>,
     standard: bool,
+    dotnet: Option<PathBuf>,
 }
 
 impl LaunchProfile {
@@ -36,6 +37,7 @@ impl LaunchProfile {
             program,
             arguments: arguments.into_boxed_slice(),
             standard: false,
+            dotnet: None,
         })
     }
 
@@ -54,6 +56,7 @@ impl LaunchProfile {
             language,
             program: PathBuf::from(program),
             standard: true,
+            dotnet: None,
             arguments: arguments
                 .iter()
                 .map(|argument| (*argument).to_owned())
@@ -70,6 +73,30 @@ impl LaunchProfile {
     pub fn local(language: Language, program: PathBuf) -> Result<Self, LspError> {
         let arguments = Self::standard(language).arguments.into_vec();
         Self::new(language, program, arguments)
+    }
+
+    /// Задаёт выбранный пользователем dotnet для этого профиля C#.
+    #[must_use]
+    pub fn with_dotnet(mut self, dotnet: Option<PathBuf>) -> Self {
+        if self.language == Language::CSharp {
+            self.dotnet = dotnet;
+        }
+        self
+    }
+
+    pub(crate) async fn environment(
+        &self,
+    ) -> Result<(std::ffi::OsString, Option<PathBuf>), LspError> {
+        let selected = self.dotnet.as_deref();
+        let path = crate::server_path(selected.and_then(Path::parent)).await;
+        if self.language != Language::CSharp || !self.program.ends_with("csharp-ls") {
+            return Ok((path, None));
+        }
+        let host = dotnet_host(&path, selected).await?;
+        let root = tokio::fs::canonicalize(host)
+            .await
+            .map_err(|_| LspError::MissingDotnet)?;
+        Ok((path, root.parent().map(Path::to_owned)))
     }
 
     /// Находит программу без запуска и без раскрытия символических ссылок.
@@ -108,11 +135,11 @@ impl LaunchProfile {
         if self.program.is_absolute() {
             return executable(&self.program).await;
         }
-        let path = std::env::var_os("PATH");
+        let path = crate::server_path(None).await;
         if self.standard && self.language == Language::Python {
-            return python_server(path.as_deref(), &self.program).await;
+            return python_server(&path, &self.program).await;
         }
-        find_in_path(&path?, &self.program).await
+        find_in_path(&path, &self.program).await
     }
 }
 
@@ -125,16 +152,30 @@ async fn find_in_path(path: &std::ffi::OsStr, program: &Path) -> Option<PathBuf>
     None
 }
 
-async fn python_server(path: Option<&std::ffi::OsStr>, program: &Path) -> Option<PathBuf> {
+/// Ищет dotnet для csharp-ls и установки инструментов `NuGet`.
+///
+/// # Errors
+/// Явно выбранный путь не заменяется другим SDK при ошибке.
+pub async fn dotnet_host(
+    path: &std::ffi::OsStr,
+    selected: Option<&Path>,
+) -> Result<PathBuf, LspError> {
+    match selected {
+        Some(file) if file.is_absolute() && file.ends_with("dotnet") => executable(file).await,
+        Some(_) => None,
+        None => find_in_path(path, Path::new("dotnet")).await,
+    }
+    .ok_or(LspError::MissingDotnet)
+}
+
+async fn python_server(path: &std::ffi::OsStr, program: &Path) -> Option<PathBuf> {
     if let Some(custom) = std::env::var_os("CODEVIEW_PYRIGHT_LANGSERVER") {
         return configured_python_server(Path::new(&custom)).await;
     }
     let based = Path::new("basedpyright-langserver");
-    if let Some(path) = path {
-        for name in [program, based] {
-            if let Some(found) = find_in_path(path, name).await {
-                return Some(found);
-            }
+    for name in [program, based] {
+        if let Some(found) = find_in_path(path, name).await {
+            return Some(found);
         }
     }
     #[cfg(target_os = "macos")]

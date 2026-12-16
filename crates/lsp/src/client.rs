@@ -203,9 +203,22 @@ impl LspClient {
         (root, language): (RootId, Language),
         program: PathBuf,
     ) -> Result<(), LspError> {
+        self.replace_profile(root, LaunchProfile::local(language, program)?)
+            .await
+    }
+
+    /// Меняет программу вместе с её окружением.
+    ///
+    /// # Errors
+    /// При неудачном запуске сохраняет текущую сессию.
+    pub async fn replace_profile(
+        &self,
+        root: RootId,
+        mut profile: LaunchProfile,
+    ) -> Result<(), LspError> {
+        let language = profile.language();
         let entry = self.entry(root, language)?;
         let mut slot = entry.slot.lock().await;
-        let mut profile = LaunchProfile::local(language, program)?;
         profile.resolve().await?;
         if let Some(previous) = &slot.session {
             let candidate =

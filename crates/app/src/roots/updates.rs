@@ -5,8 +5,9 @@ use codeview_workspace::{RevisionSnapshot, combine_snapshots};
 use gpui_kit::{AppContext as _, Context};
 
 use crate::{
-    runtime::{RootSession, prepare_snapshot},
+    runtime::RootSession,
     shell::{CodeView, NavigationSection},
+    snapshot::prepare_live,
 };
 
 impl CodeView {
@@ -103,11 +104,12 @@ impl CodeView {
             return;
         };
         self.roots.revision = Some(revision);
+        let branch = self.history.live_branch.clone();
         self._snapshot_task = Some(cx.spawn(async move |owner, cx| {
             let prepared = cx
                 .background_spawn(async move {
                     let snapshot = Arc::new(combine_snapshots(&snapshots, revision)?);
-                    let prepared = prepare_snapshot(&snapshot)?;
+                    let prepared = prepare_live(&snapshot, branch.as_ref())?;
                     Ok::<_, anyhow::Error>((snapshot, prepared))
                 })
                 .await;

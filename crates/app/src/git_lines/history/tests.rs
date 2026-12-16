@@ -37,6 +37,32 @@ fn status(root: &Path) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn commit_search_finds_hash_and_message_body_beyond_first_page() {
+    // Arrange: искомый коммит находится за пределами начальной страницы.
+    let repo = tempfile::tempdir().unwrap();
+    let path = repo.path();
+    git(path, &["init", "-q", "-b", "main"]);
+    commit(path, "first\n\nDetails about thermal model");
+    let live = snapshot(path).await;
+    let root = live.root();
+    let first = page(root, None, 0).unwrap().commits.remove(0);
+    for _ in 0..super::PAGE_SIZE {
+        commit(path, "next");
+    }
+
+    // Act: ищем по началу хеша и по тексту сообщения.
+    for query in [&first.oid[..12], "thermal model"] {
+        let found = super::picker::commits(root, query, 0).unwrap();
+
+        // Assert: в обоих случаях список содержит только первый коммит.
+        assert_eq!(found.len(), 1);
+        let matched = found.first().unwrap();
+        assert_eq!(matched.oid, first.oid);
+        assert_eq!(matched.subject, "first");
+    }
+}
+
+#[tokio::test]
 async fn page_follows_selected_branch_and_skips_newer_commits() {
     // Arrange: текущая ветка опережает выбранную на один коммит.
     let repo = tempfile::tempdir().unwrap();

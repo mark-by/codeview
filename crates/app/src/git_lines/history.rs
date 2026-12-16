@@ -7,8 +7,9 @@ use codeview_workspace::RevisionSnapshot;
 
 use super::{WorkingChanges, git, git_stdout};
 
-const PAGE_SIZE: usize = 50;
+pub(crate) const PAGE_SIZE: usize = 50;
 
+pub(crate) mod picker;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -110,19 +111,24 @@ fn object_id(oid: &str) -> anyhow::Result<&str> {
     Ok(oid)
 }
 
+fn log_command(root: &WorkspaceRoot) -> std::process::Command {
+    let mut command = git(root.path());
+    command.args([
+        "log",
+        "-z",
+        "--no-patch",
+        "--no-show-signature",
+        "--no-notes",
+        "--no-decorate",
+        "--no-color",
+    ]);
+    command
+}
+
 fn log(root: &WorkspaceRoot, oid: &str, skip: usize) -> anyhow::Result<Vec<Commit>> {
     let bytes = git_stdout(
-        git(root.path())
-            .args([
-                "log",
-                "-z",
-                "--no-patch",
-                "--no-show-signature",
-                "--no-notes",
-                "--no-decorate",
-                "--no-color",
-                "--format=%H%x09%P%x09%cI%x09%s",
-            ])
+        log_command(root)
+            .arg("--format=%H%x09%P%x09%cI%x09%s")
             .arg(format!("--max-count={}", PAGE_SIZE + 1))
             .arg(format!("--skip={skip}"))
             .args([oid, "--"])

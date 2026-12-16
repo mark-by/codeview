@@ -38,12 +38,24 @@ impl Request {
     }
 }
 
+pub(super) enum Selection {
+    History((Revision, Revision)),
+    Commit(git::Commit),
+}
+
 impl CodeView {
-    pub(super) fn start_comparison(
-        &mut self,
-        sides: (Revision, Revision),
-        cx: &mut Context<'_, Self>,
-    ) {
+    pub(super) fn start_comparison(&mut self, selection: Selection, cx: &mut Context<'_, Self>) {
+        let (sides, commit) = match selection {
+            Selection::History(sides) => (sides, None),
+            Selection::Commit(commit) => {
+                let parent = commit
+                    .parent
+                    .clone()
+                    .map_or(Revision::Empty, Revision::Commit);
+                let target = Revision::Commit(commit.oid.clone());
+                ((parent, target), Some(commit))
+            }
+        };
         let Some(root) = self.history_root() else {
             return;
         };
@@ -90,6 +102,8 @@ impl CodeView {
                             }
                         });
                         view.history.comparison = Some(sides);
+                        view.history.live_branch = None;
+                        view.history.snapshot_commit = commit;
                         view.symbols.clear();
                         view.outline = None;
                         view.snapshot = Some(snapshot);
@@ -97,7 +111,9 @@ impl CodeView {
                         view.publish_snapshot(prepared, cx);
                         view.canvas
                             .update(cx, |canvas, cx| canvas.set_diff_visible(true, cx));
-                        view.set_navigation(NavigationSection::History, cx);
+                        if view.history.snapshot_commit.is_none() {
+                            view.set_navigation(NavigationSection::History, cx);
+                        }
                     }
                     Err(error) => view.history.error = Some(error.to_string()),
                 }

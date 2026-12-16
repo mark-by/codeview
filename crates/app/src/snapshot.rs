@@ -10,6 +10,17 @@ use super::{
     view_state::{SnapshotExpansion, apply_snapshot_expansion},
 };
 
+pub(super) fn prepare_live(
+    snapshot: &codeview_workspace::RevisionSnapshot,
+    branch: Option<&crate::git_lines::history::picker::Branch>,
+) -> anyhow::Result<PreparedSnapshot> {
+    if branch.is_none() {
+        return crate::runtime::prepare_snapshot(snapshot);
+    }
+    let changes = crate::git_lines::collect_against(snapshot, branch);
+    crate::runtime::prepare_comparison(snapshot, changes)
+}
+
 impl CodeView {
     pub(super) fn accept_snapshot(
         &mut self,

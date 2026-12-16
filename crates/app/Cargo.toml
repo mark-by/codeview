@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+base64 = "0.22"
 codeview-analysis.workspace = true
 codeview-canvas.workspace = true
 codeview-commands.workspace = true
@@ -24,22 +25,30 @@ codeview-search.workspace = true
 codeview-source.workspace = true
 codeview-symbols.workspace = true
 codeview-workspace.workspace = true
+flate2 = "1"
 gpui-kit.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+jiff.workspace = true
+minisign-verify = "0.3"
 regex.workspace = true
+semver = "1"
+serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 similar = { version = "2.7", default-features = false }
+tar = "0.4.46"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["net"] }
 tokio-util.workspace = true
 tracing.workspace = true
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+url.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

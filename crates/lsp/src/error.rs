@@ -19,6 +19,11 @@ pub enum LspError {
     /// Не найден исполняемый файл сервера.
     #[error("language server is not installed for {0:?}")]
     NotInstalled(Language),
+    /// Сервер C# требует исполняемый файл dotnet.
+    #[error(
+        "csharp-ls could not start: dotnet was not found. Locate dotnet or install the .NET SDK."
+    )]
+    MissingDotnet,
     /// rust-analyzer не подтвердил готовность workspace до истечения срока запуска.
     #[error("timed out waiting for rust-analyzer workspace readiness")]
     WorkspaceReadyTimeout,

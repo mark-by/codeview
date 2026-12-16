@@ -1,0 +1,103 @@
+use gpui_kit::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Curve(pub(super) [Point<Pixels>; 2]);
+
+impl Curve {
+    // У обеих контрольных точек x находится посередине, а y совпадает с ближайшим концом.
+    fn at(self, t: f32) -> Point<Pixels> {
+        let Self([start, end]) = self;
+        let delta = end - start;
+        let x = t * t.mul_add(t - 1.5, 1.5);
+        let y = t * t * t.mul_add(-2., 3.);
+        start + point(delta.x * x, delta.y * y)
+    }
+
+    pub(super) fn contains(self, position: Point<Pixels>) -> bool {
+        let Self([start, end]) = self;
+        let radius = px(6.);
+        // Обе координаты монотонны. Ищем пересечение с квадратом вокруг указателя.
+        let mut low = 0.;
+        let mut high = 1.;
+        for _ in 0..14 {
+            let t = f32::midpoint(low, high);
+            let p = self.at(t);
+            let dx = if start.x < end.x {
+                position.x - p.x
+            } else {
+                p.x - position.x
+            };
+            let dy = if start.y < end.y {
+                position.y - p.y
+            } else {
+                p.y - position.y
+            };
+            if dx > radius || dy > radius {
+                low = t;
+            } else if dx < -radius || dy < -radius {
+                high = t;
+            } else {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn paint(self, (pinned, ink): (bool, Hsla), window: &mut Window) {
+        let Self([start, end]) = self;
+        if pinned {
+            let mid = (start.x + end.x) * 0.5;
+            let mut path = PathBuilder::stroke(px(2.));
+            path.move_to(start);
+            path.cubic_bezier_to(end, point(mid, start.y), point(mid, end.y));
+            match path.build() {
+                Ok(path) => window.paint_path(path, ink),
+                Err(error) => tracing::warn!(%error, "не удалось нарисовать связь заметки"),
+            }
+        } else {
+            self.dotted(ink, window);
+        }
+        for end in [start, end] {
+            dot((end, px(4.)), ink, window);
+        }
+    }
+
+    fn dotted(self, ink: Hsla, window: &mut Window) {
+        let Self([mut previous, _]) = self;
+        let period = px(8.);
+        let mut remaining = period;
+        // Переносим остаток шага между отрезками, чтобы точки не сгущались у концов.
+        for i in 1..=64_u16 {
+            let next = self.at(f32::from(i) / 64.);
+            let delta = next - previous;
+            let length = px(f32::from(delta.x).hypot(f32::from(delta.y)));
+            while remaining <= length {
+                let center = super::dot_center(previous, delta, remaining / length);
+                dot((center, px(1.35)), ink, window);
+                remaining += period;
+            }
+            remaining -= length;
+            previous = next;
+        }
+    }
+}
+
+fn dot((center, radius): (Point<Pixels>, Pixels), ink: Hsla, window: &mut Window) {
+    let bounds = Bounds::new(
+        center - point(radius, radius),
+        size(radius * 2., radius * 2.),
+    );
+    window.paint_quad(fill(bounds, ink).corner_radii(radius));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Curve, point, px};
+
+    #[test]
+    fn hit_follows_the_bend_not_the_chord() {
+        let curve = Curve([point(px(320.), px(0.)), point(px(0.), px(320.))]);
+        assert!(curve.contains(point(px(225.), px(50.))));
+        assert!(!curve.contains(point(px(240.), px(80.))));
+    }
+}

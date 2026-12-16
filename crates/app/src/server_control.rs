@@ -43,6 +43,7 @@ impl ServerAction {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServerInfo {
+    pub(crate) configured: bool,
     pub(crate) state: ServerState,
     pub(crate) executable: Option<PathBuf>,
     pub(crate) managed: Option<String>,
@@ -102,12 +103,7 @@ impl Control {
                     Some(Stage::Download) if details.contains("SHA-512") => {
                         "The downloaded package failed its integrity check."
                     }
-                    Some(Stage::Download) => {
-                        "Download failed. Check npm and the network connection."
-                    }
-                    Some(Stage::Install) => "Package installation failed.",
-                    Some(Stage::Verify) => "Executable verification failed.",
-                    None => details.lines().next().unwrap_or("Language server failed"),
+                    _ => details.lines().next().unwrap_or("Language server failed"),
                 };
                 self.error = Some(message.to_owned());
                 self.record(details);
@@ -184,6 +180,7 @@ impl CodeView {
             .get(&(root, language))
             .unwrap_or(&fallback);
         ServerInfo {
+            configured: control.profile.executable.is_some(),
             state,
             executable: control
                 .profile
@@ -204,6 +201,14 @@ impl CodeView {
     pub(crate) fn server_action(
         &mut self,
         (key, action): (Key, ServerAction),
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.server_action_with_sdk((key, action, None), cx);
+    }
+
+    pub(crate) fn server_action_with_sdk(
+        &mut self,
+        (key, action, dotnet): (Key, ServerAction, Option<PathBuf>),
         cx: &mut Context<'_, Self>,
     ) {
         let Some(lsp) = self.lsp_for(key.0) else {
@@ -236,6 +241,7 @@ impl CodeView {
         let installing = matches!(action, ServerAction::Install(_));
         control.stage = installing.then_some(Stage::Download);
         let operation = worker::Operation {
+            dotnet,
             lsp: Arc::clone(&lsp),
             project,
             directories: self.runtime.directories(),

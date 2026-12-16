@@ -11,7 +11,7 @@ mod visual_rows;
 pub(crate) use crate::palette::code_paper;
 pub(crate) use visual_rows::TEXT_CELLS;
 
-/// Нативный класс лексера; номера совпадают с индексами палитры Code Canvas.
+/// Класс лексера с индексом цвета в палитре.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SyntaxClass(pub(crate) u8);
 

@@ -4,6 +4,7 @@
 pub(crate) mod capabilities;
 pub(crate) mod client;
 pub(crate) mod document;
+mod environment;
 pub(crate) mod error;
 pub(crate) mod failure;
 pub(crate) mod framing;
@@ -23,8 +24,9 @@ pub(crate) mod types;
 
 pub use client::LspClient;
 pub use document::{ChangeDocument, DocumentSnapshot, DocumentVersion, OpenDocument};
+pub use environment::server_path;
 pub use error::{LspError, PositionError, RequestError, TransportError};
-pub use profile::LaunchProfile;
+pub use profile::{LaunchProfile, dotnet_host};
 pub use request::{QueryTarget, SymbolQuery};
 pub use session::ServerSession;
 pub use types::{

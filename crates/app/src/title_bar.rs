@@ -117,6 +117,7 @@ impl CodeView {
                         .w(trailing_width)
                         .justify_end()
                         .gap_1()
+                        .children(self.update_toolbar(cx))
                         .child(
                             Button::new("open-command-palette")
                                 .ghost()

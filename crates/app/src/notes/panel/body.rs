@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::CodeView;
-use crate::notes::{Target, connector::capture_note_link_bounds};
+use crate::notes::Target;
 
 #[path = "link_control.rs"]
 mod link_control;
@@ -62,10 +62,8 @@ impl CodeView {
                     key: (id, index),
                     start: link.span.start,
                     label: link.label.clone().into(),
-                    bounds: (self.notes.hovered == Some((id, index))).then(|| {
-                        capture_note_link_bounds(std::rc::Rc::clone(&self.notes.bounds))
-                            .into_any_element()
-                    }),
+                    bounds: self.notes.link_measurement((id, index)),
+                    pinned: self.notes.pinned.contains(&(id, index)),
                 })
             } else {
                 body.child(
@@ -75,13 +73,17 @@ impl CodeView {
                 )
             };
         }
-        body.when_some(note.body().get(offset..), |body, text| {
+        let body = body.when_some(note.body().get(offset..), |body, text| {
             if text.is_empty() {
                 body
             } else {
                 body.child(markdown_fragment(id, links.len(), text))
             }
-        })
+        });
+        div().w_full().child(
+            body.id(SharedString::from(format!("note-body-{id}")))
+                .test_support(),
+        )
     }
 }
 

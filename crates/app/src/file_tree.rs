@@ -4,7 +4,7 @@ use std::{
 };
 
 use codeview_canvas::{CanvasVisibility, WorkspaceVisibility};
-use codeview_model::{RelativePath, RootId};
+use codeview_model::{FileId, RelativePath, RootId};
 use codeview_persistence::{FileTreeState, WorkspaceRoot};
 use gpui_kit::{AppContext as _, Context, ScrollStrategy, Task, UniformListScrollHandle, Window};
 use regex::Regex;
@@ -12,6 +12,7 @@ use regex::Regex;
 use crate::CodeView;
 
 mod filters;
+mod focus;
 mod panel;
 mod visibility;
 mod workspace;
@@ -23,6 +24,8 @@ pub(crate) struct FileTree {
     rows: Vec<TreeRow>,
     search: Option<Task<()>>,
     scroll: UniformListScrollHandle,
+    focus: Option<FileId>,
+    reveal: Option<(RootId, RelativePath)>,
 }
 
 struct RootFileTree {
@@ -143,13 +146,17 @@ impl FileTree {
 
     #[cfg(test)]
     pub(crate) fn fold(&self, id: RootId, path: Option<&str>) -> FileTreeState {
-        self.state_for(id)
-            .map_or_else(FileTreeState::default, |state| Tree::fold(state, path))
+        self.roots
+            .iter()
+            .find(|root| root.id == id)
+            .map_or_else(FileTreeState::default, |root| {
+                root.tree.fold(&root.state, path)
+            })
     }
 
     #[cfg(test)]
     pub(crate) fn rebuild_rows(&mut self, query: &str) {
-        self.rows = build_root_rows(&self.roots, self.filters, query);
+        self.rows = build_rows(&self.row_sources(), self.filters, query);
     }
 
     fn row(&self, index: usize) -> Option<(RootId, Option<&Node>)> {
@@ -186,29 +193,28 @@ impl FileTree {
     }
 }
 
-fn build_rows(
-    roots: &[(RootId, Arc<Tree>, Arc<FileTreeState>)],
-    filters: filters::Filters,
-    query: &str,
-) -> Vec<TreeRow> {
+fn build_rows(roots: &[RowSource], filters: filters::Filters, query: &str) -> Vec<TreeRow> {
     let multi_root = roots.len() > 1;
     let expand = filters.expand_matches(query);
     let mut rows = Vec::new();
-    for (id, tree, state) in roots {
+    for source in roots {
+        let id = source.id;
         if multi_root {
             rows.push(TreeRow {
-                root: *id,
+                root: id,
                 node: None,
             });
         }
-        if state.root_collapsed() && !expand {
+        if !source.disclosure.open(None) && !expand {
             continue;
         }
         rows.extend(
-            tree.rows(state.collapsed(), (filters, query))
+            source
+                .tree
+                .rows(&source.disclosure, (filters, query))
                 .into_iter()
                 .map(|node| TreeRow {
-                    root: *id,
+                    root: id,
                     node: Some(node),
                 }),
         );
@@ -216,15 +222,10 @@ fn build_rows(
     rows
 }
 
-type RootRows = Vec<(RootId, Arc<Tree>, Arc<FileTreeState>)>;
-
-#[cfg(test)]
-fn build_root_rows(roots: &[RootFileTree], filters: filters::Filters, query: &str) -> Vec<TreeRow> {
-    let roots: RootRows = roots
-        .iter()
-        .map(|root| (root.id, Arc::clone(&root.tree), Arc::clone(&root.state)))
-        .collect();
-    build_rows(&roots, filters, query)
+struct RowSource {
+    id: RootId,
+    tree: Arc<Tree>,
+    disclosure: focus::Disclosure,
 }
 
 impl CodeView {
@@ -247,20 +248,28 @@ impl CodeView {
     }
 
     pub(crate) fn refresh_tree(&mut self, cx: &Context<'_, Self>) {
+        self.refresh_tree_rows(None, cx);
+    }
+
+    fn refresh_tree_rows(&mut self, focus: Option<FileId>, cx: &Context<'_, Self>) {
         let query = self.tree_query.read(cx).value().to_string();
-        let roots: RootRows = self
-            .files
-            .roots
-            .iter()
-            .map(|root| (root.id, Arc::clone(&root.tree), Arc::clone(&root.state)))
-            .collect();
+        let roots = self.files.row_sources();
         let filters = self.files.filters;
         self.files.search = Some(cx.spawn(async move |view, cx| {
-            let rows = cx
-                .background_spawn(async move { build_rows(&roots, filters, &query) })
+            let (rows, index) = cx
+                .background_spawn(async move {
+                    let rows = build_rows(&roots, filters, &query);
+                    let index = focus.and_then(|file| focus::row_index(&roots, &rows, &file));
+                    (rows, index)
+                })
                 .await;
             if let Err(error) = view.update(cx, |view, cx| {
                 view.files.rows = rows;
+                if let Some(index) = index {
+                    view.files
+                        .scroll
+                        .scroll_to_item(index, ScrollStrategy::Nearest);
+                }
                 cx.notify();
             }) {
                 tracing::debug!(%error, "Окно закрыто до обновления дерева");
@@ -298,33 +307,17 @@ impl CodeView {
         self.save_root_tree(id, cx);
     }
 
-    fn fold_tree(&mut self, path: Option<&str>, cx: &mut Context<'_, Self>) {
-        let Some(id) = self.files.roots.first().map(|root| root.id) else {
-            return;
-        };
-        self.fold_root_tree((id, path), cx);
-    }
-
-    fn fold_root_tree(&mut self, (id, path): (RootId, Option<&str>), cx: &mut Context<'_, Self>) {
-        let Some(state) = self.files.state_for(id) else {
-            return;
-        };
-        let fold = if self
+    fn fold_root_tree(
+        &mut self,
+        (id, path): (RootId, Option<RelativePath>),
+        cx: &mut Context<'_, Self>,
+    ) {
+        let filtering = self
             .files
             .filters
-            .expand_matches(&self.tree_query.read(cx).value())
-        {
-            let expanded = FileTreeState::new(
-                state.hidden().clone(),
-                BTreeSet::new(),
-                (state.root_hidden(), false),
-            );
-            Tree::fold(&expanded, path)
-        } else {
-            Tree::fold(state, path)
-        };
+            .expand_matches(&self.tree_query.read(cx).value());
+        self.files.toggle_disclosure((id, path), filtering);
         self.files.filters.fold_matches = true;
-        self.files.install_root_visibility(id, fold);
         self.refresh_tree(cx);
         self.save_root_tree(id, cx);
     }
@@ -447,7 +440,7 @@ impl Tree {
 
     fn rows(
         &self,
-        collapsed: &BTreeSet<RelativePath>,
+        disclosure: &focus::Disclosure,
         (filters, query): (filters::Filters, &str),
     ) -> Vec<usize> {
         let matches =
@@ -463,7 +456,8 @@ impl Tree {
             if include {
                 rows.push(index);
             }
-            index = if !include || (!expand && node.directory && collapsed.contains(&node.path)) {
+            index = if !include || (!expand && node.directory && !disclosure.open(Some(&node.path)))
+            {
                 node.end
             } else {
                 index.saturating_add(1)
@@ -513,21 +507,39 @@ impl Tree {
         }
     }
 
-    pub(crate) fn fold(state: &FileTreeState, path: Option<&str>) -> FileTreeState {
-        let mut collapsed = state.collapsed().clone();
+    #[cfg(test)]
+    pub(crate) fn fold(&self, state: &FileTreeState, path: Option<&str>) -> FileTreeState {
+        let disclosure = focus::Disclosure::new(Arc::new(state.clone()), None);
+        let folder = path.and_then(|path| RelativePath::new(path).ok());
+        let open = !disclosure.open(folder.as_ref());
+        self.set_open(state, (folder, open))
+    }
+
+    fn set_open(
+        &self,
+        state: &FileTreeState,
+        (path, open): (Option<RelativePath>, bool),
+    ) -> FileTreeState {
+        let mut expanded = state.expanded().clone();
         let mut root = state.root_collapsed();
         if let Some(path) = path {
-            if let Ok(path) = RelativePath::new(path)
-                && !collapsed.remove(&path)
-            {
-                collapsed.insert(path);
+            if open {
+                // Вручную раскрытая ветка должна остаться доступной после смены фокуса.
+                root = false;
+                let mut next = self.by_path.get(path.as_str()).copied();
+                while let Some(node) = next.and_then(|id| self.nodes.get(id)) {
+                    expanded.insert(node.path.clone());
+                    next = node.parent;
+                }
+            } else {
+                expanded.remove(&path);
             }
         } else {
-            root = !root;
+            root = !open;
         }
         FileTreeState::new(
             state.hidden().clone(),
-            collapsed,
+            expanded,
             (state.root_hidden(), root),
         )
     }
@@ -539,7 +551,7 @@ impl RootFileTree {
         let Some(path) = path else {
             return FileTreeState::new(
                 BTreeSet::new(),
-                state.collapsed().clone(),
+                state.expanded().clone(),
                 (!show, state.root_collapsed()),
             );
         };
@@ -556,7 +568,7 @@ impl RootFileTree {
         hidden.retain(|entry| entry.as_str() == path || !is_inside(entry.as_str(), path));
         FileTreeState::new(
             hidden,
-            state.collapsed().clone(),
+            state.expanded().clone(),
             (false, state.root_collapsed()),
         )
     }
@@ -602,7 +614,8 @@ impl FileTree {
 #[cfg(test)]
 impl Tree {
     pub(crate) fn labels(&self, state: &FileTreeState, query: &str) -> Vec<&str> {
-        self.rows(state.collapsed(), (filters::Filters::default(), query))
+        let disclosure = focus::Disclosure::new(Arc::new(state.clone()), None);
+        self.rows(&disclosure, (filters::Filters::default(), query))
             .into_iter()
             .filter_map(|i| self.nodes.get(i))
             .map(Node::label)

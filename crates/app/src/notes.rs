@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
@@ -31,6 +31,9 @@ struct NoteContent {
     rows: usize,
 }
 
+type LinkKey = (NoteId, usize);
+type MeasuredLink = (LinkKey, Bounds<Pixels>);
+
 pub(crate) struct Notes {
     pub(crate) open: bool,
     filter: NoteFilter,
@@ -40,11 +43,13 @@ pub(crate) struct Notes {
     collapsed: BTreeSet<NoteId>,
     highlights: bool,
     content: BTreeMap<NoteId, NoteContent>,
-    hovered: Option<(NoteId, usize)>,
-    link_focus: Option<(NoteId, usize)>,
+    hovered: Option<LinkKey>,
+    curve_hover: Option<LinkKey>,
+    link_focus: Option<LinkKey>,
+    pinned: BTreeSet<LinkKey>,
     explanations: Vec<explanation::Explanation>,
     excerpt: Option<explanation::Hover>,
-    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    bounds: Rc<RefCell<Vec<MeasuredLink>>>,
     viewport: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
@@ -60,7 +65,9 @@ impl Default for Notes {
             highlights: true,
             content: BTreeMap::new(),
             hovered: None,
+            curve_hover: None,
             link_focus: None,
+            pinned: BTreeSet::new(),
             explanations: Vec::new(),
             excerpt: None,
             bounds: Rc::default(),
@@ -83,25 +90,46 @@ pub(crate) enum NoteAction {
     Highlights(bool),
     Focus(NoteId),
     Follow(NoteId, usize),
+    Pin(LinkKey),
+    FollowAndPin(LinkKey),
+    SelectLinks(NoteId),
+    ClearLinks(NoteId),
     Fit(NoteId, usize),
     Hover(NoteId, usize, bool),
 }
 
 impl Notes {
+    fn clear_links(&mut self, id: NoteId) {
+        self.pinned.retain(|key| key.0 != id);
+        self.curve_hover = self.curve_hover.filter(|key| key.0 != id);
+        self.hovered = self.hovered.filter(|key| key.0 != id);
+        self.link_focus = self.link_focus.filter(|key| key.0 != id);
+    }
+
     fn toggle_collapsed(&mut self, id: NoteId) {
         if !self.collapsed.remove(&id) {
             self.collapsed.insert(id);
+            self.clear_links(id);
         }
     }
 
     fn collapse_all(&mut self, collapse: bool, settings: Option<&WorkspaceSettings>) {
         self.collapsed.clear();
         if collapse && let Some(settings) = settings {
+            self.reset_panel_selection();
             self.collapsed.extend(settings.notes().iter().map(Note::id));
         }
     }
 
-    const fn reset_panel_selection(&mut self) {
+    fn toggle_pin(&mut self, key: LinkKey) {
+        if !self.pinned.remove(&key) {
+            self.pinned.insert(key);
+        }
+    }
+
+    fn reset_panel_selection(&mut self) {
+        self.pinned.clear();
+        self.curve_hover = None;
         self.hovered = None;
         self.link_focus = None;
         self.highlighted = None;
@@ -109,6 +137,15 @@ impl Notes {
 }
 
 impl CodeView {
+    pub(crate) fn dismiss_note_links(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if self.notes.pinned.is_empty() {
+            return false;
+        }
+        self.notes.reset_panel_selection();
+        cx.notify();
+        true
+    }
+
     pub(crate) fn toggle_notes(&mut self, cx: &mut Context<'_, Self>) {
         self.notes.open = !self.notes.open;
         if !self.notes.open {
@@ -119,6 +156,7 @@ impl CodeView {
 
     pub(crate) fn refresh_note_links(&mut self, cx: &mut Context<'_, Self>) {
         self.notes.hovered = None;
+        self.notes.curve_hover = None;
         self.notes.link_focus = None;
         self.notes.excerpt = None;
         self.notes.content = self
@@ -135,6 +173,13 @@ impl CodeView {
                 (note.id(), NoteContent { links, rows })
             })
             .collect();
+        let content = &self.notes.content;
+        self.notes.pinned.retain(|(id, index)| {
+            content
+                .get(id)
+                .and_then(|note| note.links.get(*index))
+                .is_some_and(|link| link.target.is_some())
+        });
         self.notes.explanations = self.index_explanations();
         if let Some(id) = self.notes.active
             && self.focus_note_by_id(id, cx).is_err()
@@ -215,7 +260,33 @@ impl CodeView {
     ) -> Result<(), String> {
         match action {
             NoteAction::Focus(id) => self.toggle_note_focus(id, cx),
+            NoteAction::ClearLinks(id) => {
+                self.notes.clear_links(id);
+                Ok(())
+            }
+            NoteAction::SelectLinks(id) => {
+                if let Some(content) = self.notes.content.get(&id) {
+                    self.notes.pinned.extend(
+                        content
+                            .links
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, link)| link.target.as_ref().map(|_| (id, index))),
+                    );
+                }
+                Ok(())
+            }
             NoteAction::Follow(id, index) => self.follow_note_target((id, index, false), cx),
+            NoteAction::Pin(key) => {
+                self.note_target(key)?;
+                self.notes.toggle_pin(key);
+                Ok(())
+            }
+            NoteAction::FollowAndPin(key) => {
+                self.follow_note_target((key.0, key.1, false), cx)?;
+                self.notes.toggle_pin(key);
+                Ok(())
+            }
             NoteAction::Fit(id, index) => self.follow_note_target((id, index, true), cx),
             NoteAction::Hover(id, index, enabled) => self.hover_note_link((id, index), enabled),
             action => self.note_panel_action(action, cx),
@@ -294,6 +365,9 @@ impl CodeView {
         self.runtime.persist(settings.clone())?;
         self.last_persisted = Some(settings.clone());
         self.settings = Some(settings);
+        if let Some(id) = result {
+            self.notes.clear_links(id);
+        }
         self.refresh_note_links(cx);
         if let Some(id) = result {
             self.notes.open = true;

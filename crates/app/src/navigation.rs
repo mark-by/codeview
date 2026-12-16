@@ -14,15 +14,13 @@ use super::commands::AppCommand;
 use super::shell::{CodeView, NavigationSection};
 
 impl CodeView {
-    pub(super) fn render_navigation(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    pub(super) fn render_navigation(&self, cx: &mut Context<'_, Self>) -> Div {
         let sidebar = v_flex()
-            .w(px(280.))
+            .w_full()
             .h_full()
             .flex_shrink_0()
             .gap_3()
             .p_3()
-            .border_r_1()
-            .border_color(cx.theme().border)
             .bg(cx.theme().sidebar);
         let sidebar = sidebar.when(
             !matches!(

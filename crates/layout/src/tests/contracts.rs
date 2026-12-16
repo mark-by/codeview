@@ -77,7 +77,6 @@ fn weighted_treemap_turns_strips_as_the_remaining_region_changes_shape() {
     )
     .unwrap();
 
-    // Координаты прямой пробы f2927 в docs/reverse/layout.md.
     for (id, expected) in ids.into_iter().zip([
         [0.0, 0.0, 6.0, 10.0],
         [6.0, 0.0, 4.0, 7.5],

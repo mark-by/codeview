@@ -306,7 +306,7 @@ impl<'a> EdgeFrame<'a> {
 const BACK_HANDLE: f32 = 480.0;
 const MAX_STROKE: f32 = 5.0;
 const ARROW_LENGTH: f32 = 8.0;
-// Минимальная длина читаемой стрелки CodeView, не порог Code Canvas.
+// Минимальная длина читаемой стрелки.
 const MIN_ARROW_LENGTH: f32 = 5.0;
 const MAX_MITER: f32 = 4.0;
 pub(crate) const EDGE_SCREEN_MARGIN: f32 = ARROW_LENGTH + MAX_MITER * MAX_STROKE * 0.5;

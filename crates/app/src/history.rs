@@ -12,9 +12,13 @@ use crate::{
 
 mod comparison;
 mod panel;
+mod picker;
 
 #[derive(Default)]
 pub(crate) struct History {
+    picker: Option<picker::Picker>,
+    pub(crate) live_branch: Option<git::picker::Branch>,
+    pub(crate) snapshot_commit: Option<Commit>,
     pub(crate) root: Option<RootId>,
     branch: Option<String>,
     branches: Vec<String>,
@@ -77,6 +81,17 @@ impl History {
     }
 
     pub(crate) fn label(&self) -> String {
+        if let Some(commit) = &self.snapshot_commit {
+            let hash = &commit.oid[..7];
+            let base = commit
+                .parent
+                .as_ref()
+                .map_or_else(|| "Empty tree".to_owned(), |_| format!("{hash}^"));
+            return format!("{base} → {hash}");
+        }
+        if let Some(branch) = &self.live_branch {
+            return format!("{} → Working tree", branch.name());
+        }
         self.comparison.as_ref().map_or_else(
             || "HEAD → Working tree".to_owned(),
             |(base, target)| format!("{} → {}", base.label(), target.label()),
@@ -89,20 +104,27 @@ impl History {
 }
 
 impl CodeView {
+    fn history_project(&self) -> Option<RootId> {
+        let repositories = &self.changes.data.repositories;
+        self.history
+            .root
+            .filter(|id| repositories.contains_key(id))
+            .or_else(|| {
+                self.settings
+                    .as_ref()?
+                    .roots()
+                    .iter()
+                    .find(|root| repositories.contains_key(&root.id()))
+                    .map(WorkspaceRoot::id)
+            })
+    }
+
     pub(crate) fn show_history(&mut self, cx: &mut Context<'_, Self>) {
         self.set_navigation(NavigationSection::History, cx);
         if self.history.busy || self.history.comparison.is_some() {
             return;
         }
-        let root = self.history.root.or_else(|| {
-            self.settings
-                .as_ref()?
-                .roots()
-                .iter()
-                .find(|root| self.changes.data.repositories.contains_key(&root.id()))
-                .map(WorkspaceRoot::id)
-        });
-        if let Some(root) = root {
+        if let Some(root) = self.history_project() {
             self.history_action(HistoryAction::Project(root), cx);
         }
     }
@@ -147,9 +169,11 @@ impl CodeView {
             }
             HistoryAction::Snapshot => {
                 let pair = self.history.sides();
-                self.start_comparison(pair, cx);
+                self.start_comparison(comparison::Selection::History(pair), cx);
             }
-            HistoryAction::Compare(base, target) => self.start_comparison((base, target), cx),
+            HistoryAction::Compare(base, target) => {
+                self.start_comparison(comparison::Selection::History((base, target)), cx);
+            }
             HistoryAction::Exit => self.exit_comparison(cx),
         }
         cx.notify();
@@ -212,6 +236,12 @@ impl CodeView {
         self.history.busy = false;
         self.history.dialog = None;
         self.history.selected.clear();
+        self.history.snapshot_commit = None;
+        if self.history.live_branch.take().is_some() {
+            self.prepared_revision = None;
+            self.subscribe_roots(cx);
+            return;
+        }
         if self.history.comparison.take().is_none() {
             return;
         }

@@ -3,10 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use codeview_canvas::{CanvasMode, CanvasStatus};
 use gpui_kit::{AppContext, AsyncApp, Context, PathPromptOptions, WeakEntity};
 
-use super::{
-    runtime::{OpenedWorkspace, prepare_snapshot},
-    shell::CodeView,
-};
+use super::{runtime::OpenedWorkspace, shell::CodeView, snapshot::prepare_live};
 
 impl CodeView {
     pub(super) fn pick_root(&mut self, window: &gpui_kit::Window, cx: &mut Context<'_, Self>) {
@@ -131,6 +128,7 @@ impl CodeView {
             return;
         };
         let mut snapshots = coordinator.subscribe();
+        let branch = self.history.live_branch.clone();
         self._snapshot_task = Some(cx.spawn(async move |view, cx| {
             let mut last_terminal = None;
             loop {
@@ -146,16 +144,18 @@ impl CodeView {
                     }
                 };
                 if prepare_snapshot_for_operation(&mut last_terminal, &snapshot) || prepare {
-                    let pending = snapshot.clone();
+                    let pending = Arc::clone(&snapshot);
+                    let base = branch.clone();
                     let prepared = cx
-                        .background_spawn(async move { prepare_snapshot(&pending) })
+                        .background_spawn(async move { prepare_live(&pending, base.as_ref()) })
                         .await;
-                    if {
+                    let stale = {
                         let latest = snapshots.borrow();
                         latest.root_revision() != snapshot.root_revision()
                             || !Arc::ptr_eq(latest.inventory(), snapshot.inventory())
                                 && !snapshot.inventory().is_empty()
-                    } {
+                    };
+                    if stale {
                         continue;
                     }
                     match view.update(cx, |view, cx| view.apply_prepared(prepared, cx)) {

@@ -1,4 +1,5 @@
 #!/bin/bash
+set +x
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -12,6 +13,30 @@ profile=${APPLE_NOTARY_PROFILE:-}
 if [[ -z "$identity" || ( "$identity" == - && -n "$profile" ) ]]; then
     echo "Укажите APPLE_SIGNING_IDENTITY. Для нотариального заверения нужен Developer ID Application." >&2
     exit 1
+fi
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+key_path=${CODEVIEW_SIGNING_KEY:-}
+unset CODEVIEW_SIGNING_KEY UPDATE_UPLOAD_TOKEN
+origin=https://updates.mark-by.ru
+if [[ ${1:-} == --publish || ${1:-} == --local ]]; then
+    keys="$HOME/.config/codeview"
+    key_path="$keys/codeview.key"
+    export CODEVIEW_UPDATE_ENDPOINT="$origin/api/desktop/updates/codeview/stable/{{target}}/{{arch}}/{{current_version}}"
+    CODEVIEW_UPDATE_PUBLIC_KEY=$(base64 -i "$keys/codeview.pub")
+    export CODEVIEW_UPDATE_PUBLIC_KEY
+    if [[ $1 == --publish && ! -s "$keys/upload-token" ]]; then
+        fail "Нет токена в $keys/upload-token."
+    fi
+fi
+endpoint=${CODEVIEW_UPDATE_ENDPOINT:-}
+public_key=${CODEVIEW_UPDATE_PUBLIC_KEY:-}
+if [[ -n "$endpoint$public_key$key_path" ]]; then
+    [[ $endpoint == https://?*/'{{target}}/{{arch}}/{{current_version}}' &&
+       $endpoint != *['?#@']* ]] || fail 'Нужен полный шаблон HTTPS в CODEVIEW_UPDATE_ENDPOINT.'
+    [[ -n "$public_key" && -f "$key_path" && -r "$key_path" ]] ||
+        fail 'Нужны CODEVIEW_UPDATE_PUBLIC_KEY и читаемый файл CODEVIEW_SIGNING_KEY.'
+    command -v minisign >/dev/null || fail 'Нужен minisign для проверки подписи обновления.'
 fi
 
 sign() {
@@ -37,7 +62,16 @@ make_icon() {
 }
 
 target=${CARGO_TARGET_DIR:-target}
-cargo build --locked --release --package codeview-app --bin codeview --target-dir "$target"
+# Разделитель Cargo сохраняет пробелы в путях. Более точные замены идут последними.
+flags=${RUSTFLAGS:-}
+flags=${CARGO_ENCODED_RUSTFLAGS-${flags// /$'\x1f'}}
+for mapping in "$HOME=/home" "${CARGO_HOME:-$HOME/.cargo}=/cargo" \
+    "${RUSTUP_HOME:-$HOME/.rustup}=/rustup" "$PWD=/codeview"; do
+    flags+="${flags:+$'\x1f'}--remap-path-prefix=$mapping"
+done
+# После смены workspace.package.version Cargo обновляет версии пакетов в Cargo.lock.
+RUSTC_WORKSPACE_WRAPPER="$PWD/packaging/macos/release-rustc.sh" \
+    CARGO_ENCODED_RUSTFLAGS="$flags" cargo build --release --package codeview-app --bin codeview --target-dir "$target"
 package=$(cargo pkgid --locked -p codeview-app)
 version=${package##*@}
 release="$target/release"
@@ -47,6 +81,16 @@ trap 'rm -rf "$work"' EXIT
 app="$work/image/CodeView.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$release/codeview" "$app/Contents/MacOS/CodeView"
+if LC_ALL=C /usr/bin/grep -aEq -e 'crates/[a-zA-Z0-9_-]+/src/[^[:space:]]*\.rs' -e '/Users/' "$app/Contents/MacOS/CodeView"; then
+    fail 'В бинарном файле остались пути к исходникам. Выпуск остановлен.'
+elif [[ $? != 1 ]]; then
+    fail 'Не удалось проверить пути к исходникам.'
+fi
+if LC_ALL=C /usr/bin/grep -aFq -e "$HOME/" -e "$PWD/" "$app/Contents/MacOS/CodeView"; then
+    fail 'В бинарном файле остались локальные пути. Выпуск остановлен.'
+elif [[ $? != 1 ]]; then
+    fail 'Не удалось проверить пути в бинарном файле.'
+fi
 make_icon
 
 plist="$app/Contents/Info.plist"
@@ -65,6 +109,7 @@ plutil -lint "$plist"
 sign "$app" --options runtime
 
 arch=$(lipo -archs "$app/Contents/MacOS/CodeView")
+[[ $arch == arm64 ]] || fail "Нужна сборка для Apple Silicon (arm64), получено: $arch."
 name="CodeView_${version}_${arch}.dmg"
 dmg="$work/$name"
 ln -s /Applications "$work/image/Applications"
@@ -79,6 +124,37 @@ if [[ -n "$profile" ]]; then
 fi
 hdiutil verify "$dmg"
 
+archive="$work/CodeView.app.tar.gz"
+if [[ -n "$key_path" ]]; then
+    COPYFILE_DISABLE=1 tar -czf "$archive" -C "$work/image" CodeView.app
+    comment="timestamp:$(date +%s)"$'\t'"version:$version"
+    minisign -S -s "$key_path" -t "$comment" -m "$archive" -x "$work/signature"
+    base64 -i "$work/signature" > "$archive.sig"
+    printf '%s' "$public_key" | base64 -D > "$work/update.pub"
+    base64 -D -i "$archive.sig" > "$work/update.sig"
+    minisign -Vq -p "$work/update.pub" -m "$archive" -x "$work/update.sig" ||
+        fail 'Подпись архива не соответствует CODEVIEW_UPDATE_PUBLIC_KEY.'
+    awk -F '\t' -v version="version:$version" '
+        NR == 3 && /^trusted comment: / && $NF == version { found=1 }
+        END { exit !found }
+    ' "$work/update.sig" || fail "Подпись не подтверждает версию $version."
+fi
+
+if [[ ${1:-} == --publish ]]; then
+    token=$(<"$keys/upload-token")
+    [[ $token =~ ^[A-Za-z0-9_-]+$ ]] || fail 'Неверный формат токена.'
+    status=$(printf 'Authorization: Bearer %s\n' "$token" |
+        curl -q -sS -H @- -o /dev/null -w '%{http_code}' \
+            -F "updater_artifact=@$archive" -F "signature=@$archive.sig" \
+            -F "extra_artifacts=@$dmg" --form-string "notes=CodeView $version" \
+            "$origin/api/admin/desktop/releases/codeview/stable/$version/darwin-aarch64")
+    case "$status" in
+        201) echo "Опубликован CodeView $version для Apple Silicon." ;;
+        409) fail "Версия $version уже опубликована. Измените workspace.package.version в Cargo.toml." ;;
+        *) fail "Сервер публикации вернул HTTP $status." ;;
+    esac
+fi
+
 # Заменяем предыдущую сборку только после проверки нового образа.
 mkdir -p "$bundle/macos" "$bundle/dmg"
 if [[ -e "$bundle/macos/CodeView.app" ]]; then
@@ -86,6 +162,10 @@ if [[ -e "$bundle/macos/CodeView.app" ]]; then
 fi
 mv "$app" "$bundle/macos/"
 mv "$dmg" "$bundle/dmg/"
+if [[ -n "$key_path" ]]; then
+    mv "$archive" "$archive.sig" "$bundle/macos/"
+    printf '%s\n' "$bundle/macos/CodeView.app.tar.gz" "$bundle/macos/CodeView.app.tar.gz.sig"
+fi
 if [[ "$identity" == - ]]; then
     echo "Приложение подписано ad hoc. Образ DMG без подписи. Apple не заверяла эту сборку."
 fi

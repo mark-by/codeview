@@ -3,6 +3,9 @@
 **/*.rs.bk
 .DS_Store
 docs
+!/docs/
+/docs/*
+!/docs/update-setup.md
 AGENTS.md
 coverage
 tools/

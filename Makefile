@@ -1,7 +1,11 @@
-# По умолчанию make release подписывает только приложение (ad hoc).
+# release публикует обновление, release-local только собирает и подписывает.
 # Для подписи сертификатом задайте APPLE_SIGNING_IDENTITY.
 # Чтобы отправить DMG в Apple, задайте также APPLE_NOTARY_PROFILE.
 # Укажите имя профиля notarytool из связки ключей.
-.PHONY: release
+.PHONY: release release-local
+.DEFAULT_GOAL := release-local
 release:
-	/bin/bash packaging/macos/release.sh
+	/bin/bash packaging/macos/release.sh --publish
+
+release-local:
+	/bin/bash packaging/macos/release.sh --local

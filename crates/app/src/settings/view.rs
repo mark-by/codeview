@@ -22,6 +22,7 @@ enum Section {
     Appearance,
     Shortcuts,
     Agent,
+    Updates,
 }
 
 impl Section {
@@ -45,6 +46,7 @@ impl Section {
                 AssetIconName::Keyboard,
             ),
             Self::Agent => ("settings-nav-agent", "Agent & MCP", AssetIconName::Server),
+            Self::Updates => ("settings-nav-updates", "Updates", AssetIconName::RefreshCw),
         }
     }
 
@@ -147,6 +149,7 @@ impl SettingsView {
                     Section::Appearance,
                     Section::Shortcuts,
                     Section::Agent,
+                    Section::Updates,
                 ]
                 .into_iter()
                 .map(|section| self.navigation_button((section, narrow), cx)),
@@ -199,6 +202,7 @@ impl SettingsView {
                 }
                 Section::Indexing => v_flex().flex_1().min_h_0().children(self.indexing.clone()),
                 Section::Appearance => view.appearance_controls(&owner, cx),
+                Section::Updates => view.update_controls(&owner, cx),
                 Section::Shortcuts => v_flex()
                     .flex_1()
                     .min_h_0()
@@ -228,6 +232,7 @@ impl SettingsView {
                         Section::Appearance => "Appearance",
                         Section::Shortcuts => "Keyboard shortcuts",
                         Section::Agent => "Agent & MCP",
+                        Section::Updates => "Updates",
                     }),
             )
             .children(section);

@@ -8,19 +8,54 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(unix)]
+mod native;
+#[cfg(unix)]
 mod npm;
+#[cfg(unix)]
+mod process;
+mod sdk;
+pub(crate) use sdk::Dotnet;
 #[cfg(all(test, unix))]
 mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Package {
+    CSharp,
+    Go,
+    Rust,
+    TypeScript,
     Pyright,
     Basedpyright,
 }
 
 impl Package {
+    pub(crate) const fn choices(language: codeview_lsp::Language) -> &'static [Self] {
+        use codeview_lsp::Language;
+        match language {
+            Language::CSharp => &[Self::CSharp],
+            Language::Go => &[Self::Go],
+            Language::Rust if cfg!(target_os = "macos") => &[Self::Rust],
+            Language::TypeScript | Language::JavaScript => &[Self::TypeScript],
+            Language::Python => &[Self::Pyright, Self::Basedpyright],
+            _ => &[],
+        }
+    }
+
+    pub(crate) const fn source(self) -> &'static str {
+        match self {
+            Self::CSharp => "NuGet",
+            Self::Go => "Go",
+            Self::Rust => "rustup",
+            Self::TypeScript | Self::Pyright | Self::Basedpyright => "npm",
+        }
+    }
+
     pub(crate) const fn name(self) -> &'static str {
         match self {
+            Self::CSharp => "csharp-ls",
+            Self::Go => "gopls",
+            Self::Rust => "rust-analyzer",
+            Self::TypeScript => "typescript-language-server",
             Self::Pyright => "pyright",
             Self::Basedpyright => "basedpyright",
         }
@@ -28,14 +63,23 @@ impl Package {
 
     pub(crate) const fn executable(self) -> &'static str {
         match self {
+            Self::CSharp | Self::Go | Self::Rust | Self::TypeScript => self.name(),
             Self::Pyright => "pyright-langserver",
             Self::Basedpyright => "basedpyright-langserver",
         }
     }
 
     // dist.integrity из https://registry.npmjs.org/<имя>/<версия>, SHA-512 в hex.
-    const fn release(self) -> (&'static str, &'static str) {
-        match self {
+    const fn npm_release(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Self::CSharp | Self::Go | Self::Rust => return None,
+            Self::TypeScript => (
+                "4.3.4",
+                concat!(
+                    "d294387df01aaec7f5d15c05872cb2a8d261b83778afa7f8752b10377f1675b4",
+                    "37595c6a8b4f29fdb23ffefd559ce57909255de0078e518fe37c96217874d03d"
+                ),
+            ),
             Self::Pyright => (
                 "1.1.407",
                 concat!(
@@ -50,7 +94,7 @@ impl Package {
                     "4751072e3cd5332f20b13f678d8ee3ed05ac34d42eba09e19a3633929cf38548"
                 ),
             ),
-        }
+        })
     }
 }
 
@@ -62,18 +106,37 @@ pub(crate) enum Stage {
 }
 
 pub(crate) async fn install(
-    target: (Package, PathBuf),
+    (package, support, dotnet): (Package, PathBuf, Option<&Path>),
     cancel: CancellationToken,
     progress: watch::Sender<Stage>,
 ) -> Result<PathBuf> {
-    let (_, sha512) = target.0.release();
+    let Some((_, sha512)) = package.npm_release() else {
+        #[cfg(unix)]
+        return native::install((package, support, dotnet), cancel, progress).await;
+        #[cfg(not(unix))]
+        anyhow::bail!("Managed installation requires Unix");
+    };
     let installer = Installer {
         npm: Path::new("npm"),
         sha512,
         cancel,
         progress,
     };
-    installer.run(target).await
+    installer.run((package, support)).await
+}
+
+async fn package_root(support: &Path, package: Package) -> Result<PathBuf> {
+    ensure!(
+        support.is_absolute(),
+        "Нужен абсолютный путь к данным CodeView"
+    );
+    let servers = support.join("servers");
+    let root = servers.join(package.name());
+    for directory in [&servers, &root] {
+        fs::create_dir_all(directory).await?;
+        require_directory(directory).await?;
+    }
+    Ok(root)
 }
 
 struct Installer<'a> {
@@ -91,18 +154,8 @@ impl Installer<'_> {
 
     async fn run(&self, (package, support): (Package, PathBuf)) -> Result<PathBuf> {
         self.check_cancelled()?;
-        ensure!(
-            support.is_absolute(),
-            "Нужен абсолютный путь к данным CodeView"
-        );
-        let name = package.name();
-        let (version, _) = package.release();
-        let servers = support.join("servers");
-        let root = servers.join(name);
-        for directory in [&servers, &root] {
-            fs::create_dir_all(directory).await?;
-            require_directory(directory).await?;
-        }
+        let (version, _) = package.npm_release().context("Expected an npm package")?;
+        let root = package_root(&support, package).await?;
         let release = root.join(version);
         if fs::try_exists(&release).await? {
             self.progress.send_replace(Stage::Verify);
@@ -119,33 +172,33 @@ impl Installer<'_> {
 
     async fn prepare(&self, package: Package, staging: &Path) -> Result<PathBuf> {
         let name = package.name();
-        let (version, _) = package.release();
-        let archive = format!("{name}-{version}.tgz");
-        let url = format!("https://registry.npmjs.org/{name}/-/{archive}");
+        let (version, _) = package.npm_release().context("Expected an npm package")?;
         self.progress.send_replace(Stage::Download);
         fs::write(staging.join("package.json"), br#"{"private":true}"#).await?;
-        self.npm(staging, &["pack", &url])
-            .await
-            .context("Ошибка загрузки из npm")?;
-        tokio::select! {
-            () = self.cancel.cancelled() => anyhow::bail!("Установка отменена"),
-            result = check_archive(staging.join(&archive), self.sha512) => result?,
+        let archive = self.download(staging, (name, version, self.sha512)).await?;
+        let mut args = vec![
+            "install",
+            "--offline",
+            "--omit=optional",
+            "--no-save",
+            &archive,
+        ];
+        let typescript;
+        if package == Package::TypeScript {
+            let hash = concat!(
+                "8e5d6f6733c38a72ebf5e52ddc9feded5e8580d130f508ef04f772b33f4a7d00",
+                "c3e357d0ac2d98e2f290762694a454f86d795bd511e12e9a7cc2d9ba3394e04b"
+            );
+            typescript = self
+                .download(staging, ("typescript", "5.9.3", hash))
+                .await?;
+            args.push(&typescript);
         }
 
         self.progress.send_replace(Stage::Install);
-        let local = format!("./{archive}");
-        self.npm(
-            staging,
-            &[
-                "install",
-                "--offline",
-                "--omit=optional",
-                "--no-save",
-                &local,
-            ],
-        )
-        .await
-        .context("Ошибка установки пакета npm")?;
+        self.npm(staging, &args)
+            .await
+            .context("Ошибка установки пакета npm")?;
 
         self.progress.send_replace(Stage::Verify);
         let modules = staging.join("node_modules");
@@ -161,6 +214,23 @@ impl Installer<'_> {
             },
         }
         verify(package, &release).await
+    }
+
+    async fn download(
+        &self,
+        staging: &Path,
+        (name, version, hash): (&str, &str, &str),
+    ) -> Result<String> {
+        let archive = format!("{name}-{version}.tgz");
+        let url = format!("https://registry.npmjs.org/{name}/-/{archive}");
+        self.npm(staging, &["pack", &url])
+            .await
+            .context("Ошибка загрузки из npm")?;
+        tokio::select! {
+            () = self.cancel.cancelled() => anyhow::bail!("Установка отменена"),
+            result = check_archive(staging.join(&archive), hash) => result?,
+        }
+        Ok(format!("./{archive}"))
     }
 
     #[cfg(not(unix))]
@@ -202,10 +272,13 @@ async fn verify(package: Package, modules: &Path) -> Result<PathBuf> {
     let entry = fs::canonicalize(&executable)
         .await
         .context("Не найден исполняемый файл сервера")?;
-    let expected = fs::canonicalize(modules)
-        .await?
-        .join(package.name())
-        .join("langserver.index.js");
+    let expected = fs::canonicalize(modules).await?.join(package.name()).join(
+        if package == Package::TypeScript {
+            "lib/cli.mjs"
+        } else {
+            "langserver.index.js"
+        },
+    );
     ensure!(entry == expected, "Ссылка указывает за пределы пакета npm");
     let metadata = fs::metadata(entry).await?;
     ensure!(metadata.is_file(), "Путь сервера не указывает на файл");

@@ -3,15 +3,19 @@ use gpui_kit::component::{ActiveTheme, Sizable as _, StyledExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+mod panels;
+
 use super::commands::AppCommand;
 use super::shell::{
     CodeView, FocusSearch, OpenCommandPalette, OpenSettings, SHELL_KEY_CONTEXT, ShowFindInCode,
     ShowFindInFile, ShowLocalFiles, ShowSymbols, TogglePanels,
 };
+use panels::Side;
 
 impl Render for CodeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.trace_workspace("render", cx);
+        let widths = self.panel_layout(window);
         div()
             .track_focus(&self.focus_handle)
             .key_context(SHELL_KEY_CONTEXT)
@@ -110,12 +114,16 @@ impl Render for CodeView {
                     root.child(
                         h_flex()
                             .relative()
+                            .on_drag_move(cx.listener(|view, event, window, cx| {
+                                view.resize_panel(event, (window, cx));
+                            }))
                             .items_stretch()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
                             .when(self.left_visible, |element| {
-                                element.child(self.render_navigation(cx))
+                                let navigation = self.render_navigation(cx);
+                                element.child(Side::Files.panel((widths.left, navigation), cx))
                             })
                             .child(
                                 div()
@@ -142,7 +150,10 @@ impl Render for CodeView {
                                         canvas.child(symbol_progress(cx))
                                     }),
                             )
-                            .when(self.notes.open, |body| body.child(self.notes_panel(cx)))
+                            .when(self.notes.open, |body| {
+                                let notes = self.notes_panel(cx);
+                                body.child(Side::Notes.panel((widths.right, notes), cx))
+                            })
                             .children(self.note_connector(cx)),
                     )
                 }

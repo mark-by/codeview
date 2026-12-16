@@ -5,24 +5,47 @@ use serde::{Deserialize, Serialize};
 
 /// Видимость путей и состояние папок в дереве файлов левой панели.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredFileTree")]
 pub struct FileTreeState {
     hidden: BTreeSet<RelativePath>,
-    collapsed: BTreeSet<RelativePath>,
+    expanded: BTreeSet<RelativePath>,
     root_hidden: bool,
     root_collapsed: bool,
+}
+
+#[derive(Deserialize)]
+struct StoredFileTree {
+    hidden: BTreeSet<RelativePath>,
+    #[serde(default)]
+    expanded: BTreeSet<RelativePath>,
+    // Проверяем старые пути. По списку закрытых папок нельзя восстановить явные раскрытия.
+    #[serde(default, rename = "collapsed")]
+    _collapsed: BTreeSet<RelativePath>,
+    root_hidden: bool,
+    root_collapsed: bool,
+}
+
+impl From<StoredFileTree> for FileTreeState {
+    fn from(tree: StoredFileTree) -> Self {
+        Self::new(
+            tree.hidden,
+            tree.expanded,
+            (tree.root_hidden, tree.root_collapsed),
+        )
+    }
 }
 
 impl FileTreeState {
     /// Создаёт состояние дерева. Флаги `root` указывают, скрыт ли корень и свёрнут ли он.
     pub const fn new(
         hidden: BTreeSet<RelativePath>,
-        collapsed: BTreeSet<RelativePath>,
+        expanded: BTreeSet<RelativePath>,
         root: (bool, bool),
     ) -> Self {
         let (root_hidden, root_collapsed) = root;
         Self {
             hidden,
-            collapsed,
+            expanded,
             root_hidden,
             root_collapsed,
         }
@@ -33,9 +56,9 @@ impl FileTreeState {
         &self.hidden
     }
 
-    /// Возвращает пути свёрнутых папок.
-    pub const fn collapsed(&self) -> &BTreeSet<RelativePath> {
-        &self.collapsed
+    /// Возвращает папки, которые пользователь раскрыл в дереве.
+    pub const fn expanded(&self) -> &BTreeSet<RelativePath> {
+        &self.expanded
     }
 
     /// Показывает, скрыт ли корень проекта.

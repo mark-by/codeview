@@ -102,7 +102,7 @@ fn workspace_settings_round_trip_preserves_durable_state() {
 
 #[test]
 fn file_tree_survives_restart_with_independent_root_flags() {
-    // В дереве свёрнута папка, которая раскрыта на холсте.
+    // Раскрытие в дереве не зависит от состояния холста.
     let fixture = Fixture::new();
     let mut settings = sample_settings(&fixture);
     settings.set_skip_gitignore(false);
@@ -110,9 +110,9 @@ fn file_tree_survives_restart_with_independent_root_flags() {
         RelativePath::new("src/main.rs").unwrap(),
         RelativePath::new("vendor").unwrap(),
     ]);
-    let collapsed = BTreeSet::from([RelativePath::new("src/domain").unwrap()]);
+    let expanded = BTreeSet::from([RelativePath::new("src/domain").unwrap()]);
     for root in [(true, false), (false, true)] {
-        settings.set_file_tree(FileTreeState::new(hidden.clone(), collapsed.clone(), root));
+        settings.set_file_tree(FileTreeState::new(hidden.clone(), expanded.clone(), root));
 
         // Закрываем соединение после записи и открываем базу заново.
         WorkspaceStore::open(&fixture.directories)
@@ -128,7 +128,7 @@ fn file_tree_survives_restart_with_independent_root_flags() {
         // Состояния корня и дочерних путей не зависят друг от друга.
         let tree = loaded.file_tree();
         assert_eq!(tree.hidden(), &hidden);
-        assert_eq!(tree.collapsed(), &collapsed);
+        assert_eq!(tree.expanded(), &expanded);
         assert_eq!((tree.root_hidden(), tree.root_collapsed()), root);
         assert_eq!(loaded, settings);
     }
@@ -145,13 +145,32 @@ fn legacy_workspace_defaults_only_the_file_tree() {
     // Читаем настройки в старом формате.
     let loaded: WorkspaceSettings = serde_json::from_value(legacy).unwrap();
 
-    // Как и в новом проекте, все пути видны и все папки раскрыты.
+    // Все пути видны на холсте. В дереве раскрыт только корень.
     assert_eq!(loaded, expected);
     let tree = loaded.file_tree();
     assert!(tree.hidden().is_empty());
-    assert!(tree.collapsed().is_empty());
+    assert!(tree.expanded().is_empty());
     assert!(!tree.root_hidden());
     assert!(!tree.root_collapsed());
+}
+
+#[test]
+fn legacy_collapsed_paths_do_not_become_explicit_expansions() {
+    let tree: FileTreeState = serde_json::from_value(serde_json::json!({
+        "hidden": ["src/private.rs"],
+        "collapsed": ["src"],
+        "root_hidden": false,
+        "root_collapsed": true
+    }))
+    .expect("старые настройки дерева");
+
+    assert!(tree.expanded().is_empty());
+    assert!(tree.root_collapsed());
+    assert!(!tree.root_hidden());
+    assert_eq!(
+        tree.hidden(),
+        &BTreeSet::from([RelativePath::new("src/private.rs").unwrap()])
+    );
 }
 
 #[test]
@@ -161,9 +180,13 @@ fn file_tree_rejects_invalid_paths_in_workspace() {
     let store = WorkspaceStore::open(&fixture.directories).unwrap();
     let connection = Connection::open(fixture.directories.workspace_database_path()).unwrap();
     let mut json = serde_json::to_value(sample_settings(&fixture)).unwrap();
-    for (field, path) in [("hidden", "../outside.rs"), ("collapsed", "/absolute")] {
+    for (field, path) in [
+        ("hidden", "../outside.rs"),
+        ("collapsed", "/absolute"),
+        ("expanded", "/absolute"),
+    ] {
         let mut tree = serde_json::json!({
-            "hidden": [], "collapsed": [], "root_hidden": false, "root_collapsed": false
+            "hidden": [], "collapsed": [], "expanded": [], "root_hidden": false, "root_collapsed": false
         });
         *tree.get_mut(field).unwrap() = serde_json::json!([path]);
         *json.get_mut("file_tree").unwrap() = tree;

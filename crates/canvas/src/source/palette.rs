@@ -2,7 +2,6 @@ use gpui_kit::{Hsla, Rgba};
 
 use super::SyntaxClass;
 
-// Значения f32 из uniform `code-look`; см. docs/reverse/syntax-color.md.
 const COLORS: [[f32; 3]; 10] = [
     [0.788, 0.820, 0.851],
     [1.000, 0.482, 0.447],
