@@ -54,15 +54,12 @@ pub(super) fn render(view: &CanvasView, window: &Window, cx: &Context<'_, Canvas
                     let text = div().flex().children(parts.enumerate().map(|(i, part)| {
                         folder_target(div().child(part.to_owned()), (folder, count - i - 1), cx)
                     }));
-                    folder_target(
-                        label.bg(theme.secondary).child(render_label(
-                            node,
-                            (text, view.diff_visible()),
-                            cx,
-                        )),
-                        (folder, count),
+                    let header = label.bg(theme.secondary).child(render_label(
+                        node,
+                        (text, view.diff_visible()),
                         cx,
-                    )
+                    ));
+                    header.child(folder_toggle(folder, node.is_collapsed(), cx))
                 }
                 NodeId::File(_) => label
                     .h(px(bounds.height()))
@@ -77,6 +74,35 @@ pub(super) fn render(view: &CanvasView, window: &Window, cx: &Context<'_, Canvas
         },
     )
     .collect()
+}
+
+fn folder_toggle(
+    folder: &FolderId,
+    collapsed: bool,
+    cx: &Context<'_, CanvasView>,
+) -> impl IntoElement + 'static {
+    let folder = folder.clone();
+    let path = folder.path().as_str();
+    let action = if collapsed { "Expand" } else { "Collapse" };
+    div()
+        .id(SharedString::from(format!(
+            "folder-toggle:{}:{path}",
+            folder.root().as_uuid()
+        )))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(format!("{action} {path}"))
+        .absolute()
+        .top_0()
+        .left_0()
+        .size(rems(HEADER_REMS))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(cx.listener(move |canvas, _, _, cx| {
+            if canvas.state().tool() == CanvasTool::Select {
+                canvas.toggle_folder(folder.clone(), cx);
+            }
+        }))
 }
 
 // Рамки одиночной цепочки совпадают. Сегменты нарисованной подписи

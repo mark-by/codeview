@@ -263,6 +263,35 @@ fn location(file: &FileId, start: usize, len: usize) -> Location {
 }
 
 #[test]
+fn folder_chevron_opens_on_one_click_and_retains_overview_fit() {
+    let Fixture {
+        scene, state, src, ..
+    } = fixture(CanvasMode::Graph, false);
+    let (mut app, handle, view) = open_canvas(scene, state);
+    app.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let id = NodeId::Folder(src.clone());
+        let folder = view
+            .read(cx)
+            .snapshot()
+            .unwrap()
+            .nodes()
+            .iter()
+            .find(|node| node.id() == &id)
+            .unwrap()
+            .bounds();
+        let chevron = CanvasPoint::new(folder.origin().x() + 14., folder.origin().y() - 12.);
+        let toggle = format!("folder-toggle:{}:src", src.root().as_uuid());
+        assert!(window.find(toggle).visible());
+        click(window, cx, chevron, Modifiers::default());
+        let canvas = view.read(cx);
+        assert!(canvas.state().expansion().is_expanded(&src));
+        assert!(canvas.is_fitted());
+    })
+    .unwrap();
+}
+
+#[test]
 fn navigation_reaches_last_column_and_paints_the_original_logical_row() {
     let text = format!("{}needle", "x\n".repeat(12_000));
     let (scene, state, ids) = crate::tests::layout::graph_scene([

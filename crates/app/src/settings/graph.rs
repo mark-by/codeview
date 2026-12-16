@@ -118,7 +118,7 @@ impl CodeView {
                     .files()
                     .keys()
                     .chain(tree.into_iter().flat_map(|inventory| inventory.keys())),
-                SnapshotExpansion::Fresh,
+                SnapshotExpansion::All,
             );
             canvas.fit_all(cx);
         });

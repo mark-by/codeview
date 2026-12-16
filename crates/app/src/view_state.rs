@@ -147,6 +147,7 @@ impl CodeView {
 pub(super) enum SnapshotExpansion<'a> {
     Retain,
     Fresh,
+    All,
     Restore(&'a WorkspaceSettings),
 }
 
@@ -166,45 +167,71 @@ pub(super) fn apply_snapshot_expansion<'a>(
     policy: SnapshotExpansion<'_>,
 ) {
     match policy {
-        SnapshotExpansion::Retain => return,
-        SnapshotExpansion::Fresh => {}
+        SnapshotExpansion::Retain => {}
+        SnapshotExpansion::Fresh => {
+            expansion.clear();
+            for file in files {
+                expand_file(expansion, file);
+            }
+        }
+        SnapshotExpansion::All => {
+            expansion.clear();
+            for file in files {
+                expand_paths(expansion, parent_paths(file));
+            }
+        }
         SnapshotExpansion::Restore(settings) => {
             expansion.clear();
-            let mut unsaved = std::collections::BTreeSet::new();
-            for (root, saved) in settings.expansions() {
-                if let Some(saved) = saved {
-                    for path in saved.paths() {
-                        expansion.expand(FolderId::new(root, path.clone()));
-                    }
-                } else {
-                    unsaved.insert(root);
-                }
-            }
-            if !unsaved.is_empty() {
-                for file in files.filter(|file| unsaved.contains(&file.root())) {
-                    expand_file(expansion, file);
-                }
-            }
-            return;
+            restore_expansion(expansion, files, settings);
         }
     }
-    expansion.clear();
-    for file in files {
-        expand_file(expansion, file);
+}
+
+fn restore_expansion<'a>(
+    expansion: &mut ExpansionState,
+    files: impl Iterator<Item = &'a FileId>,
+    settings: &WorkspaceSettings,
+) {
+    let mut unsaved = std::collections::BTreeSet::new();
+    for (root, saved) in settings.expansions() {
+        if let Some(saved) = saved {
+            expand_paths(
+                expansion,
+                saved.paths().map(|path| FolderId::new(root, path.clone())),
+            );
+        } else {
+            unsaved.insert(root);
+        }
+    }
+    if !unsaved.is_empty() {
+        for file in files.filter(|file| unsaved.contains(&file.root())) {
+            expand_file(expansion, file);
+        }
     }
 }
 
 pub(crate) fn expand_file(expansion: &mut ExpansionState, file: &FileId) {
-    for path in parent_paths(file.path()) {
-        expansion.expand(FolderId::new(file.root(), path));
+    let paths = parent_paths(file).filter(|folder| {
+        !matches!(
+            folder.path().as_str().rsplit('/').next(),
+            Some("vendor" | "node_modules")
+        )
+    });
+    expand_paths(expansion, paths);
+}
+
+fn expand_paths(expansion: &mut ExpansionState, folders: impl Iterator<Item = FolderId>) {
+    for folder in folders {
+        expansion.expand(folder);
     }
 }
 
-fn parent_paths(path: &RelativePath) -> Vec<RelativePath> {
+fn parent_paths(file: &FileId) -> impl Iterator<Item = FolderId> {
+    let path = file.path();
     path.as_str()
         .match_indices('/')
-        .filter_map(|(end, _)| RelativePath::new(path.as_str().get(..end)?).ok())
-        .collect()
+        .filter_map(move |(end, _)| RelativePath::new(path.as_str().get(..end)?).ok())
+        .map(|path| FolderId::new(file.root(), path))
 }
 
 fn save_expansion(settings: &mut WorkspaceSettings, expansion: &ExpansionState) {

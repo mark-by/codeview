@@ -256,8 +256,15 @@ impl CanvasView {
 
     /// Раскрывает или сворачивает папку и обновляет холст.
     pub fn toggle_folder(&mut self, folder: FolderId, cx: &mut Context<'_, Self>) {
+        let keep_fit = self.is_fitted();
         self.state.expansion_mut().toggle(folder);
         self.refresh(cx);
+        if keep_fit && let Some(scene) = &self.scene {
+            self.state
+                .camera_mut()
+                .fit_to(scene.snapshot().content(), self.viewport);
+            self.refresh(cx);
+        }
     }
 }
 
