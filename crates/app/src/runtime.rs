@@ -165,6 +165,15 @@ impl WorkspaceRuntime {
         }
     }
 
+    pub(crate) fn write_barrier(&self) -> Result<oneshot::Receiver<()>, String> {
+        let (barrier, written) = oneshot::channel();
+        self.settings_writer
+            .as_ref()
+            .map_err(Clone::clone)?
+            .send(SettingsWrite::Barrier(barrier))?;
+        Ok(written)
+    }
+
     pub(crate) fn open(
         &self,
         root: Option<PathBuf>,
@@ -172,11 +181,7 @@ impl WorkspaceRuntime {
         let runtime = self.runtime.as_ref().map_err(Clone::clone)?;
         let directories = self.directories.clone();
         let (sender, receiver) = oneshot::channel();
-        let (barrier, written) = oneshot::channel();
-        self.settings_writer
-            .as_ref()
-            .map_err(Clone::clone)?
-            .send(SettingsWrite::Barrier(barrier))?;
+        let written = self.write_barrier()?;
         runtime.spawn(async move {
             let result = match written.await {
                 Ok(()) => open_workspace(root, directories).await,
@@ -230,24 +235,28 @@ pub(super) async fn open_workspace(
     root: Option<PathBuf>,
     directories: AppDirectories,
 ) -> anyhow::Result<Option<OpenedWorkspace>> {
-    let saved = load_settings(&directories)?;
-    let Some(root) = root.or_else(|| saved.as_ref().map(|value| value.root().path().to_owned()))
-    else {
-        return Ok(None);
-    };
-    let root = root.canonicalize()?;
-    let saved = saved.filter(|settings| settings.root().path() == root);
-    let previously_saved = saved.is_some();
-    let settings = match saved {
-        Some(settings) => settings,
-        None => WorkspaceSettings::new(codeview_persistence::WorkspaceRoot::new(
-            codeview_model::RootId::new(),
-            root,
-        )?),
+    let store = WorkspaceStore::open(&directories)?;
+    let (settings, previously_saved) = match root {
+        Some(path) => {
+            let path = path.canonicalize()?;
+            if let Some(settings) = store.load_for_folder(&path)? {
+                (settings, true)
+            } else {
+                let id = codeview_model::RootId::new();
+                let root = codeview_persistence::WorkspaceRoot::new(id, path)?;
+                let mut settings = WorkspaceSettings::new(root);
+                store.restore_project_trees(&mut settings)?;
+                (settings, false)
+            }
+        }
+        None => match store.load()? {
+            Some(settings) => (settings, true),
+            None => return Ok(None),
+        },
     };
     let opened = start_workspace(settings, &directories, previously_saved).await?;
     if !previously_saved {
-        WorkspaceStore::open(&directories)?.save(&opened.settings)?;
+        store.save(&opened.settings)?;
     }
     Ok(Some(opened))
 }
@@ -310,10 +319,6 @@ pub(super) async fn start_root(
         servers,
         lsp,
     })
-}
-
-fn load_settings(directories: &AppDirectories) -> anyhow::Result<Option<WorkspaceSettings>> {
-    Ok(WorkspaceStore::open(directories)?.load()?)
 }
 
 async fn discover_servers(lsp: &LspWorkspace) -> anyhow::Result<BTreeMap<Language, ServerState>> {

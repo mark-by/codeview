@@ -9,10 +9,10 @@ use super::{
 async fn invalid_headers_reject_initialize_before_creating_a_session() -> Result<()> {
     let (server, events) = start()?;
     for (name, value, status) in [
-        ("Authorization", None, 401),
-        ("Authorization", Some("Bearer wrong"), 401),
         ("Host", Some("example.org"), 403),
+        ("Host", None, 403),
         ("Origin", Some("https://example.org"), 403),
+        ("Origin", Some("null"), 403),
         ("Content-Type", Some("text/plain"), 415),
         ("Accept", Some("application/json"), 406),
         ("Accept", Some("text/event-stream"), 406),
@@ -28,9 +28,6 @@ async fn invalid_headers_reject_initialize_before_creating_a_session() -> Result
 
         let response = request.expect_status(status).await?;
 
-        if status == 401 {
-            assert_eq!(response.header("WWW-Authenticate"), Some("Bearer"));
-        }
         assert!(response.header(SESSION).is_none());
         assert!(events.is_empty() && !events.is_closed());
     }

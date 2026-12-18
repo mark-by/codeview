@@ -9,7 +9,10 @@ mod roots;
 mod saved_views;
 mod workspace_file;
 
-use crate::{Camera, ExpansionState, FileTreeState, PanelStates, RootPathError, WorkspaceFilters};
+use crate::{
+    Camera, ExpansionState, FileTreeState, PanelStates, PersistenceError, RootPathError,
+    WorkspaceFilters,
+};
 use notes::Notes;
 pub use notes::{Note, NoteId, NoteSource};
 pub use roots::RootOptions;
@@ -32,6 +35,16 @@ struct WorkspaceRootParts {
 }
 
 impl WorkspaceRoot {
+    pub(crate) fn identity_path(path: &Path) -> Result<PathBuf, PersistenceError> {
+        match path.canonicalize() {
+            Ok(path) if path.is_dir() => Ok(path),
+            Ok(_) => Err(PersistenceError::WorkspaceData("корень не является папкой")),
+            // Сохранённая папка может находиться на отключённом диске.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path.to_owned()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Создаёт корень с абсолютным путём.
     ///
     /// # Errors

@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use codeview_canvas::CanvasVisibility;
-use codeview_persistence::FileTreeState;
 use gpui_kit::{Context, base::CheckboxState};
 
 use super::{CodeView, FileTree, RootFileTree, Tree};
@@ -10,59 +9,54 @@ use super::{CodeView, FileTree, RootFileTree, Tree};
 pub(super) struct HiddenCounts(HashMap<Option<usize>, usize>);
 
 impl Tree {
-    pub(super) fn count_hidden(
-        &self,
-        state: &FileTreeState,
-        visibility: &CanvasVisibility,
-    ) -> HiddenCounts {
+    pub(super) fn count_hidden(&self, visibility: &CanvasVisibility) -> HiddenCounts {
         let mut counts = HiddenCounts::default();
-        if state.root_hidden() || state.hidden().is_empty() {
-            return counts;
-        }
-        for path in state.hidden() {
-            let Some(&id) = self.by_path.get(path.as_str()) else {
+        for (path, hidden) in visibility.path_rules() {
+            let Some(node) = self.by_path.get(path).and_then(|id| self.nodes.get(*id)) else {
                 continue;
             };
-            if path
-                .as_str()
-                .rsplit_once('/')
-                .is_some_and(|(parent, _)| visibility.hides(parent))
-            {
+            let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+            if visibility.hides(parent) == hidden {
                 continue;
             }
-            counts.add_branch(self, id);
+            // Сначала обрабатываем родителей. До первого исключения вся ветка
+            // наследует одно правило, противоположное новому.
+            let mut ancestor = node.parent;
+            loop {
+                let folder = ancestor.and_then(|id| self.nodes.get(id));
+                let total = folder.map_or(self.files, |folder| folder.files);
+                let count = counts
+                    .0
+                    .entry(ancestor)
+                    .or_insert(if hidden { 0 } else { total });
+                *count = if hidden {
+                    count.saturating_add(node.files)
+                } else {
+                    count.saturating_sub(node.files)
+                };
+                let Some(folder) = folder else { break };
+                ancestor = folder.parent;
+            }
         }
         counts
     }
 }
 
-impl HiddenCounts {
-    fn add_branch(&mut self, tree: &Tree, id: usize) {
-        let Some(node) = tree.nodes.get(id) else {
-            return;
-        };
-        let mut parent = node.parent;
-        loop {
-            let count = self.0.entry(parent).or_default();
-            *count = count.saturating_add(node.files);
-            let Some(ancestor) = parent.and_then(|id| tree.nodes.get(id)) else {
-                break;
-            };
-            parent = ancestor.parent;
-        }
-    }
-}
-
 impl RootFileTree {
     fn check_state(&self, path: Option<&str>) -> CheckboxState {
-        if self.visibility.hides(path.unwrap_or_default()) {
-            return CheckboxState::Unchecked;
-        }
         let id = path.and_then(|p| self.tree.by_path.get(p).copied());
-        if path.is_some() && id.is_none() {
-            return CheckboxState::Checked;
-        }
-        let hidden = self.counts.0.get(&id).copied().unwrap_or_default();
+        let Some(&hidden) = self
+            .counts
+            .0
+            .get(&id)
+            .filter(|_| path.is_none() || id.is_some())
+        else {
+            return if self.visibility.hides(path.unwrap_or_default()) {
+                CheckboxState::Unchecked
+            } else {
+                CheckboxState::Checked
+            };
+        };
         let total = id
             .and_then(|id| self.tree.nodes.get(id))
             .map_or(self.tree.files, |node| node.files);
@@ -78,7 +72,7 @@ impl FileTree {
     pub(crate) fn has_hidden_paths(&self) -> bool {
         self.roots
             .iter()
-            .any(|root| root.check_state(None) != CheckboxState::Checked)
+            .any(|root| root.state.root_hidden() || !root.state.hidden().is_empty())
     }
 
     #[cfg(test)]

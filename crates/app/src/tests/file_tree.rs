@@ -111,3 +111,55 @@ fn hiding_a_branch_excludes_its_descendants_but_not_its_namesake() {
     let state = files.toggle(None);
     assert_eq!(tree.excluded(&state), [] as [&str; 0]);
 }
+
+#[test]
+fn new_files_inherit_the_nearest_rule_after_reopening_a_folder() {
+    // В скрытом корне показываем src, но скрываем один файл.
+    let tree = Arc::new(project());
+    let mut files = FileTree::default();
+    files.load(Arc::clone(&tree), FileTreeState::default());
+    for path in [None, Some("src")] {
+        files.load(Arc::clone(&tree), files.toggle(path));
+    }
+
+    // Сворачиваем родителя и восстанавливаем дерево из сохранённых данных.
+    let expanded = tree.fold(&files.toggle(Some("src/lib.rs")), Some("src/inner"));
+    let collapsed = tree.fold(&expanded, Some("src"));
+    let saved = serde_json::to_string(&collapsed).expect("состояние дерева");
+    let restored = serde_json::from_str(&saved).expect("сохранённое дерево");
+    let reopened = tree.fold(&restored, Some("src"));
+    let visibility = files.load(Arc::clone(&tree), reopened.clone());
+
+    // Раскрытие потомка и правила видимости не зависят друг от друга.
+    assert!(tree.labels(&reopened, "").contains(&"run.rs"));
+    assert!(visibility.hides("new.rs"));
+    assert!(visibility.hides("src2/new.rs"));
+    assert!(!visibility.hides("src/new.rs"));
+    assert!(visibility.hides("src/lib.rs"));
+    assert_eq!(files.check_state(None), CheckboxState::Indeterminate);
+    assert_eq!(files.check_state(Some("src")), CheckboxState::Indeterminate);
+}
+
+#[test]
+fn parent_toggle_clears_absent_exceptions_only_in_its_branch() {
+    // Временно нет двух явно показанных файлов в разных скрытых ветках.
+    let mut files = FileTree::default();
+    let original = Arc::new(project());
+    files.load(Arc::clone(&original), FileTreeState::default());
+    for path in [None, Some("src/lib.rs")] {
+        files.load(Arc::clone(&original), files.toggle(path));
+    }
+    let partial = Arc::new(Tree::new([RelativePath::new("src/a.txt").expect("путь")]));
+    let state = files.toggle(Some("src2/main.ts"));
+    files.load(Arc::clone(&partial), state);
+
+    // Показываем и снова скрываем src, пока исключения нет в дереве.
+    let shown = files.toggle(Some("src"));
+    files.load(partial, shown);
+    let visibility = files.load(original, files.toggle(Some("src")));
+
+    // Возвращённый файл наследует правило папки, соседнее исключение остаётся.
+    assert!(visibility.hides("src/lib.rs"));
+    assert!(!visibility.hides("src2/main.ts"));
+    assert!(visibility.hides("src2/new.ts"));
+}

@@ -1,6 +1,5 @@
-use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use codeview_persistence::FileTreeState;
 use gpui_kit::{
     Context, IntoElement, Window,
     assets::IconName,
@@ -102,16 +101,13 @@ impl CodeView {
                 filters.fold_matches = collapse;
                 for root in &mut self.files.roots {
                     let state = &root.state;
+                    let folders = &root.tree.folders;
                     let expanded = if collapse {
-                        BTreeSet::default()
+                        state.expanded().difference(folders).cloned().collect()
                     } else {
-                        root.tree.folders.clone()
+                        state.expanded().union(folders).cloned().collect()
                     };
-                    root.install_visibility(FileTreeState::new(
-                        state.hidden().clone(),
-                        expanded,
-                        (state.root_hidden(), false),
-                    ));
+                    root.state = Arc::new(state.with_disclosure(expanded, false));
                 }
                 self.refresh_tree(cx);
                 let ids: Vec<_> = self.files.roots.iter().map(|root| root.id).collect();

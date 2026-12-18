@@ -317,6 +317,7 @@ impl CodeView {
                     Ok(preferences) => {
                         view.preferences_ready = true;
                         view.preferences = preferences;
+                        view.apply_mcp_preference(cx);
                         view.check_updates_at_startup(cx);
                         super::theme::apply(&view.preferences.appearance, window, cx);
                         view.apply_shortcuts(window, cx);

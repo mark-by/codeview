@@ -3,14 +3,15 @@ use std::path::{Path, PathBuf};
 use codeview_commands::HumanOrigin;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Tabs;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 
 use super::commands::AppCommand;
@@ -123,10 +124,51 @@ impl CodeView {
             )
     }
 
+    fn request_recent_removal(
+        &mut self,
+        project: &RecentProject,
+        (window, cx): (&mut Window, &mut Context<'_, Self>),
+    ) {
+        let path = project.path.clone();
+        if project.folder_count.is_some() {
+            self.forget_recent(path, cx);
+            return;
+        }
+        if self.is_root_open(&path) {
+            return;
+        }
+        let owner = cx.weak_entity();
+        let title = format!("Remove “{}” from recent projects?", project.title);
+        let warning = format!(
+            "This deletes local File Explorer settings for {}. Source files are not changed.",
+            path.display()
+        );
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            let path = path.clone();
+            dialog
+                .title(title.clone())
+                .description(warning.clone())
+                .confirm()
+                .ok_text("Remove")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    owner.upgrade().is_none_or(|owner| {
+                        owner.update(cx, |view, cx| {
+                            if !view.is_root_open(&path) {
+                                view.forget_recent(path.clone(), cx);
+                            }
+                            true
+                        })
+                    })
+                })
+        });
+    }
+
     fn render_recent_project(project: &RecentProject, cx: &Context<'_, Self>) -> impl IntoElement {
         let key = project.path.to_string_lossy().into_owned();
         let open_path = project.path.clone();
-        let menu_path = project.path.clone();
+        let menu_project = project.clone();
         let owner = cx.weak_entity();
         let title = project.title.clone();
         let subtitle = recent_subtitle(project);
@@ -143,7 +185,7 @@ impl CodeView {
                     .min_w_0()
                     .justify_start()
                     .px_3()
-                    .py_2()
+                    .min_h_12()
                     .child(
                         h_flex()
                             .w_full()
@@ -183,14 +225,14 @@ impl CodeView {
                     .accessibility_label(format!("Actions for {title}"))
                     .dropdown_menu(move |menu, _, _| {
                         let owner = owner.clone();
-                        let path = menu_path.clone();
+                        let project = menu_project.clone();
                         menu.item(
                             PopupMenuItem::new("Remove from recent projects")
                                 .icon(IconName::X)
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     if let Some(owner) = owner.upgrade() {
                                         owner.update(cx, |view, cx| {
-                                            view.forget_recent(path.clone(), cx);
+                                            view.request_recent_removal(&project, (window, cx));
                                         });
                                     }
                                 }),

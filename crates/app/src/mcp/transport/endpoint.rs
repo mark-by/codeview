@@ -16,7 +16,7 @@ type Reply = Response<Full<Bytes>>;
 impl Endpoint {
     pub(super) async fn handle(&self, request: Request<Incoming>) -> Reply {
         let (parts, body) = request.into_parts();
-        // Если закрыть сокет с непрочитанным телом, клиент может получить RST вместо 401/403.
+        // Если закрыть сокет с непрочитанным телом, клиент может получить RST вместо HTTP-ответа.
         let bytes = Limited::new(body, protocol::MAX_BYTES)
             .collect()
             .await
@@ -43,7 +43,7 @@ impl Endpoint {
         body: Result<Bytes, StatusCode>,
     ) -> Result<Reply, StatusCode> {
         let headers = &request.headers;
-        self.authorize(headers)?;
+        self.check_host_and_origin(headers)?;
         let key = session_key(&request)?;
         let bytes = body?;
         match request.method {
@@ -66,15 +66,12 @@ impl Endpoint {
         Ok(empty(StatusCode::NO_CONTENT))
     }
 
-    fn authorize(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
+    fn check_host_and_origin(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
         let origin = single(headers, "origin").map_err(|_| StatusCode::FORBIDDEN)?;
         if origin.is_some_and(|value| value.strip_prefix("http://") != Some(self.host.as_str()))
             || single(headers, "host")? != Some(self.host.as_str())
         {
             return Err(StatusCode::FORBIDDEN);
-        }
-        if single(headers, "authorization")? != Some(self.authorization.as_str()) {
-            return Err(StatusCode::UNAUTHORIZED);
         }
         Ok(())
     }
@@ -178,18 +175,10 @@ fn reply(bytes: Option<Vec<u8>>) -> Reply {
 fn empty(status: StatusCode) -> Reply {
     let mut response = Response::new(Full::default());
     *response.status_mut() = status;
-    match status {
-        StatusCode::UNAUTHORIZED => {
-            response
-                .headers_mut()
-                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        }
-        StatusCode::METHOD_NOT_ALLOWED => {
-            response
-                .headers_mut()
-                .insert(header::ALLOW, HeaderValue::from_static("POST, DELETE"));
-        }
-        _ => {}
+    if status == StatusCode::METHOD_NOT_ALLOWED {
+        response
+            .headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static("POST, DELETE"));
     }
     response
 }

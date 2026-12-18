@@ -27,13 +27,14 @@ impl<'a> Request<'a> {
             .context("Неверный URL сервера MCP")?
             .parse()?;
         assert_eq!(*address.ip(), std::net::Ipv4Addr::LOCALHOST);
+        assert_ne!(server.port(), 0);
+        assert_eq!(address.port(), server.port());
         Ok(Self {
             address,
             method: "POST",
             path: "/mcp",
             headers: BTreeMap::from([
                 ("Host", address.to_string()),
-                ("Authorization", server.authorization()),
                 ("Content-Type", "application/json".into()),
                 ("Accept", "application/json, text/event-stream".into()),
                 ("MCP-Protocol-Version", VERSION.into()),

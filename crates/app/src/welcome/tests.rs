@@ -4,8 +4,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use codeview_persistence::{AppDirectories, RecentWorkspace, WorkspaceStore};
+use codeview_model::RootId;
+use codeview_persistence::{
+    AppDirectories, RecentWorkspace, WorkspaceRoot, WorkspaceSettings, WorkspaceStore,
+};
 use gpui_kit::assets::AllAssets;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, HeadlessAppContext, NoopTextSystem, px, size};
 
@@ -28,6 +32,7 @@ struct WelcomeUi {
     cx: HeadlessAppContext,
     window: AnyWindowHandle,
     view: gpui_kit::Entity<CodeView>,
+    directories: AppDirectories,
     _storage: tempfile::TempDir,
 }
 
@@ -49,7 +54,7 @@ impl WelcomeUi {
         });
         let (window, view) =
             open_headless_window(&mut cx, size(px(800.), px(510.)), |window, cx| {
-                cx.new(|cx| CodeView::new((window, cx), directories, None))
+                cx.new(|cx| CodeView::new((window, cx), directories.clone(), None))
             });
         cx.run_until_parked();
         let deadline = Instant::now()
@@ -86,8 +91,30 @@ impl WelcomeUi {
             cx,
             window,
             view,
+            directories,
             _storage: storage,
         }
+    }
+
+    fn store(&self) -> WorkspaceStore {
+        WorkspaceStore::open(&self.directories).expect("хранилище сценария Welcome")
+    }
+
+    fn mark_root_open(&mut self, path: PathBuf) {
+        let primary = path.parent().expect("родитель дополнительного корня");
+        let mut settings = WorkspaceSettings::new(
+            WorkspaceRoot::new(RootId::new(), primary.to_path_buf())
+                .expect("основной корень сценария"),
+        );
+        settings
+            .add_root(WorkspaceRoot::new(RootId::new(), path).expect("дополнительный корень"))
+            .expect("добавить открытый корень сценария");
+        self.cx.update(|cx| {
+            self.view.update(cx, |view, cx| {
+                view.settings = Some(settings);
+                cx.notify();
+            });
+        });
     }
 
     fn frame<R>(&mut self, inspect: impl FnOnce(&CodeView, &mut gpui_kit::Window) -> R) -> R {
@@ -173,7 +200,8 @@ fn welcome_opens_a_recent_folder() {
 }
 
 #[test]
-fn welcome_exposes_commands_and_forgets_only_the_recent_entry() {
+fn welcome_confirms_folder_removal_and_preserves_source_files() {
+    // Arrange: закрытая папка имеет Recent-запись, исходник и локальные настройки.
     let project = tempfile::tempdir().expect("каталог недавнего проекта");
     let path = project.path().join("codeview");
     std::fs::create_dir(&path).expect("каталог записи recent");
@@ -195,6 +223,10 @@ fn welcome_exposes_commands_and_forgets_only_the_recent_entry() {
         title: "codeview".into(),
         folder_count: None,
     }]);
+    let settings = WorkspaceSettings::new(
+        WorkspaceRoot::new(RootId::new(), path.clone()).expect("корень локальных настроек"),
+    );
+    ui.store().save(&settings).expect("локальные настройки");
     ui.frame(|_, window| {
         for id in [
             "navigation-open-folder",
@@ -211,13 +243,155 @@ fn welcome_exposes_commands_and_forgets_only_the_recent_entry() {
         );
     });
 
-    ui.click(menu_id);
+    // Act: пользователь выбирает удаление папки, но ещё не подтверждает его.
+    ui.click(menu_id.clone());
     ui.click_menu_item("Remove from recent projects");
 
+    // Assert: до подтверждения Recent, настройки и исходник остаются без изменений.
+    ui.cx.update(|cx| {
+        assert_eq!(ui.view.read(cx).recent_projects.len(), 1);
+    });
+    assert!(
+        ui.store()
+            .load_project_tree(&path)
+            .expect("project tree до Remove")
+            .is_some()
+    );
+    ui.frame(|_, window| {
+        assert!(window.find_by_label("Remove").visible());
+    });
+
+    ui.click_menu_item("Cancel");
+    ui.frame(|_, window| {
+        assert!(window.try_find_by_label("Remove").is_none());
+    });
+    assert!(ui.store().load_project_tree(&path).unwrap().is_some());
+
+    // Act: пользователь подтверждает удаление локальных данных папки.
+    ui.click(menu_id);
+    ui.click_menu_item("Remove from recent projects");
+    ui.click_menu_item("Remove");
+
+    // Assert: Recent и локальные настройки удалены, исходный файл сохранён.
     ui.cx.update(|cx| {
         assert_eq!(ui.view.read(cx).recent_projects, Vec::new());
     });
+    assert!(
+        ui.store()
+            .load_project_tree(&path)
+            .expect("project tree после Remove")
+            .is_none()
+    );
     assert!(path.join("main.rs").exists());
+}
+
+#[test]
+fn welcome_does_not_offer_folder_removal_for_an_open_root() {
+    // Arrange: Recent содержит папку, которая уже входит в открытые корни.
+    let project = tempfile::tempdir().expect("открытый recent project");
+    let entry = RecentProject {
+        path: project.path().to_path_buf(),
+        title: project
+            .path()
+            .file_name()
+            .expect("имя открытого recent project")
+            .to_string_lossy()
+            .into_owned(),
+        folder_count: None,
+    };
+    let mut ui = WelcomeUi::start(std::slice::from_ref(&entry));
+    ui.mark_root_open(entry.path.clone());
+
+    // Act: команда запрошена для открытого корня.
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            ui.view.update(cx, |view, cx| {
+                view.request_recent_removal(&entry, (window, cx));
+            });
+            assert!(!window.has_active_dialog(cx));
+        })
+        .expect("запрет удаления открытого корня");
+    ui.cx.run_until_parked();
+
+    // Assert: диалог не открыт, Recent-запись сохранена.
+    ui.cx.update(|cx| {
+        assert_eq!(ui.view.read(cx).recent_projects, vec![entry]);
+    });
+}
+
+#[test]
+fn welcome_rechecks_open_roots_when_folder_removal_is_confirmed() {
+    // Arrange: диалог открыт для закрытой папки.
+    let project = tempfile::tempdir().expect("recent project для повторной проверки");
+    let entry = RecentProject {
+        path: project.path().to_path_buf(),
+        title: project
+            .path()
+            .file_name()
+            .expect("имя recent project для повторной проверки")
+            .to_string_lossy()
+            .into_owned(),
+        folder_count: None,
+    };
+    let key = entry.path.to_string_lossy().into_owned();
+    let mut ui = WelcomeUi::start(std::slice::from_ref(&entry));
+    ui.click(format!("welcome-recent-menu:{key}"));
+    ui.click_menu_item("Remove from recent projects");
+    ui.mark_root_open(entry.path.clone());
+
+    // Act: папка стала открытым корнем до подтверждения Remove.
+    ui.click_menu_item("Remove");
+
+    // Assert: повторная проверка сохраняет Recent-запись.
+    ui.cx.update(|cx| {
+        assert_eq!(ui.view.read(cx).recent_projects, vec![entry]);
+    });
+}
+
+#[test]
+fn welcome_forgets_workspace_file_without_confirmation_or_project_deletion() {
+    // Arrange: workspace-файл и независимая папка с локальной project database.
+    let workspace = tempfile::tempdir().expect("каталог workspace-файла");
+    let path = workspace.path().join("Weld.codeview");
+    let source = "{\"version\":1}\n";
+    std::fs::write(&path, source).expect("workspace-файл");
+    let local_project = tempfile::tempdir().expect("проект с локальными настройками");
+    let settings = WorkspaceSettings::new(
+        WorkspaceRoot::new(RootId::new(), local_project.path().to_path_buf())
+            .expect("корень независимого проекта"),
+    );
+    let entry = RecentProject {
+        path: path.clone(),
+        title: "Weld".into(),
+        folder_count: Some(1),
+    };
+    let key = path.to_string_lossy().into_owned();
+    let mut ui = WelcomeUi::start(&[entry]);
+    ui.store()
+        .save(&settings)
+        .expect("настройки независимого проекта");
+
+    // Act: пользователь удаляет workspace-файл из Recent без диалога.
+    ui.click(format!("welcome-recent-menu:{key}"));
+    ui.click_menu_item("Remove from recent projects");
+
+    // Assert: Recent-запись удалена, workspace-файл и project database сохранены.
+    ui.cx.update(|cx| {
+        assert_eq!(ui.view.read(cx).recent_projects, Vec::new());
+    });
+    ui.frame(|_, window| {
+        assert!(window.try_find_by_label("Remove").is_none());
+    });
+    assert!(
+        ui.store()
+            .load_project_tree(local_project.path())
+            .expect("project tree независимого проекта")
+            .is_some()
+    );
+    assert_eq!(
+        std::fs::read_to_string(path).expect("workspace-файл"),
+        source
+    );
 }
 
 #[test]
@@ -253,6 +427,8 @@ fn welcome_headless_layout_preserves_reference_regions() {
         let navigation = navigation.bounds();
         let recent = recent.bounds();
         assert!(recent.left() > navigation.right());
+        // Название и путь занимают две строки.
+        assert!(recent.size.height >= px(48.));
         assert!(recent.bottom() <= px(510.));
     });
 }

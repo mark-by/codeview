@@ -5,9 +5,11 @@ use serde::{Deserialize, Serialize};
 
 /// Видимость путей и состояние папок в дереве файлов левой панели.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "StoredFileTree")]
+#[serde(try_from = "StoredFileTree")]
 pub struct FileTreeState {
     hidden: BTreeSet<RelativePath>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    shown: BTreeSet<RelativePath>,
     expanded: BTreeSet<RelativePath>,
     root_hidden: bool,
     root_collapsed: bool,
@@ -17,6 +19,8 @@ pub struct FileTreeState {
 struct StoredFileTree {
     hidden: BTreeSet<RelativePath>,
     #[serde(default)]
+    shown: BTreeSet<RelativePath>,
+    #[serde(default)]
     expanded: BTreeSet<RelativePath>,
     // Проверяем старые пути. По списку закрытых папок нельзя восстановить явные раскрытия.
     #[serde(default, rename = "collapsed")]
@@ -25,13 +29,20 @@ struct StoredFileTree {
     root_collapsed: bool,
 }
 
-impl From<StoredFileTree> for FileTreeState {
-    fn from(tree: StoredFileTree) -> Self {
-        Self::new(
-            tree.hidden,
-            tree.expanded,
-            (tree.root_hidden, tree.root_collapsed),
-        )
+impl TryFrom<StoredFileTree> for FileTreeState {
+    type Error = &'static str;
+
+    fn try_from(tree: StoredFileTree) -> Result<Self, Self::Error> {
+        if !tree.hidden.is_disjoint(&tree.shown) {
+            return Err("Для одного пути заданы показ и скрытие");
+        }
+        Ok(Self {
+            hidden: tree.hidden,
+            shown: tree.shown,
+            expanded: tree.expanded,
+            root_hidden: tree.root_hidden,
+            root_collapsed: tree.root_collapsed,
+        })
     }
 }
 
@@ -45,15 +56,53 @@ impl FileTreeState {
         let (root_hidden, root_collapsed) = root;
         Self {
             hidden,
+            shown: BTreeSet::new(),
             expanded,
             root_hidden,
             root_collapsed,
         }
     }
 
-    /// Возвращает пути скрытых файлов и папок.
+    /// Возвращает пути с явным правилом скрытия.
     pub const fn hidden(&self) -> &BTreeSet<RelativePath> {
         &self.hidden
+    }
+
+    /// Возвращает пути с явным правилом показа.
+    pub const fn shown(&self) -> &BTreeSet<RelativePath> {
+        &self.shown
+    }
+
+    /// Заменяет правила всей ветки, включая временно отсутствующие пути.
+    pub fn set_visible(&mut self, path: Option<RelativePath>, show: bool) {
+        let Some(path) = path else {
+            self.root_hidden = !show;
+            self.hidden.clear();
+            self.shown.clear();
+            return;
+        };
+        let outside =
+            |entry: &RelativePath| !std::path::Path::new(entry.as_str()).starts_with(path.as_str());
+        self.hidden.retain(outside);
+        self.shown.retain(outside);
+        let rules = if show {
+            &mut self.shown
+        } else {
+            &mut self.hidden
+        };
+        rules.insert(path);
+    }
+
+    /// Меняет раскрытие папок независимо от правил видимости.
+    #[must_use]
+    pub fn with_disclosure(&self, expanded: BTreeSet<RelativePath>, root_collapsed: bool) -> Self {
+        Self {
+            hidden: self.hidden.clone(),
+            shown: self.shown.clone(),
+            expanded,
+            root_hidden: self.root_hidden,
+            root_collapsed,
+        }
     }
 
     /// Возвращает папки, которые пользователь раскрыл в дереве.

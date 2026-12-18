@@ -11,6 +11,8 @@ use crate::PersistenceError;
 pub enum StorageKind {
     /// Durable workspace в Application Support.
     Workspace,
+    /// Дерево файлов одного проекта в Application Support.
+    Project,
     /// Disposable derived data в Caches.
     DerivedCache,
 }
@@ -28,6 +30,17 @@ pub(super) const WORKSPACE_SCHEMA: StorageSchema = StorageSchema {
 CREATE TABLE workspace (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     settings TEXT NOT NULL
+);
+",
+};
+
+pub(super) const PROJECT_SCHEMA: StorageSchema = StorageSchema {
+    kind: StorageKind::Project,
+    version: 1,
+    definition: "
+CREATE TABLE file_tree (
+    revision BLOB PRIMARY KEY NOT NULL,
+    state TEXT NOT NULL
 );
 ",
 };

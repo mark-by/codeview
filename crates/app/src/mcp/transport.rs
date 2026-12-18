@@ -7,7 +7,6 @@ use tokio::{
     sync::{mpsc, oneshot},
     task::{JoinHandle, JoinSet},
 };
-use uuid::Uuid;
 
 mod endpoint;
 mod sessions;
@@ -31,40 +30,44 @@ pub(super) enum Event {
 }
 
 pub(super) struct Server {
+    port: u16,
     endpoint: Arc<Endpoint>,
     listener: JoinHandle<()>,
 }
 
 struct Endpoint {
     host: String,
-    authorization: String,
     sessions: Sessions,
 }
 
 impl Server {
-    pub(crate) fn start(events: mpsc::Sender<Event>) -> anyhow::Result<Self> {
-        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    pub(crate) fn start(events: mpsc::Sender<Event>, port: u16) -> anyhow::Result<Self> {
+        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         Self::listen(socket, events)
     }
 
     fn listen(socket: std::net::TcpListener, events: mpsc::Sender<Event>) -> anyhow::Result<Self> {
         socket.set_nonblocking(true)?;
+        let address = socket.local_addr()?;
         let endpoint = Arc::new(Endpoint {
-            host: socket.local_addr()?.to_string(),
-            authorization: format!("Bearer {}", Uuid::new_v4()),
+            host: address.to_string(),
             sessions: Sessions::new(events),
         });
         let socket = TcpListener::from_std(socket)?;
         let listener = tokio::spawn(accept(socket, Arc::clone(&endpoint)));
-        Ok(Self { endpoint, listener })
+        Ok(Self {
+            port: address.port(),
+            endpoint,
+            listener,
+        })
+    }
+
+    pub(crate) const fn port(&self) -> u16 {
+        self.port
     }
 
     pub(crate) fn url(&self) -> String {
         format!("http://{}/mcp", self.endpoint.host)
-    }
-
-    pub(crate) fn authorization(&self) -> String {
-        self.endpoint.authorization.clone()
     }
 
     pub(crate) fn disconnect(&self, id: u64) {

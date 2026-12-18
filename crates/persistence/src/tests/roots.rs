@@ -4,6 +4,7 @@ use std::fs;
 
 mod indexing;
 mod notes;
+mod project_trees;
 mod saved_views;
 
 fn project(fixture: &Fixture, name: &str) -> WorkspaceRoot {

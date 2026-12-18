@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -8,6 +10,7 @@ use crate::{AppDirectories, AppPreferences, PersistenceError, StorageKind, Works
 #[derive(Debug)]
 pub struct WorkspaceStore {
     pub(crate) connection: Mutex<Connection>,
+    pub(super) projects: PathBuf,
 }
 
 impl WorkspaceStore {
@@ -31,6 +34,10 @@ impl WorkspaceStore {
                 path TEXT NOT NULL UNIQUE,
                 root_count INTEGER CHECK (root_count > 0)
             );
+            CREATE TABLE IF NOT EXISTS recent_aliases (
+                path TEXT PRIMARY KEY NOT NULL,
+                canonical TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS server_preferences (
                 project_path TEXT NOT NULL,
                 lsp_id TEXT NOT NULL,
@@ -42,6 +49,7 @@ impl WorkspaceStore {
         )?;
         Ok(Self {
             connection: Mutex::new(connection),
+            projects: directories.application_support_dir().join("projects"),
         })
     }
 
@@ -96,12 +104,25 @@ impl WorkspaceStore {
     /// Возвращает ошибку JSON-кодирования или SQLite; предыдущий снимок сохраняется.
     pub fn save(&self, settings: &WorkspaceSettings) -> Result<(), PersistenceError> {
         settings.validate_roots()?;
+        self.with_projects(|db| self.save_snapshot(db, settings))
+    }
+
+    pub(super) fn save_snapshot(
+        &self,
+        db: &Connection,
+        settings: &WorkspaceSettings,
+    ) -> Result<(), PersistenceError> {
+        let mut snapshot = settings.clone();
+        snapshot.clear_project_trees();
         let encoded =
-            serde_json::to_string(settings).map_err(|source| PersistenceError::Encode {
+            serde_json::to_string(&snapshot).map_err(|source| PersistenceError::Encode {
                 kind: StorageKind::Workspace,
                 source,
             })?;
-        self.connection.lock().execute(
+        for project in settings.project_trees() {
+            self.write_tree(db, project)?;
+        }
+        db.execute(
             "INSERT INTO workspace (singleton, settings) VALUES (1, ?1)
              ON CONFLICT(singleton) DO UPDATE SET settings = excluded.settings",
             params![encoded],
@@ -115,9 +136,43 @@ impl WorkspaceStore {
     ///
     /// Повреждённые durable-данные возвращают ошибку и не подменяются значениями по умолчанию.
     pub fn load(&self) -> Result<Option<WorkspaceSettings>, PersistenceError> {
-        let encoded = self
-            .connection
-            .lock()
+        self.load_matching(None)
+    }
+
+    /// Загружает снимок только для указанной основной папки.
+    ///
+    /// # Errors
+    /// Возвращает ошибку снимка или чтения деревьев совпавшей рабочей области.
+    pub fn load_for_folder(
+        &self,
+        canonical: &Path,
+    ) -> Result<Option<WorkspaceSettings>, PersistenceError> {
+        Self::checked_path(canonical)?;
+        self.load_matching(Some(canonical))
+    }
+
+    fn load_matching(
+        &self,
+        canonical: Option<&Path>,
+    ) -> Result<Option<WorkspaceSettings>, PersistenceError> {
+        self.with_projects(|db| {
+            let Some(mut settings) = Self::read_snapshot(db)? else {
+                return Ok(None);
+            };
+            if let Some(path) = canonical
+                && crate::WorkspaceRoot::identity_path(settings.root().path())? != path
+            {
+                return Ok(None);
+            }
+            self.overlay_trees(db, &mut settings)?;
+            Ok(Some(settings))
+        })
+    }
+
+    pub(super) fn read_snapshot(
+        db: &Connection,
+    ) -> Result<Option<WorkspaceSettings>, PersistenceError> {
+        let encoded = db
             .query_row(
                 "SELECT settings FROM workspace WHERE singleton = 1",
                 [],

@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, path::PathBuf};
+use std::collections::BTreeSet;
 
 use codeview_model::RootId;
 use serde::{Deserialize, Serialize};
@@ -179,7 +179,7 @@ impl RootSet {
         let mut ids = BTreeSet::new();
         let mut paths = BTreeSet::new();
         for root in &self.ordered {
-            if !ids.insert(root.id()) || !paths.insert(identity_path(root)?) {
+            if !ids.insert(root.id()) || !paths.insert(WorkspaceRoot::identity_path(root.path())?) {
                 return Err(PersistenceError::WorkspaceData("повтор корня"));
             }
         }
@@ -187,17 +187,19 @@ impl RootSet {
     }
 }
 
-fn identity_path(root: &WorkspaceRoot) -> Result<PathBuf, PersistenceError> {
-    match root.path().canonicalize() {
-        Ok(path) if path.is_dir() => Ok(path),
-        Ok(_) => Err(PersistenceError::WorkspaceData("корень не является папкой")),
-        // Сохранённая папка может находиться на отключённом диске.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(root.path().to_owned()),
-        Err(error) => Err(error.into()),
-    }
-}
-
 impl WorkspaceSettings {
+    pub(crate) fn project_trees(&self) -> impl Iterator<Item = (&WorkspaceRoot, &FileTreeState)> {
+        self.roots
+            .records()
+            .map(|record| (&record.root, &record.file_tree))
+    }
+
+    pub(crate) fn clear_project_trees(&mut self) {
+        for record in self.roots.records_mut() {
+            record.file_tree = FileTreeState::default();
+        }
+    }
+
     pub(crate) fn validate_roots(&self) -> Result<(), PersistenceError> {
         self.roots.validate()
     }

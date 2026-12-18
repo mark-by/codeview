@@ -8,6 +8,12 @@ use crate::PersistenceError;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AppPreferences {
+    /// Запускать локальный сервер MCP при открытии приложения.
+    #[serde(default)]
+    pub mcp_enabled: bool,
+    /// Порт MCP. При первом запуске система выбирает свободный порт вместо нуля.
+    #[serde(default)]
+    pub mcp_port: u16,
     /// Ширина левой панели в логических пикселях после перетаскивания.
     #[serde(default)]
     pub navigation_width: Option<u16>,

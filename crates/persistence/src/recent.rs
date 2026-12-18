@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use rusqlite::{OptionalExtension, TransactionBehavior};
+
 use crate::{PersistenceError, WorkspaceStore};
 
 const INVALID_COUNT: PersistenceError = PersistenceError::WorkspaceData("неверное число корней");
@@ -42,17 +44,17 @@ impl RecentWorkspace {
         if self.root_count == Some(0) {
             return Err(INVALID_COUNT);
         }
-        checked_path(&self.path)
+        WorkspaceStore::checked_path(&self.path)
     }
 }
 
-fn checked_path(path: &Path) -> Result<&str, PersistenceError> {
-    path.to_str()
-        .filter(|text| path.is_absolute() && !text.contains('\0'))
-        .ok_or(PersistenceError::WorkspaceData("недопустимый путь проекта"))
-}
-
 impl WorkspaceStore {
+    pub(crate) fn checked_path(path: &Path) -> Result<&str, PersistenceError> {
+        path.to_str()
+            .filter(|text| path.is_absolute() && !text.contains('\0'))
+            .ok_or(PersistenceError::WorkspaceData("недопустимый путь проекта"))
+    }
+
     /// Возвращает недавние проекты от новых к старым.
     ///
     /// # Errors
@@ -90,21 +92,59 @@ impl WorkspaceStore {
             .map(i64::try_from)
             .transpose()
             .map_err(|_| INVALID_COUNT)?;
-        self.connection.lock().execute(
+        let canonical = entry
+            .root_count
+            .is_none()
+            .then(|| crate::WorkspaceRoot::identity_path(entry.path()))
+            .transpose()?;
+        let mut connection = self.connection.lock();
+        let db = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        db.execute(
             "INSERT OR REPLACE INTO recent (path, root_count) VALUES (?1, ?2)",
             (path, count),
         )?;
+        db.execute("DELETE FROM recent_aliases WHERE path = ?1", [path])?;
+        if let Some(target) = canonical
+            && target.as_os_str() != entry.path().as_os_str()
+        {
+            db.execute(
+                "INSERT INTO recent_aliases (path, canonical) VALUES (?1, ?2)",
+                (path, Self::checked_path(&target)?),
+            )?;
+        }
+        db.commit()?;
+        drop(connection);
         Ok(())
     }
 
-    /// Убирает запись из списка, даже если проект уже недоступен.
+    /// Убирает запись из списка. Только для папки удаляет локальную базу дерева.
     ///
     /// # Errors
-    /// Возвращает ошибку пути или SQLite.
+    /// Возвращает ошибку пути, удаления базы или SQLite.
     pub fn forget(&self, path: &Path) -> Result<(), PersistenceError> {
-        self.connection
-            .lock()
-            .execute("DELETE FROM recent WHERE path = ?1", [checked_path(path)?])?;
+        let text = Self::checked_path(path)?;
+        let mut connection = self.connection.lock();
+        let db = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let folder: Option<bool> = db
+            .query_row(
+                "DELETE FROM recent WHERE path = ?1 RETURNING root_count IS NULL",
+                [text],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if folder == Some(true) {
+            // Ссылка могла сменить цель после открытия. Берём путь на момент записи.
+            let target: Option<String> = db
+                .query_row(
+                    "DELETE FROM recent_aliases WHERE path = ?1 RETURNING canonical",
+                    [text],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            self.forget_tree(&db, target.as_deref().unwrap_or(text))?;
+        }
+        db.commit()?;
+        drop(connection);
         Ok(())
     }
 }

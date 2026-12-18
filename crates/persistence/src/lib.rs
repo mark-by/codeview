@@ -16,6 +16,7 @@ mod view_state;
 mod storage {
     mod database;
     mod derived_cache;
+    mod project_trees;
     mod workspace_store;
 
     pub use database::StorageKind;

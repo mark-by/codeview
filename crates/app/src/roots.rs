@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use codeview_lsp::{Language, ServerState};
 use codeview_model::{RootId, RootRevision};
-use codeview_persistence::WorkspaceRoot;
+use codeview_persistence::{WorkspaceRoot, WorkspaceStore};
 use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator};
 use gpui_kit::{Context, Task};
 
@@ -103,9 +103,19 @@ impl CodeView {
             return;
         };
         let directories = self.runtime.directories();
+        let written = match self.runtime.write_barrier() {
+            Ok(written) => written,
+            Err(error) => return self.root_error(&error, cx),
+        };
         let worker = self.runtime.spawn(async move {
+            written.await?;
             let root = WorkspaceRoot::new(RootId::new(), path.canonicalize()?)?;
             settings.add_root(root.clone())?;
+            if let Some(tree) =
+                WorkspaceStore::open(&directories)?.load_project_tree(root.path())?
+            {
+                settings.set_file_tree_for(root.id(), tree);
+            }
             let session = start_root(&root, &directories, &settings).await?;
             Ok::<_, anyhow::Error>((settings, session))
         });

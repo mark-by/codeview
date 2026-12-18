@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use codeview_persistence::{RecentWorkspace, WorkspaceSettings, WorkspaceStore};
 use gpui_kit::{AppContext as _, Context, PathPromptOptions};
@@ -12,36 +12,60 @@ enum RecentChange {
 }
 
 impl CodeView {
-    pub(crate) fn refresh_recent(&mut self, cx: &Context<'_, Self>) {
+    pub(crate) fn refresh_recent(&mut self, cx: &mut Context<'_, Self>) {
         self.update_recent(RecentChange::Read, cx);
     }
 
-    pub(super) fn remember_folder(&mut self, path: PathBuf, cx: &Context<'_, Self>) {
+    pub(super) fn remember_folder(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         self.update_recent(RecentChange::Remember(RecentWorkspace::folder(path)), cx);
     }
 
-    pub(crate) fn forget_recent(&mut self, path: PathBuf, cx: &Context<'_, Self>) {
+    pub(crate) fn is_root_open(&self, path: &Path) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|settings| settings.roots().iter().any(|root| root.path() == path))
+    }
+
+    pub(crate) fn forget_recent(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         self.update_recent(RecentChange::Forget(path), cx);
     }
 
-    fn update_recent(&mut self, change: RecentChange, cx: &Context<'_, Self>) {
+    fn update_recent(&mut self, change: RecentChange, cx: &mut Context<'_, Self>) {
         let directories = self.runtime.directories();
+        let written = if matches!(&change, RecentChange::Forget(_)) {
+            match self.runtime.write_barrier() {
+                Ok(written) => Some(written),
+                Err(error) => {
+                    self.root_error(&error, cx);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let previous = self.roots.recent.take();
         self.roots.recent = Some(cx.spawn(async move |owner, cx| {
             if let Some(previous) = previous {
                 previous.await;
             }
-            let result = cx
-                .background_spawn(async move {
-                    let store = WorkspaceStore::open(&directories)?;
-                    match change {
-                        RecentChange::Read => {}
-                        RecentChange::Remember(entry) => store.remember(&entry)?,
-                        RecentChange::Forget(path) => store.forget(&path)?,
-                    }
-                    store.load_recent()
-                })
-                .await;
+            let result = async {
+                if let Some(written) = written {
+                    written.await?;
+                }
+                let entries = cx
+                    .background_spawn(async move {
+                        let store = WorkspaceStore::open(&directories)?;
+                        match change {
+                            RecentChange::Read => {}
+                            RecentChange::Remember(entry) => store.remember(&entry)?,
+                            RecentChange::Forget(path) => store.forget(&path)?,
+                        }
+                        store.load_recent()
+                    })
+                    .await?;
+                Ok::<_, anyhow::Error>(entries)
+            }
+            .await;
             if let Err(error) = owner.update(cx, |view, cx| {
                 match result {
                     Ok(entries) => {
@@ -150,8 +174,14 @@ impl CodeView {
 
     pub(crate) fn open_workspace_file(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         let directories = self.runtime.directories();
+        let written = match self.runtime.write_barrier() {
+            Ok(written) => written,
+            Err(error) => return self.root_error(&error, cx),
+        };
         let worker = self.runtime.spawn(async move {
-            let settings = WorkspaceSettings::load_file(&path)?;
+            written.await?;
+            let mut settings = WorkspaceSettings::load_file(&path)?;
+            WorkspaceStore::open(&directories)?.restore_project_trees(&mut settings)?;
             let entry = RecentWorkspace::workspace(path, settings.roots().len());
             let session = start_workspace(settings, &directories, true).await?;
             Ok::<_, anyhow::Error>((session, entry))
@@ -192,11 +222,14 @@ impl CodeView {
 
 fn recent_project(entry: &RecentWorkspace) -> RecentProject {
     let path = entry.path();
-    let title = path
-        .file_stem()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned();
+    let title = if entry.root_count().is_some() {
+        path.file_stem()
+    } else {
+        path.file_name()
+    }
+    .unwrap_or(path.as_os_str())
+    .to_string_lossy()
+    .into_owned();
     RecentProject {
         path: path.to_owned(),
         title,

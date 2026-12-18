@@ -36,6 +36,7 @@ mod note_links;
 mod notes;
 mod panel_resize;
 mod preferences;
+mod project_tree;
 #[path = "../searching/quick_ui.rs"]
 mod quick_ui;
 mod roots;

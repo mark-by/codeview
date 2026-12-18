@@ -41,8 +41,8 @@ impl RootFileTree {
     fn new(
         (root, id, tree, state): (Option<WorkspaceRoot>, RootId, Arc<Tree>, FileTreeState),
     ) -> Self {
-        let visibility = CanvasVisibility::new(state.hidden(), state.root_hidden());
-        let counts = tree.count_hidden(&state, &visibility);
+        let visibility = canvas_visibility(&state);
+        let counts = tree.count_hidden(&visibility);
         Self {
             root,
             id,
@@ -54,10 +54,14 @@ impl RootFileTree {
     }
 
     fn install_visibility(&mut self, state: FileTreeState) {
-        self.visibility = CanvasVisibility::new(state.hidden(), state.root_hidden());
-        self.counts = self.tree.count_hidden(&state, &self.visibility);
+        self.visibility = canvas_visibility(&state);
+        self.counts = self.tree.count_hidden(&self.visibility);
         self.state = Arc::new(state);
     }
+}
+
+fn canvas_visibility(state: &FileTreeState) -> CanvasVisibility {
+    CanvasVisibility::from_rules(state.hidden(), state.shown(), state.root_hidden())
 }
 
 #[derive(Clone, Copy)]
@@ -537,62 +541,17 @@ impl Tree {
         } else {
             root = !open;
         }
-        FileTreeState::new(
-            state.hidden().clone(),
-            expanded,
-            (state.root_hidden(), root),
-        )
+        state.with_disclosure(expanded, root)
     }
 }
 
 impl RootFileTree {
     fn set_visible(&self, path: Option<&str>, show: bool) -> FileTreeState {
-        let state = &self.state;
-        let Some(path) = path else {
-            return FileTreeState::new(
-                BTreeSet::new(),
-                state.expanded().clone(),
-                (!show, state.root_collapsed()),
-            );
-        };
-        let mut hidden = state.hidden().clone();
-        if show {
-            // При включении одного потомка раскрываем только его ветку.
-            hidden.retain(|entry| !is_inside(path, entry.as_str()));
-            if self.visibility.hides(path) {
-                self.hide_siblings(path, &mut hidden);
-            }
-        } else if let Ok(path) = RelativePath::new(path) {
-            hidden.insert(path);
+        let mut state = self.state.as_ref().clone();
+        if let Ok(path) = path.map(RelativePath::new).transpose() {
+            state.set_visible(path, show);
         }
-        hidden.retain(|entry| entry.as_str() == path || !is_inside(entry.as_str(), path));
-        FileTreeState::new(
-            hidden,
-            state.expanded().clone(),
-            (false, state.root_collapsed()),
-        )
-    }
-
-    fn hide_siblings(&self, target: &str, hidden: &mut BTreeSet<RelativePath>) {
-        let mut next = 0;
-        while let Some(node) = self.tree.nodes.get(next) {
-            if is_inside(target, node.path.as_str()) {
-                next = next.saturating_add(1);
-                continue;
-            }
-            next = node.end;
-            let parent = node.parent.and_then(|id| self.tree.nodes.get(id));
-            let restore = parent.map_or_else(
-                || self.state.root_hidden(),
-                |parent| {
-                    let path = parent.path.as_str();
-                    is_inside(target, path) && target != path && self.visibility.hides(path)
-                },
-            );
-            if restore {
-                hidden.insert(node.path.clone());
-            }
-        }
+        state
     }
 }
 
@@ -623,10 +582,11 @@ impl Tree {
     }
 
     pub(crate) fn excluded(&self, state: &FileTreeState) -> Vec<&str> {
+        let visibility = canvas_visibility(state);
         let mut paths: Vec<_> = self
             .nodes
             .iter()
-            .filter(|n| !n.directory && hidden_by(state, n.path.as_str()))
+            .filter(|n| !n.directory && visibility.hides(n.path.as_str()))
             .map(|n| n.path.as_str())
             .collect();
         paths.sort_unstable();
@@ -639,15 +599,6 @@ fn is_inside(path: &str, directory: &str) -> bool {
         || path
             .strip_prefix(directory)
             .is_some_and(|tail| tail.starts_with('/'))
-}
-
-#[cfg(test)]
-fn hidden_by(state: &FileTreeState, path: &str) -> bool {
-    state.root_hidden()
-        || state
-            .hidden()
-            .iter()
-            .any(|entry| is_inside(path, entry.as_str()))
 }
 
 fn filter_pattern(query: &str) -> Result<Regex, regex::Error> {

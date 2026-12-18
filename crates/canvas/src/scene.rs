@@ -69,7 +69,7 @@ pub struct CanvasVisibility {
     hidden_code: BTreeSet<codeview_model::RootId>,
     hidden_dependencies: BTreeSet<codeview_model::RootId>,
     workspace: Option<Arc<crate::WorkspaceVisibility>>,
-    hidden: Arc<BTreeSet<String>>,
+    hidden_by_path: Arc<BTreeMap<String, bool>>,
     changed_files: Option<Arc<BTreeSet<FileId>>>,
     note_files: Option<Arc<BTreeSet<FileId>>>,
     root_hidden: bool,
@@ -83,13 +83,32 @@ impl CanvasVisibility {
 
     /// Исключает целые ветки, не меняя исходный граф и инвентарь.
     pub fn new(paths: &BTreeSet<RelativePath>, root_hidden: bool) -> Self {
-        let hidden = paths.iter().map(|path| path.as_str().to_owned()).collect();
+        Self::from_rules(paths, &BTreeSet::new(), root_hidden)
+    }
+
+    /// Задаёт исключения для скрытых и показанных веток одного корня.
+    pub fn from_rules(
+        hidden: &BTreeSet<RelativePath>,
+        shown: &BTreeSet<RelativePath>,
+        root_hidden: bool,
+    ) -> Self {
+        let rules = hidden
+            .iter()
+            .map(|path| (path.as_str().to_owned(), true))
+            .chain(shown.iter().map(|path| (path.as_str().to_owned(), false)))
+            .collect();
         Self {
-            hidden: Arc::new(hidden),
-            workspace: None,
+            hidden_by_path: Arc::new(rules),
             root_hidden,
             ..Self::default()
         }
+    }
+
+    /// Возвращает путь и признак скрытия. Правило родителя идёт перед потомками.
+    pub fn path_rules(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.hidden_by_path
+            .iter()
+            .map(|(path, hidden)| (path.as_str(), *hidden))
     }
 
     /// Скрывает содержимое, сохраняя исходные размеры карточек.
@@ -107,17 +126,17 @@ impl CanvasVisibility {
         self.changed_files = Some(files);
     }
 
-    /// Проверяет путь и всех его родителей по границам компонентов.
+    /// Применяет ближайшее правило пути, иначе использует видимость корня.
     pub fn hides(&self, mut path: &str) -> bool {
-        if self.root_hidden || self.hidden.is_empty() {
+        if self.hidden_by_path.is_empty() {
             return self.root_hidden;
         }
         loop {
-            if self.hidden.contains(path) {
-                return true;
+            if let Some(hidden) = self.hidden_by_path.get(path) {
+                return *hidden;
             }
             let Some((parent, _)) = path.rsplit_once('/') else {
-                return false;
+                return self.root_hidden;
             };
             path = parent;
         }

@@ -7,6 +7,8 @@ use crate::{AppPreferences, Appearance, PersistenceError, WorkspaceStore};
 
 fn custom_preferences() -> AppPreferences {
     AppPreferences {
+        mcp_enabled: true,
+        mcp_port: 31415,
         navigation_width: Some(352),
         notes_width: Some(472),
         automatic_updates: Some(false),
@@ -53,6 +55,8 @@ fn legacy_database_keeps_workspace_and_starts_with_default_preferences() {
     assert_eq!(
         store.load_preferences().unwrap(),
         AppPreferences {
+            mcp_enabled: false,
+            mcp_port: 0,
             navigation_width: None,
             notes_width: None,
             automatic_updates: None,

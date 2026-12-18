@@ -17,7 +17,6 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 struct HttpClient {
     address: SocketAddr,
-    authorization: String,
     session: Option<String>,
 }
 
@@ -35,17 +34,9 @@ impl HttpClient {
             .and_then(|url| url.strip_suffix("/mcp"))
             .context("Ожидался локальный URL MCP")?
             .parse::<u16>()?;
-        let authorization = server
-            .pointer("/headers/Authorization")
-            .and_then(Value::as_str)
-            .context("Нет заголовка Authorization")?;
-        let token = authorization
-            .strip_prefix("Bearer ")
-            .context("Нет Bearer")?;
-        assert!(!token.is_empty() && !token.contains(char::is_whitespace));
+        assert!(server.get("headers").is_none());
         Ok(Self {
             address: ([127, 0, 0, 1], port).into(),
-            authorization: authorization.to_owned(),
             session: None,
         })
     }
@@ -58,10 +49,9 @@ impl HttpClient {
         write!(
             stream,
             "POST /mcp HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
-             Authorization: {}\r\nAccept: application/json, text/event-stream\r\n\
+             Accept: application/json, text/event-stream\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\n",
             self.address,
-            self.authorization,
             body.len()
         )?;
         if let Some(session) = &self.session {
@@ -102,6 +92,43 @@ impl HttpClient {
         assert_eq!(reply.get("id"), request.get("id"));
         Ok(reply)
     }
+}
+
+#[test]
+fn mcp_toggle_survives_restart_across_projects() -> anyhow::Result<()> {
+    // Включаем сервер в первом проекте.
+    let storage = tempfile::tempdir()?;
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let open = |project: &std::path::Path| {
+        let mut ui = Ui::start(dirs.clone(), Some(project));
+        ui.wait_for(|view, _| {
+            view.preferences_ready && !view.workspace_load.opening && !view.mcp.starting()
+        });
+        ui.click("open-settings");
+        ui.click("settings-nav-agent");
+        ui
+    };
+    let mut ui = open(first.path());
+    ui.click("agent-mcp-toggle");
+    ui.wait_for(|view, _| view.mcp.enabled());
+    let url = ui.frame(|view, _, _| view.mcp.url().unwrap());
+    drop(ui);
+
+    // Другой проект должен использовать тот же адрес без повторного включения.
+    let mut ui = open(second.path());
+    assert_eq!(ui.frame(|view, _, _| view.mcp.url()), Some(url));
+    ui.click("agent-mcp-toggle");
+    drop(ui);
+
+    // После отключения сервер не запускается и в первом проекте.
+    let mut ui = open(first.path());
+    ui.frame(|view, _, _| assert!(!view.mcp.enabled() && view.mcp.error().is_none()));
+    Ok(())
 }
 
 #[test]

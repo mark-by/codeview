@@ -23,7 +23,23 @@ const PING: &str = r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
 
 fn start() -> Result<(Server, mpsc::Receiver<Event>)> {
     let (events, receiver) = mpsc::channel(1);
-    Ok((Server::start(events)?, receiver))
+    Ok((Server::start(events, 0)?, receiver))
+}
+
+#[tokio::test]
+async fn occupied_port_does_not_fall_back_to_another_port() -> Result<()> {
+    let (server, _receiver) = start()?;
+    let (events, _other_receiver) = mpsc::channel(1);
+
+    let Err(error) = Server::start(events, server.port()) else {
+        bail!("Сервер запустился при занятом порте");
+    };
+
+    assert_eq!(
+        error.downcast::<std::io::Error>()?.kind(),
+        std::io::ErrorKind::AddrInUse
+    );
+    Ok(())
 }
 
 async fn next(events: &mut mpsc::Receiver<Event>) -> Result<Event> {

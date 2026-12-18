@@ -89,8 +89,8 @@ impl AgentEditor {
                 Switch::new("agent-mcp-toggle")
                     .small()
                     .accessibility_label("Local MCP server")
-                    .checked(enabled)
-                    .disabled(starting)
+                    .checked(view.preferences.mcp_enabled)
+                    .disabled(!view.preferences_ready || starting)
                     .on_change(move |enabled, _, cx| {
                         if let Some(owner) = toggle_owner.upgrade() {
                             owner.update(cx, |view, cx| view.set_mcp_enabled(*enabled, cx));
@@ -137,7 +137,7 @@ impl AgentEditor {
             }))
             .children(config.map(|config| {
                 setting_row(
-                    "Configuration (includes token)",
+                    "Configuration",
                     Self::copy_button("agent-copy-config", config),
                     cx,
                 )

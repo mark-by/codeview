@@ -14,17 +14,16 @@ mod transport;
 
 #[cfg(test)]
 #[tokio::test]
-async fn setup_explains_note_files_without_exposing_the_token() -> anyhow::Result<()> {
+async fn setup_explains_note_files_without_authorization() -> anyhow::Result<()> {
     let (events, _receiver) = tokio::sync::mpsc::channel(1);
-    let server = Server::start(events)?;
-    let authorization = server.authorization();
-    let token = authorization.strip_prefix("Bearer ").unwrap();
+    let server = Server::start(events, 0)?;
     let mcp = Mcp {
         server: Some(server),
         ..Mcp::default()
     };
     let instructions = mcp.instructions().unwrap();
-    assert!(!instructions.contains(token));
+    assert!(!instructions.contains("Authorization"));
+    assert!(instructions.contains(&mcp.url().unwrap()));
     assert!(instructions.split_whitespace().any(|word| word == "files"));
     assert!(instructions.contains("show_note_files"));
     Ok(())
@@ -32,14 +31,17 @@ async fn setup_explains_note_files_without_exposing_the_token() -> anyhow::Resul
 
 #[cfg(test)]
 #[tokio::test]
-async fn restarting_http_rotates_the_access_token() -> anyhow::Result<()> {
+async fn configuration_needs_only_the_local_http_url() -> anyhow::Result<()> {
     let (events, _receiver) = tokio::sync::mpsc::channel(1);
-    let first = Server::start(events.clone())?;
-    let previous = first.authorization();
-    drop(first);
-    let next = Server::start(events)?;
-    assert!(next.authorization().starts_with("Bearer "));
-    assert_ne!(next.authorization(), previous);
+    let mcp = Mcp {
+        server: Some(Server::start(events, 0)?),
+        ..Mcp::default()
+    };
+    let config: serde_json::Value = serde_json::from_str(&mcp.config().unwrap())?;
+    assert_eq!(
+        config,
+        json!({"mcpServers":{"codeview":{"type":"http","url":mcp.url().unwrap()}}})
+    );
     Ok(())
 }
 
@@ -96,8 +98,7 @@ impl Mcp {
         let server = self.server.as_ref()?;
         let config = json!({"mcpServers":{"codeview":{
             "type":"http",
-            "url":server.url(),
-            "headers":{"Authorization":server.authorization()}
+            "url":server.url()
         }}});
         Some(config.to_string())
     }
@@ -110,7 +111,6 @@ impl Mcp {
         let url = self.url()?;
         Some(format!(
             "Подключитесь к CodeView через Streamable HTTP по адресу {url}. \
-             Используйте заголовок Authorization из Configuration в настройках Agent & MCP. Не публикуйте токен. \
              Вызовите read_graph для получения root и относительных путей. \
              Используйте read_file и read_selection для чтения, focus_file для перехода. \
              Публикуйте заметки через publish_note с полями title и body. \
@@ -129,12 +129,17 @@ impl Mcp {
 
 impl CodeView {
     pub(crate) fn set_mcp_enabled(&mut self, enabled: bool, cx: &mut Context<'_, Self>) {
-        if enabled && (self.mcp.enabled() || self.mcp.starting()) {
+        if self.preferences.mcp_enabled == enabled {
             return;
         }
+        self.preferences.mcp_enabled = enabled;
+        self.save_preferences(cx);
+        self.apply_mcp_preference(cx);
+    }
+
+    pub(super) fn apply_mcp_preference(&mut self, cx: &mut Context<'_, Self>) {
         self.mcp = Mcp::default();
-        cx.notify();
-        if enabled {
+        if self.preferences.mcp_enabled {
             match self.start_mcp(cx) {
                 Ok(task) => self.mcp.task = Some(task),
                 Err(error) => self.mcp.error = Some(error),
@@ -144,7 +149,10 @@ impl CodeView {
 
     fn start_mcp(&self, cx: &Context<'_, Self>) -> Result<Task<()>, String> {
         let (events, mut receiver) = tokio::sync::mpsc::channel(32);
-        let start = self.runtime.spawn(async move { Server::start(events) })?;
+        let port = self.preferences.mcp_port;
+        let start = self
+            .runtime
+            .spawn(async move { Server::start(events, port) })?;
         Ok(cx.spawn(async move |owner, cx| {
             let result = start
                 .await
@@ -153,7 +161,13 @@ impl CodeView {
             if owner
                 .update(cx, |view, cx| {
                     match result {
-                        Ok(server) => view.mcp.server = Some(server),
+                        Ok(server) => {
+                            if port == 0 {
+                                view.preferences.mcp_port = server.port();
+                                view.save_preferences(cx);
+                            }
+                            view.mcp.server = Some(server);
+                        }
                         Err(error) => view.mcp.error = Some(error.to_string()),
                     }
                     cx.notify();
