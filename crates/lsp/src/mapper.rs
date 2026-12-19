@@ -1,6 +1,9 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    sync::Arc,
+};
 
-use codeview_model::{ExternalLocation, FileId, Location, SourceLocation};
+use codeview_model::{DocumentRevision, ExternalLocation, FileId, Location, SourceLocation};
 use lsp_types::{Range, Uri};
 use url::Url;
 
@@ -8,7 +11,12 @@ use super::{LspError, position::range_to_offsets, session::Session};
 
 pub(super) struct LocationMapper<'a> {
     session: &'a Session,
-    cache: HashMap<Url, Arc<str>>,
+    cache: HashMap<Url, LocationDocument>,
+}
+
+enum LocationDocument {
+    Workspace(FileId, Arc<str>),
+    External(Arc<str>, DocumentRevision),
 }
 
 impl<'a> LocationMapper<'a> {
@@ -28,35 +36,45 @@ impl<'a> LocationMapper<'a> {
             uri: uri.as_str().to_owned(),
             reason: error.to_string(),
         })?;
-        let file = self.session.root.workspace_file(&url)?;
-        let text = self.text(&url, file.as_ref()).await?;
-        let range = range_to_offsets(&text, range, self.session.capabilities.encoding)?;
-        Ok(file.map_or_else(
-            || SourceLocation::External(ExternalLocation::new(url, range)),
-            |file| SourceLocation::Workspace(Location::new(file, range)),
-        ))
+        let encoding = self.session.capabilities.encoding;
+        let document = self.document(&url).await?;
+        let text = match document {
+            LocationDocument::Workspace(_, text) | LocationDocument::External(text, _) => text,
+        };
+        let range = range_to_offsets(text, range, encoding)?;
+        Ok(match document {
+            LocationDocument::Workspace(file, _) => {
+                SourceLocation::Workspace(Location::new(file.clone(), range))
+            }
+            LocationDocument::External(_, revision) => {
+                SourceLocation::External(ExternalLocation::new(url, range, *revision))
+            }
+        })
     }
 
-    async fn text(&mut self, url: &Url, file: Option<&FileId>) -> Result<Arc<str>, LspError> {
-        if let Some(text) = self.cache.get(url) {
-            return Ok(Arc::clone(text));
-        }
-        let text = if let Some(file) = file {
+    async fn document(&mut self, url: &Url) -> Result<&LocationDocument, LspError> {
+        let entry = match self.cache.entry(url.clone()) {
+            Entry::Occupied(entry) => return Ok(entry.into_mut()),
+            Entry::Vacant(entry) => entry,
+        };
+        let document = if let Some(file) = self.session.root.workspace_file(url)? {
             let open = {
                 let documents = self.session.documents.lock().await;
                 documents
-                    .get(file)
+                    .get(&file)
                     .map(|document| Arc::clone(&document.text))
             };
-            match open {
+            let text = match open {
                 Some(text) => text,
                 None => read_file(url).await?,
-            }
+            };
+            LocationDocument::Workspace(file, text)
         } else {
-            read_file(url).await?
+            let text = read_file(url).await?;
+            let revision = DocumentRevision::from_content(text.as_bytes());
+            LocationDocument::External(text, revision)
         };
-        self.cache.insert(url.clone(), Arc::clone(&text));
-        Ok(text)
+        Ok(entry.insert(document))
     }
 }
 

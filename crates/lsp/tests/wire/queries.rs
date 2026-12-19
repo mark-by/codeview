@@ -1,8 +1,8 @@
 use super::support::{Fixture, success_locations};
 use codeview_lsp::{Language, LspError, OpenDocument, PositionEncoding, QueryKind, QueryStatus};
 use codeview_model::{
-    ByteOffset, ExternalLocation, FileId, Location, RelativePath, RootRevision, SourceLocation,
-    TextRange,
+    ByteOffset, DocumentRevision, ExternalLocation, FileId, Location, RelativePath, RootRevision,
+    SourceLocation, TextRange,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -116,6 +116,7 @@ async fn incoming_call_sites_use_the_callers_external_document() {
         SourceLocation::External(ExternalLocation::new(
             fixture.external_url.clone(),
             name(start).expect("диапазон"),
+            DocumentRevision::from_content(CALLER.as_bytes()),
         ))
     };
     assert_eq!(success_locations(&outcome).expect("ответ"), &[location(3)]);

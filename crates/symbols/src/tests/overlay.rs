@@ -42,7 +42,8 @@ fn locations_are_categorized_and_connected_files_include_workspace_targets() {
     let destination = file(root, "src/destination.rs");
     let range = TextRange::new(ByteOffset::new(1), ByteOffset::new(3)).unwrap();
     let url = "file:///usr/local/lib/external.rs".parse().unwrap();
-    let external = SourceLocation::External(ExternalLocation::new(url, range));
+    let revision = DocumentRevision::from_content(b"fn external() {}");
+    let external = SourceLocation::External(ExternalLocation::new(url, range, revision));
     let mut state = SymbolsState::new();
     state.select(selected.clone(), crate::SelectionMode::Replace);
     let query = state

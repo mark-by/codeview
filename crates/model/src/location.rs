@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
-use crate::FileId;
+use crate::{DocumentRevision, FileId};
 
 /// Смещение в байтах от начала документа, а не строка или UTF-16 code unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -104,12 +104,17 @@ impl Location {
 pub struct ExternalLocation {
     url: Url,
     range: TextRange,
+    revision: DocumentRevision,
 }
 
 impl ExternalLocation {
-    /// Создаёт внешнюю location без присваивания ей внутреннего `FileId`.
-    pub const fn new(url: Url, range: TextRange) -> Self {
-        Self { url, range }
+    /// Связывает внешний URI и диапазон с ревизией исходного текста.
+    pub const fn new(url: Url, range: TextRange, revision: DocumentRevision) -> Self {
+        Self {
+            url,
+            range,
+            revision,
+        }
     }
 
     /// Возвращает абсолютный URI внешнего документа.
@@ -120,6 +125,11 @@ impl ExternalLocation {
     /// Возвращает диапазон внутри внешнего документа.
     pub const fn range(&self) -> TextRange {
         self.range
+    }
+
+    /// Возвращает ревизию текста, по которому вычислен диапазон.
+    pub const fn revision(&self) -> DocumentRevision {
+        self.revision
     }
 }
 

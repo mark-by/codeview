@@ -27,18 +27,7 @@ pub(super) fn row(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
-    let snippet = row
-        .location
-        .workspace()
-        .ok()
-        .and_then(|location| {
-            if row.base {
-                canvas.base_source_excerpt(location.file())
-            } else {
-                canvas.source_excerpt(location.file())
-            }
-        })
-        .zip(row.target);
+    let snippet = row.snippet(canvas);
     let content = v_flex()
         .w_full()
         .min_w_0()

@@ -1,9 +1,17 @@
-use std::{collections::HashSet, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
-use codeview_canvas::CanvasView;
+use codeview_canvas::{CanvasView, CodeSide, SourceExcerpt};
 use codeview_lsp::QueryKind;
-use codeview_model::{FileId, Location, QueryId, RelativePath, RootRevision, SourceLocation};
+use codeview_model::{
+    DocumentRevision, ExternalLocation, FileId, Location, QueryId, RelativePath, RootRevision,
+    SourceLocation,
+};
 use codeview_persistence::WorkspaceRoot;
+use codeview_source::SourceFile;
 use codeview_symbols::{SelectedSymbol, SymbolAnswer};
 use gpui_kit::{App, SharedString};
 
@@ -23,6 +31,7 @@ enum Status {
     Current {
         queries: Vec<QueryId>,
         pending: bool,
+        side: CodeSide,
     },
     Stale,
 }
@@ -33,8 +42,26 @@ pub(super) struct Row {
     pub(super) path: SharedString,
     pub(super) query: QueryId,
     pub(super) location: SourceLocation,
-    pub(super) target: Option<usize>,
-    pub(super) base: bool,
+    target: Option<usize>,
+    side: CodeSide,
+    external_source: Option<Arc<str>>,
+}
+
+impl Row {
+    pub(super) fn snippet<'a>(&self, canvas: &'a CanvasView) -> Option<(&'a SourceExcerpt, usize)> {
+        let location = self.location.workspace().ok()?;
+        let (source, target) = source_target(canvas, (location, self.side))?;
+        if self.target != Some(target) {
+            return None;
+        }
+        if let Some(expected) = &self.external_source {
+            let shown = source.document()?;
+            if !same_document(expected, shown) {
+                return None;
+            }
+        }
+        Some((source, target))
+    }
 }
 
 impl Locations {
@@ -80,6 +107,7 @@ impl Locations {
             Status::Current {
                 queries: answers.iter().map(|answer| answer.query_id()).collect(),
                 pending,
+                side: view.symbols.side(self.symbol.id()),
             }
         } else {
             Status::Stale
@@ -88,9 +116,14 @@ impl Locations {
             return false;
         }
         let rows_changed = match (&self.status, &status) {
-            (Some(Status::Current { queries: old, .. }), Status::Current { queries, .. }) => {
-                old != queries
-            }
+            (
+                Some(Status::Current {
+                    queries: old,
+                    side: old_side,
+                    ..
+                }),
+                Status::Current { queries, side, .. },
+            ) => old != queries || old_side != side,
             _ => true,
         };
         self.status = Some(status);
@@ -137,8 +170,9 @@ impl Locations {
 
     pub(super) fn can_navigate(&self, row: &Row, (view, cx): (&CodeView, &App)) -> bool {
         self.is_current(view)
-            && row.target.is_some()
-            && row.target == target_row(view.canvas.read(cx), view, (&row.location, row.base))
+            && row.side == view.symbols.side(self.symbol.id())
+            && row.snippet(view.canvas.read(cx)).is_some()
+            && has_source_range(view, (&row.location, row.side))
             && view.answer_groups(&self.symbol).any(|group| {
                 matches!(group, Group::Answer(answer)
                     if answer.query_id() == row.query && view.current_answer(answer))
@@ -148,33 +182,56 @@ impl Locations {
 
 fn collect_rows(view: &CodeView, answers: &[&SymbolAnswer], cx: &App) -> Vec<Row> {
     let mut seen = HashSet::new();
+    let mut verified_sources = HashMap::new();
     let canvas = view.canvas.read(cx);
-    let roots = view
-        .snapshot
-        .as_ref()
-        .map_or(&[][..], |snapshot| snapshot.roots());
+    let snapshot = view.snapshot.as_deref();
+    let roots = snapshot.map_or(&[][..], codeview_workspace::RevisionSnapshot::roots);
     answers
         .iter()
         .flat_map(|answer| {
             let id = answer.symbol().id();
-            let base = view.symbols.is_base(id);
-            let resolve_external = !base
+            let side = view.symbols.side(id);
+            let resolve_external = side == CodeSide::Current
                 && view
                     .symbols
                     .scope(id)
                     .is_some_and(|scope| matches!(scope.origin(), AnswerOrigin::Working(_)));
             answer.locations().iter().map(move |location| {
-                let location = if resolve_external {
-                    resolve_location(location.location(), roots)
-                } else {
-                    location.location().clone()
-                };
-                (answer.query_id(), answer.kind(), location, base)
+                (
+                    answer.query_id(),
+                    answer.kind(),
+                    location.location(),
+                    (side, resolve_external),
+                )
             })
         })
-        .filter(|(query, _, location, _)| seen.insert((*query, location.clone())))
-        .map(|(query, kind, location, base)| {
-            let target = target_row(canvas, view, (&location, base));
+        .filter_map(|(query, kind, location, (side, resolve_external))| {
+            let promoted = if resolve_external {
+                location.workspace().err().and_then(|external| {
+                    resolve_location(external, roots, |file| {
+                        *verified_sources.entry(file.clone()).or_insert_with(|| {
+                            let shown = source_on(canvas, (file, side))?.document()?;
+                            let source = snapshot?.source().get_file(file)?;
+                            Some((shown, verified_revision(source, shown)?))
+                        })
+                    })
+                })
+            } else {
+                None
+            };
+            let (location, external_source) = promoted.map_or_else(
+                || (location.clone(), None),
+                |(location, source)| (SourceLocation::Workspace(location), Some(source)),
+            );
+            if !seen.insert((query, location.clone())) {
+                return None;
+            }
+            let target = location
+                .workspace()
+                .ok()
+                .filter(|_| has_source_range(view, (&location, side)))
+                .and_then(|location| source_target(canvas, (location, side)))
+                .map(|(_, row)| row);
             let (identity, path, range) = match location.workspace() {
                 Ok(location) => {
                     let file = location.file();
@@ -200,52 +257,74 @@ fn collect_rows(view: &CodeView, answers: &[&SymbolAnswer], cx: &App) -> Vec<Row
                 range.start().get(),
                 range.end().get()
             );
-            Row {
+            Some(Row {
                 id: id.into(),
                 kind: kind_label(kind),
                 path: path.into(),
                 query,
                 location,
                 target,
-                base,
-            }
+                side,
+                external_source,
+            })
         })
         .collect()
 }
 
-fn resolve_location(at: &SourceLocation, roots: &[WorkspaceRoot]) -> SourceLocation {
-    let Some(location) = at.workspace().err().and_then(|external| {
-        // Сессия LSP считает внешними даже файлы другого открытого корня.
-        let path = external.url().to_file_path().ok()?;
-        let (root, relative) = roots
-            .iter()
-            .filter_map(|root| path.strip_prefix(root.path()).ok().map(|path| (root, path)))
-            .max_by_key(|(root, _)| root.path().components().count())?;
-        let relative = RelativePath::new(relative.to_str()?).ok()?;
-        Some(Location::new(
-            FileId::new(root.id(), relative),
-            external.range(),
-        ))
-    }) else {
-        return at.clone();
-    };
-    SourceLocation::Workspace(location)
+fn resolve_location<'a>(
+    external: &ExternalLocation,
+    roots: &[WorkspaceRoot],
+    displayed: impl FnOnce(&FileId) -> Option<(&'a Arc<str>, DocumentRevision)>,
+) -> Option<(Location, Arc<str>)> {
+    // Сессия LSP считает внешними даже файлы другого открытого корня.
+    let path = external.url().to_file_path().ok()?;
+    let (root, relative) = roots
+        .iter()
+        .filter_map(|root| path.strip_prefix(root.path()).ok().map(|path| (root, path)))
+        .max_by_key(|(root, _)| root.path().components().count())?;
+    let relative = RelativePath::new(relative.to_str()?).ok()?;
+    let file = FileId::new(root.id(), relative);
+    let (source, revision) = displayed(&file)?;
+    (revision == external.revision())
+        .then(|| (Location::new(file, external.range()), Arc::clone(source)))
 }
 
-fn target_row(
-    canvas: &CanvasView,
-    view: &CodeView,
-    (at, base): (&SourceLocation, bool),
-) -> Option<usize> {
-    let at = at.workspace().ok()?;
-    if base {
-        return canvas
-            .base_source_excerpt(at.file())?
-            .reference_row(at.range());
+fn source_on<'a>(
+    canvas: &'a CanvasView,
+    (file, side): (&FileId, CodeSide),
+) -> Option<&'a SourceExcerpt> {
+    match side {
+        CodeSide::Base => canvas.base_source_excerpt(file),
+        CodeSide::Current => canvas.source_excerpt(file),
+        _ => None,
     }
+}
+
+fn verified_revision(source: &SourceFile, shown: &Arc<str>) -> Option<DocumentRevision> {
+    // Снимок уже содержит ревизию. Холст может ещё показывать предыдущий исходник.
+    same_document(source.text().ok()?, shown).then_some(source.revision())
+}
+
+fn same_document(expected: &Arc<str>, shown: &Arc<str>) -> bool {
+    Arc::ptr_eq(expected, shown) || expected == shown
+}
+
+fn source_target<'a>(
+    canvas: &'a CanvasView,
+    (at, side): (&Location, CodeSide),
+) -> Option<(&'a SourceExcerpt, usize)> {
+    let source = source_on(canvas, (at.file(), side))?;
+    Some((source, source.reference_row(at.range())?))
+}
+
+fn has_source_range(view: &CodeView, (at, side): (&SourceLocation, CodeSide)) -> bool {
     // Индекс проверяет границы UTF-8 по тому же снимку, что и исходник холста.
-    view.search_index.as_ref()?.line_number(at)?;
-    canvas.source_excerpt(at.file())?.reference_row(at.range())
+    side == CodeSide::Base
+        || at.workspace().ok().is_some_and(|at| {
+            view.search_index
+                .as_ref()
+                .is_some_and(|index| index.line_number(at).is_some())
+        })
 }
 
 const fn kind_label(kind: QueryKind) -> &'static str {
@@ -264,25 +343,94 @@ const fn kind_label(kind: QueryKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use codeview_model::{ByteOffset, ExternalLocation, RootId, TextRange};
+    use codeview_model::{ByteOffset, RootId, TextRange};
+    use codeview_source::SourceSnapshot;
 
     use super::*;
+
+    const FILE_PATH: &str = "src/lib.rs";
+    const MAPPED: &str = "pub fn  old() {}\n";
+    const DISPLAYED: &str = "pub fn  new() {}\n";
+
+    fn external_location() -> anyhow::Result<ExternalLocation> {
+        let range = TextRange::new(ByteOffset::new(8), ByteOffset::new(11))?;
+        let uri = "file:///projects/beta/src/lib.rs".parse()?;
+        let revision = DocumentRevision::from_content(MAPPED.as_bytes());
+        Ok(ExternalLocation::new(uri, range, revision))
+    }
+
+    fn snapshot_with_file(root: RootId, text: &str) -> anyhow::Result<SourceSnapshot> {
+        let files = [(RelativePath::new(FILE_PATH)?, text.as_bytes().to_vec())];
+        Ok(SourceSnapshot::from_blobs(root, files.into()).0)
+    }
+
+    #[test]
+    fn keeps_an_open_root_uri_external_without_displayed_source() -> anyhow::Result<()> {
+        // В открытом корне нет показанного исходника для URI.
+        let root = WorkspaceRoot::new(RootId::new(), "/projects/beta".into())?;
+        let external = external_location()?;
+
+        assert_eq!(resolve_location(&external, &[root], |_| None), None);
+        Ok(())
+    }
 
     #[test]
     fn resolves_a_file_uri_in_the_other_open_root() -> anyhow::Result<()> {
         // Arrange: в двух корнях есть один относительный путь.
         let first = WorkspaceRoot::new(RootId::new(), "/projects/alpha".into())?;
         let second = WorkspaceRoot::new(RootId::new(), "/projects/beta".into())?;
-        let file = FileId::new(second.id(), RelativePath::new("src/lib.rs")?);
-        let range = TextRange::new(ByteOffset::new(8), ByteOffset::new(11))?;
-        let external = ExternalLocation::new("file:///projects/beta/src/lib.rs".parse()?, range);
-        let answer = SourceLocation::External(external);
+        let file = FileId::new(second.id(), RelativePath::new(FILE_PATH)?);
+        let external = external_location()?;
+        let snapshot = snapshot_with_file(second.id(), MAPPED)?;
+        let shown = Arc::<str>::from(MAPPED);
 
         // Act: сопоставляем адрес сервера с открытыми корнями.
-        let shown = resolve_location(&answer, &[first, second]);
+        let resolved = resolve_location(&external, &[first, second], |candidate| {
+            let source = snapshot.get_file(candidate)?;
+            Some((&shown, verified_revision(source, &shown)?))
+        });
 
         // Assert: переход использует второй корень и сохраняет исходный диапазон.
-        assert_eq!(shown, SourceLocation::Workspace(Location::new(file, range)));
+        assert_eq!(
+            resolved,
+            Some((Location::new(file, external.range()), shown))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_a_same_length_edit_in_the_other_open_root() -> anyhow::Result<()> {
+        let first = WorkspaceRoot::new(RootId::new(), "/projects/alpha".into())?;
+        let second = WorkspaceRoot::new(RootId::new(), "/projects/beta".into())?;
+        let external = external_location()?;
+        let shown = Arc::<str>::from(DISPLAYED);
+        assert_eq!(MAPPED.len(), shown.len());
+        assert_eq!(shown.get(8..11), Some("new"));
+        let snapshot = snapshot_with_file(second.id(), DISPLAYED)?;
+
+        let resolved = resolve_location(&external, &[first, second], |file| {
+            let source = snapshot.get_file(file)?;
+            Some((&shown, verified_revision(source, &shown)?))
+        });
+
+        assert_eq!(resolved, None);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_a_matching_snapshot_revision_when_the_canvas_shows_other_bytes() -> anyhow::Result<()>
+    {
+        let root = WorkspaceRoot::new(RootId::new(), "/projects/beta".into())?;
+        let external = external_location()?;
+        let snapshot = snapshot_with_file(root.id(), MAPPED)?;
+        let shown = Arc::<str>::from(DISPLAYED);
+
+        let resolved = resolve_location(&external, &[root], |file| {
+            let source = snapshot.get_file(file)?;
+            Some((&shown, verified_revision(source, &shown)?))
+        });
+
+        assert_eq!(resolved, None);
         Ok(())
     }
 }

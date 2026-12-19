@@ -88,12 +88,17 @@ fn dependency_record_changes_target_without_changing_identity_inputs() {
 fn external_location_is_not_a_workspace_location() {
     let range = TextRange::new(ByteOffset::new(4), ByteOffset::new(8)).unwrap();
     let url = Url::parse("file:///usr/local/lib/example.rs").unwrap();
-    let location = SourceLocation::External(ExternalLocation::new(url.clone(), range));
+    let revision = DocumentRevision::from_content(b"pub fn example() {}");
+    let location = SourceLocation::External(ExternalLocation::new(url.clone(), range, revision));
+    let serialized = serde_json::to_string(&location).unwrap();
+    let restored: SourceLocation = serde_json::from_str(&serialized).unwrap();
 
-    match location {
-        SourceLocation::External(external) => assert_eq!(external.url(), &url),
-        SourceLocation::Workspace(_) => panic!("external URI became a workspace location"),
-    }
+    let external = restored
+        .workspace()
+        .expect_err("внешний URI получил FileId");
+    assert_eq!(external.url(), &url);
+    assert_eq!(external.range(), range);
+    assert_eq!(external.revision(), revision);
 }
 
 #[test]
