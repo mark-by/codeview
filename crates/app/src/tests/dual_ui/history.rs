@@ -203,7 +203,7 @@ fn history_snapshot_swap_and_exit_do_not_checkout_or_lose_live_edits() -> anyhow
             .snapshot()
             .source()
             .get_file(&id)
-            .is_some_and(|source| source.content().as_ref() == b"fn latest() {}\n")
+            .is_some_and(|source| source.content() == b"fn latest() {}\n")
     });
     ui.frame(|view, _, _| assert_eq!(view.documents.get(&id).unwrap().as_ref(), "fn old() {}\n"));
     ui.click("git-exit-comparison");

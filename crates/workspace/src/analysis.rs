@@ -65,9 +65,14 @@ fn input(source: &SourceFile) -> Result<AnalysisInput, WorkspaceFailure> {
     let path = id.path().as_str();
     let language =
         language(path).ok_or_else(|| failure(id, "unsupported source language".to_owned()))?;
-    let content = std::str::from_utf8(source.content())
+    let content = source
+        .text()
         .map_err(|error| failure(id, format!("source is not UTF-8: {error}")))?;
-    Ok(AnalysisInput::new(id.clone(), language, content.to_owned()))
+    Ok(AnalysisInput::new(
+        id.clone(),
+        language,
+        content.to_string(),
+    ))
 }
 
 fn extraction_failures(delta: &AnalysisDelta) -> Vec<WorkspaceFailure> {

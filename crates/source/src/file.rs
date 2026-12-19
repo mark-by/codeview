@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
+use std::{collections::BTreeMap, str::Utf8Error, sync::Arc, time::SystemTime};
 
 use bytes::Bytes;
 use codeview_model::{DocumentRevision, FileId, RelativePath, RootId};
@@ -38,26 +38,45 @@ impl FileMetadata {
 pub struct SourceFile {
     metadata: FileMetadata,
     revision: DocumentRevision,
-    content: Bytes,
+    content: Content,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Content {
+    Text(Arc<str>),
+    NonUtf8(Bytes, Utf8Error),
+}
+
+impl Content {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(text) => text.as_bytes(),
+            Self::NonUtf8(bytes, _) => bytes,
+        }
+    }
 }
 
 impl SourceFile {
-    pub(crate) fn is_code_member(path: &RelativePath, content: &[u8]) -> bool {
-        match std::str::from_utf8(content) {
-            Ok(_) => !content.contains(&0),
-            // Сохраняем существующие узлы ресурсов и диагностику повреждённых
-            // исходников; открытие dot-путей добавляет только текст.
-            Err(_) => !path.as_str().split('/').any(|name| name.starts_with('.')),
-        }
-    }
-
-    pub(crate) fn new(metadata: FileMetadata, content: Bytes) -> Self {
-        let revision = DocumentRevision::from_content(&content);
-        Self {
+    pub(crate) fn from_bytes(metadata: FileMetadata, bytes: Vec<u8>) -> Option<Self> {
+        let content = match std::str::from_utf8(&bytes) {
+            Ok(text) if text.contains('\0') => return None,
+            Ok(text) => Content::Text(Arc::from(text)),
+            Err(error) => {
+                // В скрытых путях учитываем только текст. В остальных сохраняем ресурсы
+                // и причину ошибки для диагностики повреждённых исходников.
+                let path = metadata.id().path().as_str();
+                if path.split('/').any(|name| name.starts_with('.')) {
+                    return None;
+                }
+                Content::NonUtf8(Bytes::from(bytes), error)
+            }
+        };
+        let revision = DocumentRevision::from_content(content.as_bytes());
+        Some(Self {
             metadata,
             revision,
             content,
-        }
+        })
     }
 
     /// Возвращает filesystem metadata файла.
@@ -71,8 +90,19 @@ impl SourceFile {
     }
 
     /// Возвращает неизменяемый буфер содержимого без копирования.
-    pub const fn content(&self) -> &Bytes {
-        &self.content
+    pub fn content(&self) -> &[u8] {
+        self.content.as_bytes()
+    }
+
+    /// Возвращает общий текст этой ревизии.
+    ///
+    /// # Errors
+    /// Для двоичного файла возвращает ошибку проверки UTF-8 при чтении.
+    pub const fn text(&self) -> Result<&Arc<str>, Utf8Error> {
+        match &self.content {
+            Content::Text(text) => Ok(text),
+            Content::NonUtf8(_, error) => Err(*error),
+        }
     }
 }
 
@@ -142,9 +172,9 @@ impl SourceSnapshot {
         for (path, content) in blobs {
             let id = FileId::new(root, path.clone());
             let size = u64::try_from(content.len()).unwrap_or(u64::MAX);
-            if SourceFile::is_code_member(&path, &content) {
-                let metadata = FileMetadata::new(id.clone(), size, None);
-                files.insert(path, SourceFile::new(metadata, Bytes::from(content)));
+            let metadata = FileMetadata::new(id.clone(), size, None);
+            if let Some(file) = SourceFile::from_bytes(metadata, content) {
+                files.insert(path, file);
             }
             inventory.insert(id, size);
         }

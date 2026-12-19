@@ -185,7 +185,7 @@ fn compare_snapshot(
         let current = snapshot
             .source()
             .get_file(&file)
-            .map(|source| source.content().as_ref());
+            .map(codeview_source::SourceFile::content);
         if current.is_none() && snapshot.inventory().contains_key(&file) {
             changes.insert(file, FileChange::binary());
             continue;

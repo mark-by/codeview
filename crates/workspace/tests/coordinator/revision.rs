@@ -78,7 +78,7 @@ fn history_uses_blob_content_and_excludes_live_only_files() -> Result<(), TestEr
     // Assert: импорт не разрешается через диск, а рабочая копия не меняется.
     let main = Fixture::file(&snapshot, MAIN)?;
     let source = snapshot.source().get_file(&main).test_expect("исходник")?;
-    assert_eq!(source.content().as_ref(), historical);
+    assert_eq!(source.content(), historical);
     assert_eq!(source.metadata().modified(), None);
     assert_eq!(snapshot.source().len(), 1);
     assert_eq!(snapshot.symbol_blocks(&main).len(), 1);

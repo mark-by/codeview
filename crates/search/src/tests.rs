@@ -71,6 +71,42 @@ fn write(root: &std::path::Path, path: &str, content: &str) {
 }
 
 #[test]
+fn indexed_document_shares_source_bytes() {
+    // Arrange: снимок содержит непустой текст UTF-8.
+    let fixture = Fixture::new(&[("src/a.rs", "Привет\n")]);
+    let snapshot = fixture.snapshot();
+    let id = fixture.file("src/a.rs");
+    let source = snapshot.get_file(&id).expect("файл есть в снимке");
+
+    // Act: получаем документ из построенного индекса.
+    let document = SearchIndex::from_snapshot(&snapshot)
+        .document(&id)
+        .expect("текст есть в индексе");
+
+    // Assert: индекс не хранит вторую копию содержимого.
+    assert_eq!(document.as_ptr(), source.content().as_ptr());
+}
+
+#[test]
+fn non_utf8_blob_keeps_its_bytes_but_has_no_search_document() {
+    // Arrange: ресурс содержит нулевой байт и недопустимый UTF-8.
+    let root = RootId::new();
+    let id = FileId::new(root, relative("image.png"));
+    let bytes = b"\0\xff";
+    let blobs = [(id.path().clone(), bytes.to_vec())].into();
+    let (snapshot, _) = SourceSnapshot::from_blobs(root, blobs);
+
+    // Act: строим индекс для снимка из Git.
+    let index = SearchIndex::from_snapshot(&snapshot);
+
+    // Assert: ресурс доступен как файл, но не как текст.
+    let source = snapshot.get_file(&id).expect("ресурс есть в снимке");
+    assert_eq!(source.content(), bytes);
+    assert_eq!(index.document(&id), None);
+    assert_eq!(index.find_in_file("a", &id), Err(SearchError::NonUtf8(id)));
+}
+
+#[test]
 fn path_search_ranks_exact_names_case_insensitively() {
     let fixture = Fixture::new(&[
         ("tests/main.rs", "test"),

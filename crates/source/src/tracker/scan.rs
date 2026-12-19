@@ -1,6 +1,5 @@
 use std::{collections::BTreeMap, ffi::OsStr, fs, path::Path};
 
-use bytes::Bytes;
 use codeview_model::{FileId, RelativePath, RootId};
 use ignore::{IncrementalIgnore, WalkBuilder};
 
@@ -185,9 +184,6 @@ fn read_with_metadata(
         path: absolute.to_path_buf(),
         source,
     })?;
-    if !SourceFile::is_code_member(id.path(), &content) {
-        return Ok(None);
-    }
     let modified = match metadata.modified() {
         Ok(value) => Some(value),
         Err(error) => {
@@ -196,5 +192,5 @@ fn read_with_metadata(
         }
     };
     let metadata = FileMetadata::new(id, metadata.len(), modified);
-    Ok(Some(SourceFile::new(metadata, Bytes::from(content))))
+    Ok(SourceFile::from_bytes(metadata, content))
 }

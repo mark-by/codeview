@@ -141,7 +141,7 @@ fn dirty_reconciliation_applies_added_updated_and_removed_files() {
         [".gitignore", "keep.rs", "nested/added.rs"]
     );
     let kept = snapshot.get(&path("keep.rs")).expect("файл сохранён");
-    assert_eq!(kept.content().as_ref(), b"new");
+    assert_eq!(kept.content(), b"new");
     assert_ne!(kept.revision(), old_revision);
     let actual: BTreeMap<_, _> = changes
         .iter()
@@ -275,7 +275,7 @@ fn scan_keeps_visible_binary_asset_bytes_but_not_opaque_hidden_files() {
     assert_eq!(
         snapshot
             .get(&path("images/figure.png"))
-            .map(|file| file.content().as_ref()),
+            .map(crate::SourceFile::content),
         Some(png.as_slice())
     );
 }

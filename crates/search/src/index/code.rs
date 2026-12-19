@@ -74,7 +74,7 @@ impl CodeMatch {
 
 impl IndexedContent {
     pub(crate) fn from_source(file: &SourceFile) -> Self {
-        let Ok(text) = std::str::from_utf8(file.content()) else {
+        let Ok(text) = file.text() else {
             return Self::NonUtf8;
         };
         if u32::try_from(text.len()).is_err() {
@@ -92,7 +92,7 @@ impl IndexedContent {
         }
         Self::Text(IndexedText {
             revision: file.revision(),
-            text: Arc::from(text),
+            text: Arc::clone(text),
             line_starts: line_starts.into_boxed_slice(),
         })
     }
