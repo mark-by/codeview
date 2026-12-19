@@ -11,7 +11,7 @@ use codeview_model::{FileId, RelativePath, RootRevision};
 use rstar::RTree;
 
 mod comparison;
-use comparison::Comparison;
+use comparison::{Comparison, PreviousComparison};
 
 use crate::canvas::{
     CanvasPoint, CanvasRect, CanvasState, ExpansionState, LayoutFilters, Prepare, RenderSnapshot,
@@ -49,7 +49,7 @@ impl Error for CanvasSceneError {}
 #[derive(Debug, Clone)]
 pub struct CanvasContent {
     pub(crate) folds: Option<ExpandedBodies>,
-    previous_rows: Option<Arc<Comparison>>,
+    previous_rows: Option<PreviousComparison>,
     comparison: Option<crate::DiffOptions>,
     removed: Arc<BTreeMap<FileId, Arc<SourceExcerpt>>>,
     revision: Option<RootRevision>,
@@ -271,7 +271,7 @@ impl CanvasScene {
         CanvasContent {
             comparison: None,
             folds: None,
-            previous_rows: Some(Arc::clone(&self.comparison)),
+            previous_rows: Some(PreviousComparison::new(self)),
             removed: Arc::clone(&self.removed),
             revision: self.revision,
             graph: Arc::clone(&self.graph),
@@ -308,7 +308,7 @@ impl CanvasScene {
         let comparison = Arc::new(Comparison::prepare(
             comparison,
             (&sources, &removed),
-            (folds, previous_rows.as_deref()),
+            (folds, previous_rows.as_ref()),
         ));
         let code_measurements = measure_code(&graph, &sources, &comparison);
         let mut scene = Self {

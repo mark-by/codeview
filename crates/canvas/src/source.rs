@@ -219,7 +219,21 @@ impl SourceExcerpt {
     /// Готовит строки сравнения в фоновом потоке вызывающей стороны.
     /// В режиме Changes без сворачивания карточка использует обычный исходник.
     pub fn project_diff(&self, file: &FileId, options: &DiffOptions) -> Option<DiffRows> {
-        DiffRows::project(self, self.comparison.as_deref(), (file, options))
+        self.project_diff_reusing_base((file, options), None)
+    }
+
+    pub(super) fn project_diff_reusing_base(
+        &self,
+        (file, options): (&FileId, &DiffOptions),
+        previous: Option<(&Self, &DiffRows)>,
+    ) -> Option<DiffRows> {
+        let previous =
+            previous.and_then(|(source, rows)| Some((source.comparison.as_deref()?, rows)));
+        DiffRows::project(
+            self,
+            (self.comparison.as_deref(), previous),
+            (file, options),
+        )
     }
 
     pub(super) fn base_document(&self) -> Option<&str> {

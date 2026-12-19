@@ -16,7 +16,7 @@ struct Projection<'a> {
 impl DiffRows {
     pub(in crate::canvas) fn project(
         source: &SourceExcerpt,
-        comparison: Option<&Comparison>,
+        (comparison, previous): (Option<&Comparison>, Option<(&Comparison, &Self)>),
         (file, options): (&FileId, &DiffOptions),
     ) -> Option<Self> {
         if options.mode == DiffMode::Changes && !options.collapse {
@@ -24,14 +24,13 @@ impl DiffRows {
         }
         let hunks = comparison.map_or(&[][..], |data| &data.hunks);
         let base = comparison
-            .and_then(|data| data.base.as_ref())
             .filter(|_| options.mode != DiffMode::Changes)
-            .map(|text| SourceExcerpt::from_document(Arc::clone(text), file.path().as_str()));
+            .and_then(|data| data.base_excerpt(file, previous));
         let mut projection = Projection {
             file,
             options,
             source,
-            base: base.as_ref(),
+            base: base.as_deref(),
             output: Self {
                 base_starts: (options.mode != DiffMode::Changes).then(Vec::new),
                 ..Self::default()
@@ -49,7 +48,7 @@ impl DiffRows {
             projection.build(hunks)?;
         }
         let mut output = projection.output;
-        output.base = base.map(Box::new);
+        output.base = base;
         Some(output)
     }
 
@@ -67,6 +66,27 @@ impl DiffRows {
             starts.push(self.rows.len());
         }
         self.rows.push(row);
+    }
+}
+
+impl Comparison {
+    fn base_excerpt(
+        &self,
+        file: &FileId,
+        previous: Option<(&Self, &DiffRows)>,
+    ) -> Option<Arc<SourceExcerpt>> {
+        let text = self.base.as_ref()?;
+        if let Some((old, rows)) = previous
+            && let Some(old_text) = &old.base
+            && Arc::ptr_eq(text, old_text)
+            && let Some(base) = &rows.base
+        {
+            return Some(Arc::clone(base));
+        }
+        Some(Arc::new(SourceExcerpt::from_document(
+            Arc::clone(text),
+            file.path().as_str(),
+        )))
     }
 }
 

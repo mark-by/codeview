@@ -50,6 +50,22 @@ pub struct DiffOptions {
     pub expanded: BTreeSet<(FileId, usize)>,
 }
 
+impl DiffOptions {
+    pub(super) fn same_rows_for(&self, old: &Self, file: &FileId) -> bool {
+        self.mode == old.mode
+            && self.collapse == old.collapse
+            && (!self.collapse
+                || (self.context == old.context
+                    && self.expanded_for(file).eq(old.expanded_for(file))))
+    }
+
+    fn expanded_for(&self, file: &FileId) -> impl Iterator<Item = usize> + '_ {
+        self.expanded
+            .range((file.clone(), 0)..=(file.clone(), usize::MAX))
+            .map(|(_, start)| *start)
+    }
+}
+
 impl Default for DiffOptions {
     fn default() -> Self {
         Self {
@@ -174,7 +190,7 @@ impl DiffRow {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DiffRows {
     folds: Option<folding::Folds>,
-    base: Option<Box<crate::SourceExcerpt>>,
+    base: Option<Arc<crate::SourceExcerpt>>,
     base_starts: Option<Vec<usize>>,
     rows: Vec<DiffRow>,
     starts: Vec<usize>,
