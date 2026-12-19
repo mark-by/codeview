@@ -39,6 +39,12 @@ struct ProjectRevision {
     json: String,
 }
 
+#[derive(Default)]
+struct PreviousRevisions {
+    state: Option<Vec<u8>>,
+    filters: Option<Vec<u8>>,
+}
+
 impl ProjectRevision {
     fn changed(key: String, json: String, previous: Option<&[u8]>) -> Option<Self> {
         let hash = digest(json.as_bytes());
@@ -58,6 +64,22 @@ impl ProjectKeys {
             [&self.root, &self.filters],
         )?;
         Ok(())
+    }
+
+    fn previous(
+        &self,
+        db: &Connection,
+        file: &Path,
+    ) -> Result<PreviousRevisions, PersistenceError> {
+        if !file.try_exists()? {
+            // Ссылки на потерянную базу недействительны, даже если изменилось только дерево.
+            self.forget_revisions(db)?;
+            return Ok(PreviousRevisions::default());
+        }
+        Ok(PreviousRevisions {
+            state: revision(db, &self.root)?,
+            filters: revision(db, &self.filters)?,
+        })
     }
 }
 
@@ -255,30 +277,35 @@ impl WorkspaceStore {
         }: ProjectWrite,
     ) -> Result<(), PersistenceError> {
         let file = self.project_path(&keys.root);
-        let (previous, previous_filters) = if file.try_exists()? {
-            (revision(db, &keys.root)?, revision(db, &keys.filters)?)
-        } else {
-            // Ссылки на потерянную базу недействительны, даже если изменилось только дерево.
-            keys.forget_revisions(db)?;
-            (None, None)
-        };
-        let state = ProjectRevision::changed(keys.root, state, previous.as_deref());
+        let previous = keys.previous(db, &file)?;
+        let state = ProjectRevision::changed(keys.root, state, previous.state.as_deref());
         let filters = filters.and_then(|json| {
-            ProjectRevision::changed(keys.filters, json, previous_filters.as_deref())
+            ProjectRevision::changed(keys.filters, json, previous.filters.as_deref())
         });
         if state.is_none() && filters.is_none() {
             return Ok(());
         }
         fs::create_dir_all(&self.projects)?;
         let mut project = open_with_schema(&file, &PROJECT_SCHEMA)?;
+        let pending = state.into_iter().chain(filters);
+        previous.replace((db, &mut project), pending)
+    }
+}
+
+impl PreviousRevisions {
+    fn replace(
+        self,
+        (db, project): (&Connection, &mut Connection),
+        pending: impl Iterator<Item = ProjectRevision>,
+    ) -> Result<(), PersistenceError> {
         let update = project.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Сохраняем предыдущую ревизию до фиксации общего снимка. Если другой
         // корень не запишется, старый снимок по-прежнему читает свои деревья.
         update.execute(
             "DELETE FROM file_tree WHERE revision IS NOT ?1 AND revision IS NOT ?2",
-            (previous, previous_filters),
+            (self.state, self.filters),
         )?;
-        for next in state.into_iter().chain(filters) {
+        for next in pending {
             update.execute(
                 "INSERT INTO file_tree (revision, state) VALUES (?1, ?2)",
                 (next.hash.as_slice(), next.json),
