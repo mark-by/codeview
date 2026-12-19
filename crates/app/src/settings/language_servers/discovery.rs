@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use codeview_lsp::{Language, LaunchProfile};
 use codeview_persistence::{AppDirectories, WorkspaceStore};
 use gpui_kit::{
-    Context, Div, ParentElement as _, Styled as _, WeakEntity,
+    Context, Div, Entity, ParentElement as _, Styled as _, WeakEntity,
     component::{
         ActiveTheme, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -12,7 +12,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
-use super::{CodeView, Detail, Page, ServerEditor, list::text_label};
+use super::{CodeView, Detail, Page, Server, ServerEditor, list::text_label};
 use crate::app::{
     managed_server::Dotnet,
     server_control::{SessionTarget, sdk::SdkRequest},
@@ -34,6 +34,31 @@ enum SdkDiscovery {
 }
 
 impl SdkDiscovery {
+    fn prepare(
+        (owner, dirs): (&Entity<CodeView>, &AppDirectories),
+        ((root, language), choice): (Server, SdkChoice),
+        cx: &mut Context<'_, ServerEditor>,
+    ) -> Option<Self> {
+        if language != Language::CSharp {
+            return None;
+        }
+        let path = match choice {
+            SdkChoice::Restore => {
+                let project = root
+                    .and_then(|root| owner.read(cx).coordinator_for(root))
+                    .map(|coordinator| coordinator.root().path().to_owned());
+                return Some(Self::Restore(project));
+            }
+            SdkChoice::Select(path) => Some(path),
+            SdkChoice::Reset => None,
+        };
+        Some(Self::Change {
+            request: SdkRequest::begin(dirs, cx),
+            path,
+            targets: owner.read(cx).server_targets(),
+        })
+    }
+
     async fn run(self, directories: &AppDirectories) -> anyhow::Result<SdkDetection> {
         match self {
             Self::Restore(project) => restore_sdk(directories, project.as_deref()).await,
@@ -103,34 +128,34 @@ pub(super) fn load_global_preferences(
     .detach();
 }
 
+type DiscoveryResult = Result<(Option<PathBuf>, Option<anyhow::Result<SdkDetection>>), String>;
+
+impl Detail {
+    fn apply_discovery(&mut self, result: DiscoveryResult) {
+        match result {
+            Ok((detected, sdk)) => {
+                self.detected = self.detected.take().or(detected);
+                self.sdk = sdk.map(|result| match result {
+                    Ok((path, sdk)) => {
+                        self.selected_sdk = path;
+                        sdk.map_err(|error| format!("{error:#}"))
+                    }
+                    Err(error) => Err(format!("{error:#}")),
+                });
+            }
+            Err(error) => self.sdk = Some(Err(error)),
+        }
+    }
+}
+
 impl ServerEditor {
     pub(super) fn discover(&mut self, choice: SdkChoice, cx: &mut Context<'_, Self>) {
         let (Some(detail), Some(owner)) = (&mut self.detail, self.owner.upgrade()) else {
             return;
         };
-        let (root, language) = detail.server;
+        let (_, language) = detail.server;
         let dirs = owner.read(cx).runtime.directories();
-        let sdk = match (language, choice) {
-            (Language::CSharp, SdkChoice::Restore) => {
-                let project = root
-                    .and_then(|root| owner.read(cx).coordinator_for(root))
-                    .map(|coordinator| coordinator.root().path().to_owned());
-                Some(SdkDiscovery::Restore(project))
-            }
-            (Language::CSharp, choice @ (SdkChoice::Select(_) | SdkChoice::Reset)) => {
-                let path = if let SdkChoice::Select(path) = choice {
-                    Some(path)
-                } else {
-                    None
-                };
-                Some(SdkDiscovery::Change {
-                    request: SdkRequest::begin(&dirs, cx),
-                    path,
-                    targets: owner.read(cx).server_targets(),
-                })
-            }
-            _ => None,
-        };
+        let sdk = SdkDiscovery::prepare((&owner, &dirs), (detail.server, choice), cx);
         let request = match &sdk {
             Some(SdkDiscovery::Change { request, .. }) => Some(request.clone()),
             Some(SdkDiscovery::Restore(_)) | None => None,
@@ -157,20 +182,7 @@ impl ServerEditor {
                         cx.notify();
                         return;
                     }
-                    match result {
-                        Ok((detected, sdk)) => {
-                            detail.detected = detail.detected.take().or(detected);
-                            match sdk {
-                                Some(Ok((path, sdk))) => {
-                                    detail.selected_sdk = path;
-                                    detail.sdk = Some(sdk.map_err(|error| format!("{error:#}")));
-                                }
-                                Some(Err(error)) => detail.sdk = Some(Err(format!("{error:#}"))),
-                                None => {}
-                            }
-                        }
-                        Err(error) => detail.sdk = Some(Err(error)),
-                    }
+                    detail.apply_discovery(result);
                     cx.notify();
                 }
             }) {
