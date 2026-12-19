@@ -224,6 +224,16 @@ impl CanvasView {
         &mut self.state
     }
 
+    /// Восстанавливает позу с действующим пределом зума и отключает автовписывание.
+    /// Следующее обновление кадра применит позу.
+    pub fn restore_camera(&mut self, camera: crate::Camera) {
+        let anchor = self.viewport_center();
+        let pose = (camera.offset(), camera.zoom());
+        if self.state.camera_mut().restore_pose(pose, anchor) {
+            self.auto_fit = false;
+        }
+    }
+
     /// Возвращает состояние холста без замены действующего предела зума.
     pub fn restore_checkpoint(&mut self, mut state: CanvasState) {
         state
@@ -245,6 +255,11 @@ impl CanvasView {
     /// Возвращает состояние загрузки содержимого.
     pub const fn status(&self) -> CanvasStatus {
         self.status
+    }
+
+    /// Показывает, что холст ещё не опубликовал запрошенную проекцию.
+    pub const fn is_projecting(&self) -> bool {
+        self.pending_visibility.is_some()
     }
 
     /// Возвращает режим отображения текущей сцены.
@@ -371,6 +386,9 @@ impl CanvasView {
                             view.state
                                 .camera_mut()
                                 .pan_by(crate::CanvasDelta::new(a.x() - b.x(), a.y() - b.y()));
+                        }
+                        if view.has_pending_base_navigation() {
+                            view.auto_fit = false;
                         }
                         if view.auto_fit {
                             view.fit_all(cx);

@@ -223,10 +223,12 @@ impl CodeView {
                 }
                 if let Some(camera) = saved_camera {
                     let anchor = canvas.viewport_center();
-                    Self::restore_camera(canvas.state_mut().camera_mut(), camera, anchor);
+                    let mut restored = *canvas.state().camera();
+                    Self::restore_camera(&mut restored, camera, anchor);
+                    canvas.restore_camera(restored);
                 }
             } else if !keep_fit && !canvas.has_navigation_highlight() {
-                *canvas.state_mut().camera_mut() = previous;
+                canvas.restore_camera(previous);
             }
             let dependencies = canvas.state().filters().display().dependencies_visible();
             canvas.set_dependencies_visible(dependencies, cx);

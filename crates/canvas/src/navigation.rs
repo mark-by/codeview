@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use codeview_graph::NodeId;
 use codeview_model::{FileId, Location};
-use gpui_kit::{Context, component::ActiveTheme, font, px};
+use gpui_kit::{Context, Entity, EventEmitter, Subscription, component::ActiveTheme, font, px};
 
 use crate::canvas::{
     CanvasDelta, CanvasMode, CanvasRect, CanvasScene, CanvasView, CodeCard, CodeSide, DiffMode,
@@ -17,6 +17,10 @@ pub(super) struct Navigation {
     highlight: Option<Highlight>,
     framing: Framing,
 }
+
+struct BaseNavigationUnavailable(Location);
+
+impl EventEmitter<BaseNavigationUnavailable> for CanvasView {}
 
 #[derive(Clone, Copy)]
 enum Framing {
@@ -91,7 +95,8 @@ impl CanvasView {
         self.navigate((location, Framing::Answer), cx);
     }
 
-    /// Показывает место из ответа для базовой версии. При необходимости раскрывает промежуток.
+    /// Показывает место из ответа для базовой версии или откладывает переход до готовности diff.
+    /// Возвращает `false`, если цель недоступна уже при запросе.
     pub fn reveal_base_answer_location(
         &mut self,
         location: &Location,
@@ -102,23 +107,44 @@ impl CanvasView {
             return false;
         }
         if !self.diff_visible() || self.diff_options().mode == DiffMode::Changes {
-            self.defer_navigation(location, Framing::BaseAnswer);
             let mut options = self.diff_options().clone();
             if options.mode == DiffMode::Changes {
                 options.mode = DiffMode::Unified;
                 self.set_diff_options(options, cx);
             }
             self.set_diff_visible(true, cx);
-            return true;
         }
-        self.navigate_base(location, cx).is_some()
+        if !self.is_projecting() {
+            return self.navigate_base(location, cx).is_some();
+        }
+        self.defer_navigation(location, Framing::BaseAnswer);
+        cx.notify();
+        true
+    }
+
+    /// Подписывает владельца на ошибки отложенного перехода к базовой версии.
+    pub fn subscribe_base_navigation_failure<T: 'static>(
+        canvas: &Entity<Self>,
+        on_failure: impl Fn(&mut T, &Location, &mut Context<'_, T>) + 'static,
+        cx: &mut Context<'_, T>,
+    ) -> Subscription {
+        cx.subscribe(
+            canvas,
+            move |owner, _, event: &BaseNavigationUnavailable, cx| {
+                on_failure(owner, &event.0, cx);
+            },
+        )
     }
 
     fn navigate_base(&mut self, location: &Location, cx: &mut Context<'_, Self>) -> Option<()> {
         let file = location.file();
         let scene = self.scene.as_ref()?;
+        if scene.diff_mode() == DiffMode::Changes {
+            return None;
+        }
+        let current = scene.diff_source(file)?;
         let rows = scene.diff_rows(file)?;
-        let source = rows.base().or_else(|| scene.source(file))?;
+        let source = rows.base().unwrap_or(current);
         let (highlight, _) = Highlight::resolve(source, location)?;
         if let Some(start) = rows.base_gap(highlight.row) {
             self.defer_navigation(location, Framing::BaseAnswer);
@@ -356,6 +382,12 @@ impl CanvasView {
         }
     }
 
+    pub(super) fn has_pending_base_navigation(&self) -> bool {
+        self.navigation.as_ref().is_some_and(|nav| {
+            nav.highlight.is_none() && matches!(nav.framing, Framing::BaseAnswer)
+        })
+    }
+
     pub(crate) fn replay_pending_navigation(&mut self, cx: &mut Context<'_, Self>) -> bool {
         let Some(nav) = self
             .navigation
@@ -368,7 +400,11 @@ impl CanvasView {
         let framing = nav.framing;
         if matches!(framing, Framing::BaseAnswer) {
             self.navigation = None;
-            return self.navigate_base(&location, cx).is_some();
+            if self.navigate_base(&location, cx).is_some() {
+                return true;
+            }
+            cx.emit(BaseNavigationUnavailable(location));
+            return false;
         }
         self.navigate((&location, framing), cx);
         self.navigation.is_some()

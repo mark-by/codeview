@@ -117,6 +117,44 @@ fn base_answer_opens_the_shifted_gap_and_centers_the_left_fragment() {
 }
 
 #[test]
+fn base_answer_waits_for_the_requested_diff_scene() {
+    let file = file("main.rs");
+    let hit = location(&file, 3, 1);
+    let scene = CanvasScene::from_content(
+        content(&file, Some("fn f() {}\n"), 1),
+        Viewport::new(1024., 768.),
+    )
+    .expect("сцена");
+    let (mut app, _, view) = open_canvas(scene, CanvasState::default());
+
+    app.update(|cx| {
+        view.update(cx, |canvas, cx| {
+            let mut options = canvas.diff_options().clone();
+            options.mode = crate::DiffMode::Split;
+            canvas.set_diff_options(options, cx);
+            canvas.set_diff_visible(true, cx);
+            assert!(canvas.reveal_base_answer_location(&hit, cx));
+            assert!(!canvas.has_navigation_highlight());
+        });
+    });
+    app.run_until_parked();
+
+    app.update(|cx| {
+        let canvas = view.read(cx);
+        assert_eq!(
+            canvas.scene.as_ref().unwrap().diff_mode(),
+            crate::DiffMode::Split
+        );
+        assert_eq!(
+            canvas
+                .diff_highlight_for(&NodeId::File(file))
+                .map(|(side, highlight)| (side, highlight.row)),
+            Some((crate::CodeSide::Base, 0)),
+        );
+    });
+}
+
+#[test]
 fn base_answer_opens_a_file_deleted_from_the_working_tree() {
     let file = file("removed.rs");
     let text = "// удалён\r\nold_value;\r\n";

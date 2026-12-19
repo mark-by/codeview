@@ -326,6 +326,17 @@ impl CodeView {
             cx.subscribe(canvas, |view, _, event: &BlockPressed, cx| {
                 view.select_block(event, cx);
             }),
+            CanvasView::subscribe_base_navigation_failure(
+                canvas,
+                |view, location, cx| {
+                    let path = location.file().path().as_str();
+                    view.fail_symbol(
+                        format!("Строка базовой версии недоступна на холсте: {path}"),
+                        cx,
+                    );
+                },
+                cx,
+            ),
             cx.observe(canvas, |view, _, cx| {
                 view.sync_tree_focus(cx);
                 view.sync_lens(cx);
