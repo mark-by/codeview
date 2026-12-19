@@ -1,14 +1,15 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use codeview_model::FileId;
 
 use super::{Comparison, DiffCell, DiffHunk, DiffKind, DiffMode, DiffOptions, DiffRow, DiffRows};
-use crate::{SourceExcerpt, SourceLine, SourceSpan, SyntaxRole};
+use crate::SourceExcerpt;
 
 struct Projection<'a> {
     file: &'a FileId,
     options: &'a DiffOptions,
     source: &'a SourceExcerpt,
+    base: Option<&'a SourceExcerpt>,
     output: DiffRows,
 }
 
@@ -21,29 +22,35 @@ impl DiffRows {
         if options.mode == DiffMode::Changes && !options.collapse {
             return None;
         }
+        let hunks = comparison.map_or(&[][..], |data| &data.hunks);
+        let base = comparison
+            .and_then(|data| data.base.as_ref())
+            .filter(|_| options.mode != DiffMode::Changes)
+            .map(|text| SourceExcerpt::from_document(Arc::clone(text), file.path().as_str()));
         let mut projection = Projection {
             file,
             options,
             source,
-            output: Self::default(),
+            base: base.as_ref(),
+            output: Self {
+                base_starts: (options.mode != DiffMode::Changes).then(Vec::new),
+                ..Self::default()
+            },
         };
         if options.mode == DiffMode::Split {
             projection.output.rows.push(DiffRow::Heading);
         }
-        let hunks = comparison.map_or(&[][..], |data| &data.hunks);
         if source.is_new_file() && hunks.is_empty() {
-            projection.changed(
-                &DiffHunk {
-                    old: 0..0,
-                    new: 0..source.lines().len(),
-                },
-                None,
-            );
+            projection.changed(&DiffHunk {
+                old: 0..0,
+                new: 0..source.lines().len(),
+            });
         } else {
-            let base = comparison.and_then(|data| data.base.as_deref());
-            projection.build(base, hunks)?;
+            projection.build(hunks)?;
         }
-        Some(projection.output)
+        let mut output = projection.output;
+        output.base = base.map(Box::new);
+        Some(output)
     }
 
     fn code(&mut self, left: Option<DiffCell>, right: Option<DiffCell>) {
@@ -53,13 +60,18 @@ impl DiffRows {
         {
             self.starts.push(self.rows.len());
         }
-        self.rows.push(DiffRow::Code { left, right });
+        let row = DiffRow::Code { left, right };
+        if let Some(starts) = &mut self.base_starts
+            && row.base_cell().is_some_and(|cell| !cell.continued)
+        {
+            starts.push(self.rows.len());
+        }
+        self.rows.push(row);
     }
 }
 
 impl Projection<'_> {
-    fn build(&mut self, base: Option<&str>, hunks: &[DiffHunk]) -> Option<()> {
-        let mut lines = base.unwrap_or_default().lines().enumerate();
+    fn build(&mut self, hunks: &[DiffHunk]) -> Option<()> {
         let mut previous = None;
         for hunk in hunks {
             if hunk.new.end > self.source.lines().len()
@@ -68,25 +80,14 @@ impl Projection<'_> {
             {
                 return None;
             }
+            if self.options.mode != DiffMode::Changes
+                && !hunk.old.is_empty()
+                && hunk.old.end > self.base?.lines().len()
+            {
+                return None;
+            }
             self.equal(previous, Some(hunk))?;
-            let removed = if self.options.mode == DiffMode::Changes || hunk.old.is_empty() {
-                None
-            } else {
-                // Вставки не читают HEAD, поэтому ищем начало удаления по абсолютному номеру.
-                let rows: Vec<_> = lines
-                    .by_ref()
-                    .skip_while(|(index, _)| *index < hunk.old.start)
-                    .take(hunk.old.len())
-                    .map(|(_, text)| {
-                        SourceLine::new(vec![SourceSpan::new(text, SyntaxRole::Plain)])
-                    })
-                    .collect();
-                if rows.len() != hunk.old.len() {
-                    return None;
-                }
-                Some(SourceExcerpt::from_lines(rows))
-            };
-            self.changed(hunk, removed.as_ref());
+            self.changed(hunk);
             previous = Some(hunk);
         }
         self.equal(previous, None)
@@ -118,6 +119,10 @@ impl Projection<'_> {
         {
             self.visible(range.start..start, old);
             self.output.starts.resize(end, self.output.rows.len());
+            if let Some(starts) = &mut self.output.base_starts {
+                let base_end = old.checked_add(end.checked_sub(range.start)?)?;
+                starts.resize(base_end, self.output.rows.len());
+            }
             self.output.rows.push(DiffRow::Gap {
                 start,
                 count: end.saturating_sub(start),
@@ -134,13 +139,21 @@ impl Projection<'_> {
 
     fn visible(&mut self, range: Range<usize>, old: usize) {
         for (new, old) in range.zip(old..) {
+            let mut base = self
+                .base
+                .into_iter()
+                .flat_map(|source| source.pages(old).iter());
             for mut cell in working(self.source, new, DiffKind::Equal) {
                 match self.options.mode {
                     DiffMode::Split => {
+                        let (offset, line) = base.next().unwrap_or((cell.offset, &cell.line));
                         let left = DiffCell {
                             old: Some(old),
                             new: None,
-                            ..cell.clone()
+                            line: line.clone(),
+                            offset,
+                            continued: offset != 0,
+                            kind: cell.kind,
                         };
                         self.output.code(Some(left), Some(cell));
                     }
@@ -153,23 +166,30 @@ impl Projection<'_> {
         }
     }
 
-    fn changed(&mut self, hunk: &DiffHunk, removed: Option<&SourceExcerpt>) {
-        let old_count = removed.map_or(0, |source| source.lines().len());
+    fn changed(&mut self, hunk: &DiffHunk) {
+        let mut old = if self.base.is_some() {
+            hunk.old.clone()
+        } else {
+            0..0
+        };
         let previous = |index| {
-            removed.into_iter().flat_map(move |source| {
-                fragments(source, index).map(move |(offset, text)| DiffCell {
-                    old: hunk.old.start.checked_add(index),
-                    new: None,
-                    kind: DiffKind::Removed,
-                    text,
-                    offset,
-                    continued: offset != 0,
-                })
+            self.base.into_iter().flat_map(move |source| {
+                source
+                    .pages(index)
+                    .iter()
+                    .map(move |(offset, line)| DiffCell {
+                        old: Some(index),
+                        new: None,
+                        kind: DiffKind::Removed,
+                        line: line.clone(),
+                        offset,
+                        continued: offset != 0,
+                    })
             })
         };
         match self.options.mode {
             DiffMode::Unified | DiffMode::Changes => {
-                for cell in (0..old_count).flat_map(previous) {
+                for cell in old.flat_map(previous) {
                     self.output.code(None, Some(cell));
                 }
                 for (index, new) in hunk.new.clone().enumerate() {
@@ -185,8 +205,8 @@ impl Projection<'_> {
             }
             DiffMode::Split => {
                 let mut new = hunk.new.clone();
-                for index in 0..old_count.max(hunk.new.len()) {
-                    let mut left = previous(index);
+                for _ in 0..old.len().max(new.len()) {
+                    let mut left = old.next().into_iter().flat_map(previous);
                     let mut right = new
                         .next()
                         .into_iter()
@@ -205,22 +225,15 @@ impl Projection<'_> {
 }
 
 fn working(source: &SourceExcerpt, new: usize, kind: DiffKind) -> impl Iterator<Item = DiffCell> {
-    fragments(source, new).map(move |(offset, text)| DiffCell {
-        old: None,
-        new: Some(new),
-        kind,
-        text,
-        offset,
-        continued: offset != 0,
-    })
-}
-
-fn fragments(
-    source: &SourceExcerpt,
-    line: usize,
-) -> impl Iterator<Item = (usize, std::sync::Arc<str>)> {
     source
-        .pages(line)
+        .pages(new)
         .iter()
-        .map(|(offset, row)| (offset, row.fragment_text()))
+        .map(move |(offset, line)| DiffCell {
+            old: None,
+            new: Some(new),
+            kind,
+            line: line.clone(),
+            offset,
+            continued: offset != 0,
+        })
 }

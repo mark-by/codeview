@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use codeview_persistence::WorkspaceFilters;
 use gpui_kit::{
     Context, IntoElement, Window,
     assets::IconName,
@@ -11,6 +12,9 @@ use gpui_kit::{
 };
 
 use super::{CodeView, Node};
+
+const ONLY_CODE: &str = "tree-only-code";
+const HIDE_DOTFILES: &str = "tree-hide-dotfiles";
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Filters {
@@ -51,6 +55,27 @@ enum FilterAction {
 }
 
 impl CodeView {
+    pub(crate) fn restore_tree_filters(&mut self, filters: &WorkspaceFilters) {
+        self.files.filters = Filters {
+            only_code: filters.display().is_active(ONLY_CODE),
+            hide_dotfiles: filters.display().is_active(HIDE_DOTFILES),
+            fold_matches: false,
+        };
+    }
+
+    pub(crate) fn save_tree_filters(&self, filters: &mut WorkspaceFilters) {
+        for (flag, active) in [
+            (ONLY_CODE, self.files.filters.only_code),
+            (HIDE_DOTFILES, self.files.filters.hide_dotfiles),
+        ] {
+            if active {
+                filters.display_mut().activate(flag);
+            } else {
+                filters.display_mut().deactivate(flag);
+            }
+        }
+    }
+
     pub(super) fn tree_filters(&self, cx: &Context<'_, Self>) -> impl IntoElement + use<> {
         let owner = cx.weak_entity();
         let filters = self.files.filters;
@@ -77,7 +102,10 @@ impl CodeView {
                             .checked(!filters.hide_dotfiles),
                     )
                     .separator()
-                    .item(item("Excluded folders…", FilterAction::Exclusions))
+                    .item(item(
+                        "Excluded files and folders…",
+                        FilterAction::Exclusions,
+                    ))
                     .item(item("Expand all", FilterAction::Expand))
                     .item(item("Collapse all", FilterAction::Collapse))
                     .separator()
@@ -132,5 +160,6 @@ impl CodeView {
             }
         }
         self.filter_tree(cx);
+        self.view_state_changed(cx);
     }
 }

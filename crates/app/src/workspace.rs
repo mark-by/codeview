@@ -6,7 +6,7 @@ use gpui_kit::{AppContext, AsyncApp, Context, PathPromptOptions, WeakEntity};
 use super::{runtime::OpenedWorkspace, shell::CodeView, snapshot::prepare_live};
 
 impl CodeView {
-    pub(super) fn pick_root(&mut self, window: &gpui_kit::Window, cx: &Context<'_, Self>) {
+    pub(super) fn pick_root(window: &gpui_kit::Window, cx: &Context<'_, Self>) {
         let window = window.window_handle();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -14,7 +14,7 @@ impl CodeView {
             multiple: false,
             prompt: Some("Open a local project".into()),
         });
-        self.open_task = Some(cx.spawn(async move |view, cx| {
+        cx.spawn(async move |view, cx| {
             let root = match receiver.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
                 Ok(Ok(None)) => None,
@@ -37,7 +37,8 @@ impl CodeView {
                     tracing::debug!(%error, "selected root belongs to a closed view");
                 }
             }
-        }));
+        })
+        .detach();
     }
 
     pub(super) fn open_root(&mut self, root: Option<PathBuf>, cx: &mut Context<'_, Self>) {
@@ -72,9 +73,12 @@ impl CodeView {
                 return;
             }
         };
+        let preferences_applied = self.workspace_load.wait_for_preferences();
         self.open_task = Some(cx.spawn(async move |view, cx| match receiver.await {
             Ok(Ok(Some(opened))) => {
-                if let Err(error) = view.update(cx, |view, cx| view.attach(opened, cx)) {
+                if preferences_applied.await
+                    && let Err(error) = view.update(cx, |view, cx| view.attach(opened, cx))
+                {
                     tracing::debug!(%error, "opened workspace belongs to a closed view");
                 }
             }

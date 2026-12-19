@@ -37,6 +37,130 @@ fn search(ui: &mut Ui, picker: &str, query: &str) -> anyhow::Result<()> {
 }
 
 #[test]
+#[ignore = "Нужен gopls"]
+fn split_resolves_working_left_and_committed_right_to_their_own_offsets() -> anyhow::Result<()> {
+    use crate::app::symbol_targets::line_tokens;
+    use codeview_canvas::{CodeSide, DiffMode};
+    use codeview_lsp::QueryKind;
+
+    // Использование и определение сдвинуты в Working относительно коммита.
+    let project = tempfile::tempdir()?;
+    let storage = tempfile::tempdir()?;
+    let root = project.path();
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let definition = root.join("definition.go");
+    let committed = "package compare\n\nvar value = 1\n";
+    let working = "package compare\n\n// Дополнительная строка\nvar value = 2\n";
+    let reference = root.join("use.go");
+    let committed_use = "package compare\n\nfunc Read() int { return value }\n";
+    let working_use = "package compare\n\nfunc Read() int { /* сдвиг */ return value }\n";
+    fs::write(
+        root.join("go.mod"),
+        "module example.test/compare\n\ngo 1.20\n",
+    )?;
+    fs::write(&reference, committed_use)?;
+    fs::write(&definition, committed)?;
+    Repository::run_fixture_command(root, &["init", "-q", "-b", "main"]);
+    Repository::run_fixture_command(root, &["add", "--all"]);
+    Repository::run_fixture_command(root, &["commit", "-qm", "base"]);
+    fs::write(&definition, working)?;
+    fs::write(&reference, working_use)?;
+
+    let mut ui = Ui::start(dirs, Some(root));
+    ui.wait_for(|view, _| !view.changes.data.repositories.is_empty());
+    let file = ui.frame(|view, _, _| {
+        view.documents
+            .keys()
+            .find(|file| file.path().as_str() == "use.go")
+            .unwrap()
+            .clone()
+    });
+    request(&mut ui, HistoryAction::Project(file.root()));
+    request(
+        &mut ui,
+        HistoryAction::Compare(Revision::Working, Revision::Branch("main".into())),
+    );
+    ui.cx.update(|cx| {
+        ui.view.read(cx).canvas.clone().update(cx, |canvas, cx| {
+            let mut options = canvas.diff_options().clone();
+            options.mode = DiffMode::Split;
+            canvas.set_diff_options(options, cx);
+        });
+    });
+    ui.wait_for(|view, cx| view.canvas.read(cx).base_source_excerpt(&file).is_some());
+
+    // Запрашиваем определения из обеих сторон того же сравнения.
+    for (side, expected) in [(CodeSide::Base, working), (CodeSide::Current, committed)] {
+        let target = ui.frame(|view, _, cx| {
+            let canvas = view.canvas.read(cx);
+            let source = if side == CodeSide::Base {
+                canvas.base_source_excerpt(&file)
+            } else {
+                canvas.source_excerpt(&file)
+            }
+            .unwrap();
+            let row = 2;
+            let line = source.lines().get(row).unwrap();
+            let offset = source.line_offset(row).unwrap();
+            line_tokens(&file, line, (line.text(), offset))
+                .into_iter()
+                .filter_map(|token| token.target)
+                .find(|token| token.name() == "value")
+                .unwrap()
+                .on_side(side)
+                .unwrap()
+        });
+        ui.cx.update(|cx| {
+            ui.view
+                .update(cx, |view, cx| view.select_symbol((target, false), cx));
+        });
+        ui.wait_for(|view, _| !view.symbols.is_loading());
+
+        // Совпадает диапазон выбранной ревизии, а не только имя файла.
+        let expected = u32::try_from(expected.find("value").unwrap())?;
+        ui.frame(|view, _, _| {
+            assert!(view.symbol_error.is_none(), "{:?}", view.symbol_error);
+            let answer = view
+                .symbols
+                .state()
+                .overlay()
+                .answers()
+                .iter()
+                .find(|answer| answer.kind() == QueryKind::Definition)
+                .unwrap();
+            assert!(view.current_answer(answer));
+            let [entry] = answer.locations() else {
+                panic!("Ожидалось одно определение")
+            };
+            let location = entry.location().workspace().unwrap();
+            assert_eq!(location.file().path().as_str(), "definition.go");
+            assert_eq!(location.range().start().get(), expected);
+        });
+        ui.cx.update(|cx| {
+            ui.view
+                .read(cx)
+                .canvas
+                .clone()
+                .update(cx, codeview_canvas::CanvasView::clear_navigation_highlight);
+        });
+        ui.click(&format!("symbol-card:Definition:definition.go:{expected}"));
+        ui.wait_for(|view, cx| {
+            let canvas = view.canvas.read(cx);
+            canvas.has_navigation_highlight()
+                && canvas
+                    .state()
+                    .selection()
+                    .selected_files()
+                    .any(|file| file.path().as_str() == "definition.go")
+        });
+    }
+    Ok(())
+}
+
+#[test]
 fn diff_picker_tracks_live_edits_then_shows_parent_diff_until_escape() -> anyhow::Result<()> {
     // Arrange: HEAD, база ветки и рабочий файл содержат разные версии.
     let project = tempfile::tempdir()?;
@@ -90,6 +214,7 @@ fn diff_picker_tracks_live_edits_then_shows_parent_diff_until_escape() -> anyhow
     });
 
     // Act: сравниваем с веткой, меняем файл и открываем прежний коммит.
+    ui.click("canvas-git");
     ui.click("git-diff");
     ui.click("git-diff-mode-split");
     search(&mut ui, "git-pick-branch", "release")?;
@@ -131,6 +256,7 @@ fn diff_picker_tracks_live_edits_then_shows_parent_diff_until_escape() -> anyhow
             Some("fn base() {}\n")
         );
     });
+    ui.press(&["escape"]);
     ui.press(&["escape"]);
     wait_for_document(&mut ui, "fn latest() {}\n");
     assert_eq!(inspect(root, &["rev-parse", "HEAD"]), tip);
@@ -183,6 +309,7 @@ fn history_snapshot_swap_and_exit_do_not_checkout_or_lose_live_edits() -> anyhow
         let change = view.changes.data.files.get(&id).unwrap();
         assert_eq!(change.current.as_deref(), Some("fn local() {}\n"));
     });
+    ui.click("canvas-git");
     ui.click("git-compare-revisions");
     ui.click("history-compare-swap");
     ui.click("history-compare-submit");
@@ -206,6 +333,7 @@ fn history_snapshot_swap_and_exit_do_not_checkout_or_lose_live_edits() -> anyhow
             .is_some_and(|source| source.content() == b"fn latest() {}\n")
     });
     ui.frame(|view, _, _| assert_eq!(view.documents.get(&id).unwrap().as_ref(), "fn old() {}\n"));
+    ui.click("canvas-git");
     ui.click("git-exit-comparison");
     ui.wait_for(|view, _| {
         view.documents

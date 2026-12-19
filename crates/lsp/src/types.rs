@@ -245,6 +245,34 @@ impl QueryOutcome {
     pub fn call_sites(&self) -> &[Vec<SourceLocation>] {
         &self.call_sites
     }
+
+    /// Исключает внешние файлы внутри временной области.
+    /// Для иерархии вызовов сохраняет связь целей с группами мест вызова.
+    pub fn omit_external_files_in(&mut self, directory: &std::path::Path) {
+        let QueryStatus::Success(locations) = &mut self.status else {
+            return;
+        };
+        let keep = |location: &SourceLocation| {
+            location
+                .workspace()
+                .err()
+                .and_then(|external| external.url().to_file_path().ok())
+                .is_none_or(|file| !file.starts_with(directory))
+        };
+        if self.call_sites.is_empty() {
+            locations.retain(keep);
+            return;
+        }
+        let destinations = std::mem::take(locations);
+        let call_sites = std::mem::take(&mut self.call_sites);
+        for (destination, mut sites) in destinations.into_iter().zip(call_sites) {
+            if keep(&destination) {
+                sites.retain(keep);
+                locations.push(destination);
+                self.call_sites.push(sites);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

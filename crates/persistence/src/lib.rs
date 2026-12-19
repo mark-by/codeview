@@ -38,7 +38,8 @@ pub use settings::{
 };
 pub use storage::{CacheWriter, DerivedCache, StorageKind, WorkspaceStore};
 pub use view_state::{
-    ExpansionState, FileTreeState, FilterSet, Panel, PanelStates, WorkspaceFilters,
+    ComparisonSettings, DiffStyle, ExpansionState, FileTreeState, FilterSet, Panel, PanelStates,
+    WorkspaceFilters,
 };
 
 #[cfg(test)]

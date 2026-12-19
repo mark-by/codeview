@@ -29,7 +29,7 @@ pub(super) use geometry::{
     BODY_INSETS, EDIT_ROW, EDIT_WIDTH, column_advance, edit_detail_zoom, edit_row_center, edit_size,
 };
 use geometry::{SourceGeometry, SourceRows};
-pub(super) use navigation::{glyph_width, match_span};
+pub(super) use navigation::{glyph_width, match_span, shape};
 
 type RenderTargets = dyn Fn(&FileId, CodeRow<'_>, &App) -> Vec<(Range<usize>, AnyElement)>;
 
@@ -37,7 +37,7 @@ pub(super) type CodeTargets = Rc<CodeTargetLayer>;
 
 pub(super) struct CodeTargetLayer {
     render: Box<RenderTargets>,
-    visible: RefCell<Vec<(Bounds<Pixels>, ByteOffset)>>,
+    visible: RefCell<Vec<(Bounds<Pixels>, CodeSide, ByteOffset)>>,
 }
 
 impl CodeTargetLayer {
@@ -55,7 +55,7 @@ impl CodeTargetLayer {
     fn record(
         &self,
         bounds: Bounds<Pixels>,
-        (line, fragment, start): (Option<usize>, usize, usize),
+        (side, line, fragment, start): (CodeSide, Option<usize>, usize, usize),
     ) {
         if let Some(byte) = line
             .and_then(|line| line.checked_add(fragment))
@@ -64,26 +64,58 @@ impl CodeTargetLayer {
         {
             self.visible
                 .borrow_mut()
-                .push((bounds, ByteOffset::new(byte)));
+                .push((bounds, side, ByteOffset::new(byte)));
         }
     }
 
-    pub(crate) fn offset_at(&self, position: Point<Pixels>) -> Option<ByteOffset> {
+    pub(crate) fn offset_at(&self, position: Point<Pixels>) -> Option<(CodeSide, ByteOffset)> {
         self.visible
             .borrow()
             .iter()
             .rev()
-            .find_map(|(bounds, offset)| bounds.contains(&position).then_some(*offset))
+            .find_map(|(bounds, side, offset)| {
+                bounds.contains(&position).then_some((*side, *offset))
+            })
     }
+
+    pub(super) fn elements<'a>(
+        &'a self,
+        (file, row): (&FileId, CodeRow<'a>),
+        (clip, cx): (Bounds<Pixels>, &App),
+    ) -> impl Iterator<Item = (Bounds<Pixels>, AnyElement)> + 'a {
+        let (shaped, code, tabs) = (row.shaped, row.code, row.tabs);
+        let (side, line, offset) = (row.side, row.line_offset, row.fragment_offset);
+        (self.render)(file, row, cx)
+            .into_iter()
+            .filter_map(move |(range, element)| {
+                let start = range.start;
+                let bounds = target_bounds((shaped, tabs), (code, clip), range)?;
+                self.record(bounds, (side, line, offset, start));
+                Some((bounds, element))
+            })
+    }
+}
+
+/// Версия исходника, задающая координаты строки и символа.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CodeSide {
+    /// Текущий исходник сцены.
+    #[default]
+    Current,
+    /// Базовый исходник сравнения.
+    Base,
 }
 
 /// Строка карточки до расширения табуляции: диапазоны задаются в байтах UTF-8.
 #[derive(Debug)]
 pub struct CodeRow<'a> {
+    side: CodeSide,
     index: usize,
     excerpt: &'a SourceExcerpt,
     source: &'a SourceLine,
     line_offset: Option<usize>,
+    base_line_offset: Option<usize>,
     fragment_offset: usize,
     shaped: &'a LineLayout,
     code: Bounds<Pixels>,
@@ -91,6 +123,40 @@ pub struct CodeRow<'a> {
 }
 
 impl<'a> CodeRow<'a> {
+    pub(super) fn new(
+        (side, index, excerpt): (CodeSide, usize, &'a SourceExcerpt),
+        (fragment_offset, source): (usize, &'a SourceLine),
+        (shaped, code, tabs): (&'a LineLayout, Bounds<Pixels>, &'a [(usize, usize)]),
+    ) -> Self {
+        Self {
+            side,
+            index,
+            excerpt,
+            source,
+            line_offset: excerpt.line_offset(index),
+            base_line_offset: None,
+            fragment_offset,
+            shaped,
+            code,
+            tabs,
+        }
+    }
+
+    /// Версия, которой принадлежат байтовые смещения.
+    pub const fn side(&self) -> CodeSide {
+        self.side
+    }
+
+    pub(super) const fn with_base_line_offset(mut self, offset: Option<usize>) -> Self {
+        self.base_line_offset = offset;
+        self
+    }
+
+    /// Смещение базовой строки, если обе стороны используют общий текст в Unified.
+    pub const fn base_line_offset(&self) -> Option<usize> {
+        self.base_line_offset
+    }
+
     /// Границы глифов в окне. Диапазон задан в байтах видимого фрагмента до расширения табуляции.
     pub fn glyph_bounds(&self, bytes: Range<usize>) -> Option<Bounds<Pixels>> {
         target_bounds((self.shaped, self.tabs), (self.code, self.code), bytes)
@@ -638,16 +704,11 @@ impl<'a> ColumnPainter<'a> {
             card.graph.then_some(row.code.size.width),
         );
         if card.highlight.is_some() || card.targets.is_some() {
-            let code = CodeRow {
-                index: row.index,
-                excerpt: &card.source,
-                source: row.line,
-                line_offset: card.source.line_offset(row.index),
-                fragment_offset: row.offset,
-                shaped: &shaped,
-                code: row.code,
-                tabs: &tabs,
-            };
+            let code = CodeRow::new(
+                (CodeSide::Current, row.index, &card.source),
+                (row.offset, row.line),
+                (&shaped, row.code, &tabs),
+            );
             self.paint_highlight(&code, cx);
             self.paint_targets(code, (window, cx));
         }
@@ -677,23 +738,17 @@ impl<'a> ColumnPainter<'a> {
             return;
         };
         let clip = self.frame.clip.intersect(&row.code);
-        let (shaped, code, tabs) = (row.shaped, row.code, row.tabs);
-        let (line, offset) = (row.line_offset, row.fragment_offset);
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-            for (range, mut element) in (targets.render)(file, row, cx) {
-                let start = range.start;
-                if let Some(bounds) = target_bounds((shaped, tabs), (code, clip), range) {
-                    targets.record(bounds, (line, offset, start));
-                    let available = bounds.size.map(AvailableSpace::Definite);
-                    element.prepaint_as_root(bounds.origin, available, window, cx);
-                    self.frame.elements.push((clip, element));
-                }
+            for (bounds, mut element) in targets.elements((file, row), (clip, cx)) {
+                let available = bounds.size.map(AvailableSpace::Definite);
+                element.prepaint_as_root(bounds.origin, available, window, cx);
+                self.frame.elements.push((clip, element));
             }
         });
     }
 }
 
-fn expand_tabs(tabs: &[(usize, usize)], byte: usize) -> usize {
+pub(super) fn expand_tabs(tabs: &[(usize, usize)], byte: usize) -> usize {
     tabs.iter()
         .take_while(|(at, _)| *at < byte)
         .fold(byte, |offset, (_, extra)| offset.saturating_add(*extra))
@@ -866,7 +921,7 @@ fn text_run(font: &Font, color: Hsla, len: usize) -> TextRun {
     }
 }
 
-fn run_rects(
+pub(super) fn run_rects(
     line: &SourceLine,
     bounds: Bounds<Pixels>,
     column: f32,

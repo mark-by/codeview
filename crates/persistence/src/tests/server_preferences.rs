@@ -108,3 +108,53 @@ fn server_preferences_reject_relative_executable_path() {
     );
     assert!(store.load_servers(project.path()).unwrap().is_empty());
 }
+
+#[test]
+fn global_auto_start_does_not_promote_a_legacy_executable() {
+    let fixture = Fixture::new();
+    let project = fixture.root();
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    let legacy = ServerPreference::with_executable(fixture.temporary.path().join("bin/pyright"));
+    store
+        .save_server(project.path(), ("python", &legacy))
+        .unwrap();
+
+    // Меняем только автозапуск, не подтверждая старый путь для других проектов.
+    store.save_server_auto_start("python", false).unwrap();
+
+    let project_profiles = store.load_servers(project.path()).unwrap();
+    let project_profile = project_profiles.get("python").unwrap();
+    let global_profiles = store.load_global_servers().unwrap();
+    let global_profile = global_profiles.get("python").unwrap();
+    assert_eq!(project_profile.executable, legacy.executable);
+    assert!(!project_profile.auto_start);
+    assert_eq!(global_profile.executable, None);
+    assert!(!global_profile.auto_start);
+}
+
+#[test]
+fn global_reset_does_not_restore_a_legacy_path_after_reopening() {
+    let fixture = Fixture::new();
+    let project = fixture.root();
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    let path = fixture.temporary.path().join("old/dotnet");
+    let key = "csharp:dotnet";
+    store
+        .save_server(
+            project.path(),
+            (key, &ServerPreference::with_executable(path)),
+        )
+        .unwrap();
+    let current = fixture.temporary.path().join("selected/dotnet");
+    store
+        .save_server_executable(key, Some((&current, None)))
+        .unwrap();
+
+    // Сброс сохраняет автообнаружение даже после повторного открытия базы.
+    store.save_server_executable(key, None).unwrap();
+    drop(store);
+
+    let reopened = WorkspaceStore::open(&fixture.directories).unwrap();
+    let profiles = reopened.load_servers(project.path()).unwrap();
+    assert_eq!(profiles.get(key).unwrap().executable, None);
+}

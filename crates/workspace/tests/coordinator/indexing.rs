@@ -95,20 +95,33 @@ async fn changed_patterns_match_clean_open_and_keep_unaffected_graph() -> Result
 
 #[tokio::test]
 async fn paused_reconcile_and_resumed_watcher_exclude_descendants() -> Result<(), TestError> {
-    // Arrange: каталог исключён, наблюдение приостановлено.
+    // Arrange: исключаем вложенный файл и корневую папку. Watcher приостановлен.
     let fixture = Fixture::new()?;
     let coordinator = fixture.open().await?;
     settled(&coordinator).await?;
     coordinator.set_sync_changes(false).test_expect("пауза")?;
     coordinator
-        .set_indexing(true, vec!["**/generated".to_owned()])
-        .test_expect("маска")?;
+        .set_indexing(
+            true,
+            vec!["**/generated".into(), "*_gen.go".into(), "/mock/".into()],
+        )
+        .test_expect("маски")?;
     settled(&coordinator).await?;
-    let excluded = "src/generated/out.js";
-    fixture.write(excluded, b"export {};")?;
-    let path = RelativePath::new(excluded).test_expect("путь")?;
+    let excluded = [
+        "root_gen.go",
+        "src/deep/out_gen.go",
+        "mock/deep/item.go",
+        "src/generated/output.go",
+    ];
+    let paths = excluded
+        .iter()
+        .map(|&path| RelativePath::new(path).test_expect("путь"))
+        .collect::<Result<Vec<_>, _>>()?;
+    for &path in &excluded {
+        fixture.write(path, b"package example")?;
+    }
     coordinator
-        .reconcile_paths(&[path])
+        .reconcile_paths(&paths)
         .await
         .test_expect("сверка")?;
     let paused = settled(&coordinator).await?;
@@ -117,12 +130,15 @@ async fn paused_reconcile_and_resumed_watcher_exclude_descendants() -> Result<()
 
     // Act: накапливаем изменения в обоих каталогах и возобновляем наблюдение.
     let mut snapshots = coordinator.subscribe();
-    fixture.write(excluded, b"export const value = 2;")?;
-    fixture.write("src/live.js", b"export {};")?;
+    for path in excluded {
+        fixture.write(path, b"package example\nconst value = 2")?;
+    }
+    let kept = "src/mock/live.go";
+    fixture.write(kept, b"package example")?;
     coordinator
         .set_sync_changes(true)
         .test_expect("возобновление")?;
-    let live = Fixture::file(&paused, "src/live.js")?;
+    let live = Fixture::file(&paused, kept)?;
     let resumed = tokio::time::timeout(
         TIMEOUT,
         snapshots.wait_for(|s| s.status().is_terminal() && s.inventory().contains_key(&live)),

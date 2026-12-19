@@ -24,16 +24,20 @@ impl Notes {
     fn preview(&self) -> Option<LinkKey> {
         self.curve_hover.or(self.hovered)
     }
+}
 
+impl CodeView {
     fn has_connectors(&self) -> bool {
-        self.highlights && (self.preview().is_some() || !self.pinned.is_empty())
+        self.note_highlights() && (self.notes.preview().is_some() || !self.notes.pinned.is_empty())
     }
 
     pub(super) fn link_measurement(&self, key: LinkKey) -> Option<AnyElement> {
-        if !self.highlights || !(self.preview() == Some(key) || self.pinned.contains(&key)) {
+        if !self.note_highlights()
+            || !(self.notes.preview() == Some(key) || self.notes.pinned.contains(&key))
+        {
             return None;
         }
-        let bounds = Rc::clone(&self.bounds);
+        let bounds = Rc::clone(&self.notes.bounds);
         Some(
             canvas(
                 move |link, window, _| {
@@ -48,11 +52,9 @@ impl Notes {
             .into_any_element(),
         )
     }
-}
 
-impl CodeView {
     pub(crate) fn note_viewport(&self) -> Option<impl IntoElement> {
-        self.notes.has_connectors().then(|| {
+        self.has_connectors().then(|| {
             let area = Rc::clone(&self.notes.viewport);
             canvas(
                 move |viewport, _, _| area.set(Some(viewport)),
@@ -65,7 +67,7 @@ impl CodeView {
 
     /// Используем измерения только видимых ссылок текущего кадра.
     pub(crate) fn note_connector(&self, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
-        if !self.notes.has_connectors() {
+        if !self.has_connectors() {
             return None;
         }
         let owner = cx.weak_entity();

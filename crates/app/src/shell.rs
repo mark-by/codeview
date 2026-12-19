@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -13,6 +14,7 @@ use gpui_kit::{
     App, AppContext, Context, Entity, FocusHandle, SharedString, Subscription, Task, Window,
     actions,
 };
+use tokio::sync::{oneshot, watch};
 
 use super::commands::{AppCommand, registry};
 use super::lsp_workspace::LspWorkspace;
@@ -72,6 +74,19 @@ pub(super) enum NavigationSection {
 pub(super) struct WorkspaceLoad {
     pub(super) opening: bool,
     pub(super) restore_view: bool,
+    preferences_pending: Option<watch::Receiver<()>>,
+}
+
+impl WorkspaceLoad {
+    pub(super) fn wait_for_preferences(&self) -> impl Future<Output = bool> + use<> {
+        let pending = self.preferences_pending.clone();
+        async move {
+            match pending {
+                Some(mut pending) => pending.changed().await.is_ok(),
+                None => true,
+            }
+        }
+    }
 }
 
 /// Главное окно локального workspace и владелец прикладных подписок.
@@ -155,9 +170,13 @@ impl CodeView {
         let file_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("Find in selected file"));
         let owner = cx.entity().downgrade();
+        let tools = owner.clone();
         let canvas = cx.new(|cx| {
             CanvasView::new(window, cx)
                 .with_workspace_file_fit(window)
+                .with_settings_controls(move |canvas, cx| {
+                    Self::toolbar_settings(&tools, canvas, cx)
+                })
                 .with_code_targets(move |file, row, cx| {
                     super::symbol_overlay::graph_symbol_targets(&owner, (file, row), cx)
                 })
@@ -232,14 +251,32 @@ impl CodeView {
         };
         view.apply_shortcuts(window, cx);
         view.focus_handle.focus(window, cx);
-        let preferences = view.runtime.load_preferences();
-        view.open_root(startup_root, cx);
+        view.start_workspace(startup_root, (window, cx));
         view.refresh_recent(cx);
-        match preferences {
-            Ok(loaded) => Self::restore_preferences(loaded, window, cx),
-            Err(error) => view.error = Some(error.into()),
-        }
         view
+    }
+
+    fn start_workspace(
+        &mut self,
+        startup_root: Option<PathBuf>,
+        (window, cx): (&mut Window, &mut Context<'_, Self>),
+    ) {
+        let error = match self.runtime.load_preferences() {
+            Ok(loaded) => {
+                let (applied, pending) = watch::channel(());
+                self.workspace_load.preferences_pending = Some(pending);
+                Self::restore_preferences((loaded, applied), window, cx);
+                None
+            }
+            Err(error) => {
+                self.apply_appearance(window, cx);
+                Some(error.into())
+            }
+        };
+        self.open_root(startup_root, cx);
+        if let Some(error) = error {
+            self.error = Some(error);
+        }
     }
 
     fn subscriptions(
@@ -303,7 +340,10 @@ impl CodeView {
         ]
     }
     fn restore_preferences(
-        loaded: tokio::sync::oneshot::Receiver<anyhow::Result<AppPreferences>>,
+        (loaded, applied): (
+            oneshot::Receiver<anyhow::Result<AppPreferences>>,
+            watch::Sender<()>,
+        ),
         window: &Window,
         cx: &Context<'_, Self>,
     ) {
@@ -313,16 +353,24 @@ impl CodeView {
                 .map_err(anyhow::Error::from)
                 .and_then(|result| result);
             if let Err(error) = view.update_in(cx, |view, window, cx| {
-                match loaded {
+                let error = match loaded {
                     Ok(preferences) => {
                         view.preferences_ready = true;
                         view.preferences = preferences;
                         view.apply_mcp_preference(cx);
                         view.check_updates_at_startup(cx);
-                        super::theme::apply(&view.preferences.appearance, window, cx);
                         view.apply_shortcuts(window, cx);
+                        None
                     }
-                    Err(error) => view.error = Some(error.to_string().into()),
+                    Err(error) => Some(error.to_string().into()),
+                };
+                view.apply_appearance(window, cx);
+                if let Err(error) = applied.send(()) {
+                    tracing::debug!(%error, "Открытие проекта больше не ждёт настройки");
+                }
+                view.workspace_load.preferences_pending = None;
+                if let Some(error) = error {
+                    view.error = Some(error);
                 }
                 cx.notify();
             }) {
@@ -330,6 +378,14 @@ impl CodeView {
             }
         })
         .detach();
+    }
+
+    pub(super) fn apply_appearance(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let appearance = &self.preferences.appearance;
+        super::theme::apply(appearance, window, cx);
+        self.canvas.update(cx, |canvas, cx| {
+            canvas.set_maximum_code_text_size(appearance.maximum_code_text_size, cx);
+        });
     }
 
     pub(crate) fn save_preferences(&mut self, cx: &mut Context<'_, Self>) {
@@ -361,4 +417,5 @@ impl CodeView {
 /// Регистрирует общие клавиатурные команды приложения.
 pub fn bind_keys(cx: &mut App) {
     super::palette::bind_keys(cx);
+    super::symbol_panel::modal::bind_keys(cx);
 }

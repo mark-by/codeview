@@ -39,28 +39,24 @@ fn settings_controls_update_live_canvas_and_reset_only_connections() -> anyhow::
     let (window, view) = open_headless_window(&mut cx, size(px(1280.), px(720.)), |window, cx| {
         cx.new(|cx| CodeView::new((window, cx), dirs, None))
     });
-    // Act: пользователь меняет Layout и обе настройки Graph через настоящие controls.
+    // Act: пользователь открывает Settings и меняет обе настройки отображения Graph.
     click(&mut cx, window, "open-settings");
     cx.update(|cx| {
         view.update(cx, |view, cx| {
             view.canvas.update(cx, |canvas, cx| {
                 canvas.set_status(CanvasStatus::Ready, cx);
+                canvas.set_code_files_only(true, cx);
             });
         });
     });
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let control = window.find("layout-code-files-only");
-        assert_ne!(control.disabled(), Some(true));
-        assert_eq!(control.checked(), Some(false));
-    })?;
-    click(&mut cx, window, "layout-code-files-only");
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(window.find("layout-code-files-only").checked(), Some(true));
-    })?;
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
+        let project = window.find("settings-project").bounds();
+        let global = window.find("settings-global").bounds();
+        assert!(project.bottom() <= window.find("settings-nav-graph").bounds().top());
+        assert!(window.find("settings-nav-indexing").bounds().bottom() <= global.top());
+        assert!(global.bottom() <= window.find("settings-nav-language-servers").bounds().top());
+        assert!(window.try_find("layout-code-files-only").is_none());
         let content = window.find("settings-content").bounds();
         let expand = window.find("expand-all-folders");
         assert!(expand.visible());
@@ -80,6 +76,12 @@ fn settings_controls_update_live_canvas_and_reset_only_connections() -> anyhow::
     // Act: пользователь меняет и затем сбрасывает фильтры Connections.
     press_escape(&mut cx, window);
     click(&mut cx, window, "canvas-quick-settings");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("layout-code-files-only").visible());
+        assert!(window.find("quick-files").visible());
+        assert!(window.find("quick-connections").visible());
+    })?;
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.find_by_label("Decrease depth");

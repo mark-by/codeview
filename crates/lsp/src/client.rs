@@ -102,6 +102,20 @@ impl LspClient {
         self.profiles.keys().copied()
     }
 
+    /// Копирует выбранный профиль для отдельной сессии, не запуская сервер.
+    ///
+    /// # Errors
+    ///
+    /// Возвращает ошибку для неизвестного корня или языка без профиля.
+    pub async fn launch_profile(
+        &self,
+        root: RootId,
+        language: Language,
+    ) -> Result<LaunchProfile, LspError> {
+        let entry = self.entry(root, language)?;
+        Ok(entry.slot.lock().await.profile.clone())
+    }
+
     /// Канонизирует и регистрирует существующий локальный каталог.
     ///
     /// # Errors
@@ -240,6 +254,48 @@ impl LspClient {
         Ok(())
     }
 
+    /// Меняет профиль следующего запуска, не останавливая текущую сессию.
+    ///
+    /// # Errors
+    /// Возвращает ошибку для неизвестного корня или языка.
+    pub async fn set_next_profile(
+        &self,
+        root: RootId,
+        mut profile: LaunchProfile,
+    ) -> Result<(), LspError> {
+        let entry = self.entry(root, profile.language())?;
+        let mut slot = entry.slot.lock().await;
+        let state = match profile.resolve().await {
+            Ok(()) => ServerState::Ready {
+                executable: profile.program().to_path_buf(),
+            },
+            Err(LspError::NotInstalled(_)) => ServerState::NotInstalled,
+            Err(error) => return Err(error),
+        };
+        slot.profile = profile;
+        if slot.session.is_none() {
+            entry.set_state(state);
+        }
+        drop(slot);
+        Ok(())
+    }
+
+    /// Меняет dotnet для следующего запуска C#.
+    ///
+    /// # Errors
+    /// Возвращает ошибку для неизвестного корня.
+    pub async fn set_next_dotnet(
+        &self,
+        root: RootId,
+        dotnet: Option<PathBuf>,
+    ) -> Result<(), LspError> {
+        let entry = self.entry(root, Language::CSharp)?;
+        let mut slot = entry.slot.lock().await;
+        slot.profile = slot.profile.clone().with_dotnet(dotnet);
+        drop(slot);
+        Ok(())
+    }
+
     /// Выполняет `shutdown`/`exit`; следующий `connect` запустит новый процесс.
     ///
     /// # Errors
@@ -253,7 +309,12 @@ impl LspClient {
         };
         let result = match session.shutdown().await {
             Ok(()) => {
-                entry.set_state(slot.ready());
+                let state = if slot.profile.resolve().await.is_ok() {
+                    slot.ready()
+                } else {
+                    ServerState::NotInstalled
+                };
+                entry.set_state(state);
                 Ok(())
             }
             Err(error) => {

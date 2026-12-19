@@ -1,10 +1,114 @@
 use std::fs;
 
-use codeview_persistence::{AppDirectories, NoteSource};
+use codeview_persistence::{AppDirectories, NoteId, NoteSource};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{ScrollDelta, point, px};
 use serde_json::json;
 
 use super::Ui;
 use crate::app::notes::{NoteAction, markdown_link};
+
+fn with_note(
+    body: impl FnOnce(String) -> String,
+    check: impl FnOnce(&mut Ui, NoteId) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let storage = tempfile::tempdir()?;
+    let project = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    fs::write(project.path().join("main.rs"), "fn main() {}\n")?;
+    let mut ui = Ui::start(dirs, Some(project.path()));
+    ui.wait_for(|view, _| view.preferences_ready && !view.documents.is_empty());
+    let id = ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            let file = view.documents.keys().next().unwrap();
+            let link = markdown_link("End of note", file, None);
+            let action = NoteAction::Add("Example".into(), body(link));
+            view.edit_notes((action, NoteSource::Human), cx)
+                .unwrap()
+                .unwrap()
+        })
+    });
+    check(&mut ui, id)
+}
+
+#[test]
+fn widening_notes_panel_reduces_wrapped_card_height() -> anyhow::Result<()> {
+    with_note(
+        |_| "The document is still readable at every width. ".repeat(9),
+        |ui, id| {
+            let card = format!("note-{id}");
+            let before = ui.frame(|_, window, _| window.find(card.clone()).bounds());
+            ui.cx.update_window(ui.window, |_, window, cx| {
+                let edge = window.find("notes-panel").bounds().left() + px(2.);
+                let start = point(edge, before.top());
+                window.drag(start, start - point(px(200.), px(0.)), cx);
+            })?;
+            let after = ui.frame(|_, window, _| window.find(card.clone()).bounds());
+            assert!(
+                after.size.width > before.size.width,
+                "{before:?} → {after:?}"
+            );
+            assert!(
+                after.size.height < before.size.height,
+                "{before:?} → {after:?}"
+            );
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn scrolling_reaches_link_at_end_of_long_note() -> anyhow::Result<()> {
+    with_note(
+        |link| format!("{}{link}", "# The next section\n\n".repeat(90)),
+        |ui, id| {
+            let card = format!("note-{id}");
+            let link = format!("note-link-{id}-0");
+            let panel = ui.frame(|_, window, _| window.find("notes-panel").bounds());
+            ui.cx.update_window(ui.window, |_, window, cx| {
+                window.scroll(
+                    "notes-panel",
+                    ScrollDelta::Pixels(point(px(0.), px(-20_000.))),
+                    cx,
+                );
+            })?;
+            ui.frame(|_, window, _| {
+                let card = window.find(card).bounds();
+                let link = window.find(link).bounds();
+                assert!(
+                    card.contains(&link.center()) && panel.contains(&link.center()),
+                    "Ссылка {link:?} вне карточки {card:?} или панели {panel:?}",
+                );
+            });
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn markdown_destinations_do_not_make_short_notes_taller() -> anyhow::Result<()> {
+    with_note(
+        |_| "See [file](codeview://missing)".into(),
+        |ui, id| {
+            let card = format!("note-{id}");
+            let height = ui.frame(|_, window, _| window.find(card.clone()).bounds().size.height);
+            ui.cx
+                .update(|cx| {
+                    ui.view.update(cx, |view, cx| {
+                        let body = format!("See [file](codeview://{})", "x".repeat(180));
+                        view.note_action(NoteAction::Update(id, "Example".into(), body), cx)
+                    })
+                })
+                .map_err(anyhow::Error::msg)?;
+            let after = ui.frame(|_, window, _| window.find(card).bounds().size.height);
+            assert_eq!(height, after);
+            Ok(())
+        },
+    )
+}
 
 #[test]
 fn escape_after_switching_notes_restores_the_first_view() -> anyhow::Result<()> {

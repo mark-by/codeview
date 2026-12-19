@@ -1,9 +1,11 @@
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
+use codeview_canvas::CodeSide;
 use codeview_persistence::AppDirectories;
 use codeview_workspace::{RevisionSnapshot, WorkspaceCoordinator};
 
 use super::{Revision, compare, page};
+use crate::app::git_lines::DiffRevision;
 use crate::app::git_lines::Repository;
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -34,6 +36,83 @@ fn status(root: &Path) -> Vec<u8> {
         .output()
         .unwrap();
     super::super::git_stdout(output).unwrap()
+}
+
+#[tokio::test]
+async fn materializes_the_same_base_after_the_branch_moves() {
+    // Исходный файл удалён, а импорт изменён после создания базы.
+    let repo = tempfile::tempdir().unwrap();
+    let path = repo.path();
+    Repository::run_fixture_command(path, &["init", "-q", "-b", "main"]);
+    fs::write(path.join("removed.py"), "from dependency import name\n").unwrap();
+    fs::write(path.join("dependency.py"), "name = 'old'\n").unwrap();
+    commit(path, "base");
+    Repository::run_fixture_command(path, &["branch", "base"]);
+    fs::remove_file(path.join("removed.py")).unwrap();
+    fs::write(path.join("dependency.py"), "different_name = 'new'\n").unwrap();
+    commit(path, "target");
+    let live = snapshot(path).await;
+    let root = live.root();
+    let result = compare(
+        root,
+        (&Revision::Branch("base".into()), &Revision::Working),
+        &live,
+    )
+    .unwrap();
+    Repository::run_fixture_command(path, &["branch", "-f", "base", "HEAD"]);
+    let before = status(path);
+    let historical = tempfile::tempdir().unwrap();
+
+    // Выгружаем зафиксированную базу, не читая текущую вершину ветки.
+    let Some(DiffRevision::Commit(base)) =
+        result.changes.source_revision(root.id(), CodeSide::Base)
+    else {
+        panic!("сравнение должно сохранить базовый коммит");
+    };
+    super::materialize_commit(root, base, historical.path()).unwrap();
+
+    // Языковой сервер получит и удалённый файл, и прежний импорт.
+    assert_eq!(
+        fs::read_to_string(historical.path().join("removed.py")).unwrap(),
+        "from dependency import name\n"
+    );
+    assert_eq!(
+        fs::read_to_string(historical.path().join("dependency.py")).unwrap(),
+        "name = 'old'\n"
+    );
+    assert_eq!(status(path), before);
+}
+
+#[tokio::test]
+async fn comparison_preserves_working_left_and_committed_right() {
+    // Рабочий исходник расходится с вершиной правой ветки.
+    let repo = tempfile::tempdir().unwrap();
+    let path = repo.path();
+    Repository::run_fixture_command(path, &["init", "-q", "-b", "main"]);
+    fs::write(path.join("source.py"), "name = 'commit'").unwrap();
+    commit(path, "target");
+    fs::write(path.join("source.py"), "name = 'working'").unwrap();
+    let live = snapshot(path).await;
+    let root = live.root();
+    let expected_commit = page(root, None, 0).unwrap().commits.remove(0).oid;
+
+    // Сравниваем Working слева и ветку справа.
+    let result = compare(
+        root,
+        (&Revision::Working, &Revision::Branch("main".into())),
+        &live,
+    )
+    .unwrap();
+
+    // LSP должен получить координаты рабочего снимка слева и точный коммит справа.
+    assert_eq!(
+        result.changes.source_revision(root.id(), CodeSide::Base),
+        Some(&DiffRevision::Working(live.root_revision()))
+    );
+    assert_eq!(
+        result.changes.source_revision(root.id(), CodeSide::Current),
+        Some(&DiffRevision::Commit(Arc::from(expected_commit)))
+    );
 }
 
 #[tokio::test]

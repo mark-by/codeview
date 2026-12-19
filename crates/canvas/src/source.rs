@@ -203,6 +203,12 @@ impl SourceExcerpt {
         &self.lines
     }
 
+    /// Общий буфер, из которого получены номера строк и смещения.
+    pub fn document(&self) -> Option<&Arc<str>> {
+        self.line_offsets.first()?;
+        self.lines.first().map(SourceLine::document)
+    }
+
     /// Прикрепляет базовую версию и упорядоченные блоки изменений без строк контекста.
     #[must_use]
     pub fn with_diff(mut self, base: Option<Arc<str>>, hunks: Vec<DiffHunk>) -> Self {
@@ -214,6 +220,10 @@ impl SourceExcerpt {
     /// В режиме Changes без сворачивания карточка использует обычный исходник.
     pub fn project_diff(&self, file: &FileId, options: &DiffOptions) -> Option<DiffRows> {
         DiffRows::project(self, self.comparison.as_deref(), (file, options))
+    }
+
+    pub(super) fn base_document(&self) -> Option<&str> {
+        self.comparison.as_ref()?.base_document()
     }
 
     pub(super) fn pages(&self, logical: usize) -> visual_rows::Pages<'_> {

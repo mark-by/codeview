@@ -84,6 +84,17 @@ impl Comparison {
 }
 
 impl CanvasScene {
+    pub(crate) fn diff_source(&self, file: &FileId) -> Option<&Arc<SourceExcerpt>> {
+        if self.visibility.hidden_code.contains(&file.root()) {
+            return None;
+        }
+        self.comparison
+            .visible_sources
+            .as_ref()
+            .unwrap_or(&self.sources)
+            .get(file)
+    }
+
     pub(crate) fn diff_rows(&self, file: &FileId) -> Option<&DiffRows> {
         self.diff_layer(file).map(AsRef::as_ref)
     }

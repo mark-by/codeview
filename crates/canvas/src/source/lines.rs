@@ -64,6 +64,10 @@ impl PartialEq for SourceLine {
 impl Eq for SourceLine {}
 
 impl SourceLine {
+    pub(super) fn document(&self) -> &Arc<str> {
+        &self.document.text
+    }
+
     /// Создаёт отдельную строку для сравнения или свёрнутого блока.
     pub fn new(spans: Vec<SourceSpan>) -> Self {
         let mut text = String::new();
@@ -226,6 +230,11 @@ impl<'a> SpanRef<'a> {
     /// Индекс цвета синтаксической подсветки.
     pub const fn class_index(self) -> u8 {
         self.class.index()
+    }
+
+    /// Возвращает цвет фрагмента на общем фоне исходника.
+    pub fn ink(self) -> gpui_kit::Hsla {
+        self.class.ink()
     }
 
     pub(in crate::canvas) const fn class(self) -> SyntaxClass {

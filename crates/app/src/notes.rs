@@ -6,7 +6,9 @@ use std::{
 
 use codeview_model::FileId;
 use codeview_persistence::{Note, NoteId, NoteSource, WorkspaceSettings};
-use gpui_kit::{Bounds, Context, Pixels, component::VirtualListScrollHandle};
+use gpui_kit::{
+    Bounds, Context, Entity, ListAlignment, ListState, Pixels, component::text::TextViewState, px,
+};
 
 use crate::CodeView;
 pub(super) use links::markdown_link;
@@ -26,23 +28,20 @@ pub(super) enum NoteFilter {
     Trash,
 }
 
-struct NoteContent {
-    links: Vec<Link>,
-    rows: usize,
-}
-
 type LinkKey = (NoteId, usize);
 type MeasuredLink = (LinkKey, Bounds<Pixels>);
+type MarkdownBlocks = BTreeMap<NoteId, BTreeMap<(usize, usize), Entity<TextViewState>>>;
+const HIDE_HIGHLIGHTS: &str = "hide-note-highlights";
 
 pub(super) struct Notes {
     pub(crate) open: bool,
     filter: NoteFilter,
     pub(crate) active: Option<NoteId>,
     highlighted: Option<NoteId>,
-    scroll: VirtualListScrollHandle,
+    scroll: ListState,
+    markdown: RefCell<MarkdownBlocks>,
     collapsed: BTreeSet<NoteId>,
-    highlights: bool,
-    content: BTreeMap<NoteId, NoteContent>,
+    links: BTreeMap<NoteId, Vec<Link>>,
     hovered: Option<LinkKey>,
     curve_hover: Option<LinkKey>,
     link_focus: Option<LinkKey>,
@@ -60,10 +59,10 @@ impl Default for Notes {
             filter: NoteFilter::All,
             active: None,
             highlighted: None,
-            scroll: VirtualListScrollHandle::new(),
+            scroll: ListState::new(0, ListAlignment::Top, px(100.)),
+            markdown: RefCell::default(),
             collapsed: BTreeSet::new(),
-            highlights: true,
-            content: BTreeMap::new(),
+            links: BTreeMap::new(),
             hovered: None,
             curve_hover: None,
             link_focus: None,
@@ -99,6 +98,13 @@ pub(super) enum NoteAction {
 }
 
 impl Notes {
+    fn set_filter(&mut self, filter: NoteFilter) {
+        if self.filter != filter {
+            self.filter = filter;
+            self.scroll.reset(0);
+        }
+    }
+
     fn clear_links(&mut self, id: NoteId) {
         self.pinned.retain(|key| key.0 != id);
         self.curve_hover = self.curve_hover.filter(|key| key.0 != id);
@@ -111,6 +117,7 @@ impl Notes {
             self.collapsed.insert(id);
             self.clear_links(id);
         }
+        self.scroll.remeasure();
     }
 
     fn collapse_all(&mut self, collapse: bool, settings: Option<&WorkspaceSettings>) {
@@ -119,6 +126,7 @@ impl Notes {
             self.reset_panel_selection();
             self.collapsed.extend(settings.notes().iter().map(Note::id));
         }
+        self.scroll.remeasure();
     }
 
     fn toggle_pin(&mut self, key: LinkKey) {
@@ -137,6 +145,12 @@ impl Notes {
 }
 
 impl CodeView {
+    fn note_highlights(&self) -> bool {
+        self.settings
+            .as_ref()
+            .is_none_or(|settings| !settings.filters().display().is_active(HIDE_HIGHLIGHTS))
+    }
+
     pub(crate) fn dismiss_note_links(&mut self, cx: &mut Context<'_, Self>) -> bool {
         if self.notes.pinned.is_empty() {
             return false;
@@ -159,7 +173,7 @@ impl CodeView {
         self.notes.curve_hover = None;
         self.notes.link_focus = None;
         self.notes.excerpt = None;
-        self.notes.content = self
+        self.notes.links = self
             .settings
             .iter()
             .flat_map(WorkspaceSettings::notes)
@@ -169,15 +183,15 @@ impl CodeView {
                 } else {
                     self.resolve_note_links(note.body(), cx)
                 };
-                let rows = panel::visible_rows(note.body(), &links);
-                (note.id(), NoteContent { links, rows })
+                (note.id(), links)
             })
             .collect();
-        let content = &self.notes.content;
+        self.notes.scroll.remeasure();
+        let links = &self.notes.links;
         self.notes.pinned.retain(|(id, index)| {
-            content
+            links
                 .get(id)
-                .and_then(|note| note.links.get(*index))
+                .and_then(|note| note.get(*index))
                 .is_some_and(|link| link.target.is_some())
         });
         self.notes.explanations = self.index_explanations();
@@ -240,10 +254,7 @@ impl CodeView {
     }
 
     pub(super) fn note_links(&self, id: NoteId) -> &[Link] {
-        self.notes
-            .content
-            .get(&id)
-            .map_or(&[], |content| content.links.as_slice())
+        self.notes.links.get(&id).map_or(&[], Vec::as_slice)
     }
 
     fn note_target(&self, key: (NoteId, usize)) -> Result<&Target, String> {
@@ -265,15 +276,12 @@ impl CodeView {
                 Ok(())
             }
             NoteAction::SelectLinks(id) => {
-                if let Some(content) = self.notes.content.get(&id) {
-                    self.notes.pinned.extend(
-                        content
-                            .links
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(index, link)| link.target.as_ref().map(|_| (id, index))),
-                    );
-                }
+                let links = self.notes.links.get(&id).into_iter().flatten();
+                self.notes.pinned.extend(
+                    links
+                        .enumerate()
+                        .filter_map(|(index, link)| link.target.as_ref().map(|_| (id, index))),
+                );
                 Ok(())
             }
             NoteAction::Follow(id, index) => self.follow_note_target((id, index, false), cx),
@@ -324,7 +332,7 @@ impl CodeView {
                 self.notes.reset_panel_selection();
             }
             NoteAction::Filter(filter) => {
-                self.notes.filter = filter;
+                self.notes.set_filter(filter);
                 self.notes.reset_panel_selection();
             }
             NoteAction::Collapse(id) => self.notes.toggle_collapsed(id),
@@ -332,8 +340,15 @@ impl CodeView {
                 self.notes.collapse_all(collapse, self.settings.as_ref());
             }
             NoteAction::Highlights(enabled) => {
-                self.notes.highlights = enabled;
+                let settings = self.settings.as_mut().ok_or("Open a folder first")?;
+                let display = settings.filters_mut().display_mut();
+                if enabled {
+                    display.deactivate(HIDE_HIGHLIGHTS);
+                } else {
+                    display.activate(HIDE_HIGHLIGHTS);
+                }
                 self.notes.excerpt = None;
+                self.view_state_changed(cx);
             }
             mutation => {
                 self.edit_notes((mutation, NoteSource::Human), cx)?;
@@ -366,12 +381,13 @@ impl CodeView {
         self.last_persisted = Some(settings.clone());
         self.settings = Some(settings);
         if let Some(id) = result {
+            self.notes.markdown.get_mut().remove(&id);
             self.notes.clear_links(id);
         }
         self.refresh_note_links(cx);
         if let Some(id) = result {
             self.notes.open = true;
-            self.notes.filter = NoteFilter::All;
+            self.notes.set_filter(NoteFilter::All);
             self.notes.collapsed.remove(&id);
         }
         cx.notify();

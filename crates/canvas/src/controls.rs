@@ -2,7 +2,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme, Disableable as _, Selectable as _, Sizable as _, h_flex};
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt, div, prelude::FluentBuilder as _,
 };
 
@@ -64,17 +64,50 @@ impl CanvasView {
             .on_click(cx.listener(move |view, _, _, cx| view.run_command(command, cx)))
     }
 
-    pub(super) fn render_controls(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let enabled = self.status() == CanvasStatus::Ready;
-        let selected_tool = self.state().tool();
-        let select_active = selected_tool == CanvasTool::Select;
-        let move_active = selected_tool == CanvasTool::Move;
+    fn settings_buttons(&self, cx: &Context<'_, Self>) -> AnyElement {
+        if let Some(settings) = &self.settings_controls {
+            return settings(self, cx);
+        }
         let dependencies = self.state().filters().display().dependencies_visible();
         let dependency_label = if dependencies {
             "Hide dependencies"
         } else {
             "Show dependencies"
         };
+        h_flex()
+            .gap_1()
+            .child(
+                Button::new("canvas-display-dependencies")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Link2)
+                    .accessibility_label(dependency_label)
+                    .tooltip(dependency_label)
+                    .selected(dependencies)
+                    .disabled(self.status() != CanvasStatus::Ready)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.set_dependencies_visible(!dependencies, cx);
+                    })),
+            )
+            .child(
+                Button::new("canvas-quick-settings")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Settings2)
+                    .accessibility_label("Quick Settings")
+                    .tooltip("Quick Settings")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::OpenQuickSettings), cx);
+                    }),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_controls(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        let enabled = self.status() == CanvasStatus::Ready;
+        let selected_tool = self.state().tool();
+        let select_active = selected_tool == CanvasTool::Select;
+        let move_active = selected_tool == CanvasTool::Move;
         let zoom = zoom_readout(self.state().camera().zoom());
         h_flex()
             .absolute()
@@ -118,30 +151,7 @@ impl CanvasView {
                             .selected(move_active)
                             .toggled(move_active),
                     )
-                    .child(
-                        Button::new("canvas-display-dependencies")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Link2)
-                            .accessibility_label(dependency_label)
-                            .tooltip(dependency_label)
-                            .selected(dependencies)
-                            .disabled(!enabled)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.set_dependencies_visible(!dependencies, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("canvas-quick-settings")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Settings2)
-                            .accessibility_label("Quick settings")
-                            .tooltip("Quick settings")
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::OpenQuickSettings), cx);
-                            }),
-                    )
+                    .child(self.settings_buttons(cx))
                     .child(self.command_button(ZOOM_OUT, cx))
                     .child(
                         div()

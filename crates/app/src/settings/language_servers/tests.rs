@@ -18,7 +18,7 @@ fn csharp_chooser_offers_detected_local_and_managed_without_installing() -> anyh
     let state = ServerState::Ready {
         executable: path.into(),
     };
-    with_server_settings(state, |window, cx| {
+    with_server_settings(Some(state), |window, cx| {
         window.click("language-server-open:csharp", cx);
         window.render_frame(cx);
         assert!(window.find("language-server-use").visible());
@@ -48,7 +48,7 @@ fn csharp_chooser_offers_detected_local_and_managed_without_installing() -> anyh
 #[test]
 fn python_row_opens_chooser_without_starting_installation() -> anyhow::Result<()> {
     // Arrange: открыт один проект, Python-сервер не установлен.
-    with_server_settings(ServerState::NotInstalled, |window, cx| {
+    with_server_settings(Some(ServerState::NotInstalled), |window, cx| {
         assert!(window.try_find("language-server-project").is_none());
         // Act: пользователь открывает строку языка.
         window.click("language-server-open:python", cx);
@@ -66,7 +66,7 @@ fn executable_path_is_only_disclosed_after_opening_installation() -> anyhow::Res
     let state = ServerState::Ready {
         executable: PathBuf::from(path),
     };
-    with_server_settings(state, |window, cx| {
+    with_server_settings(Some(state), |window, cx| {
         window.click("language-server-open:python", cx);
         window.render_frame(cx);
         assert!(window.try_find("language-server-executable-path").is_none());
@@ -81,8 +81,20 @@ fn executable_path_is_only_disclosed_after_opening_installation() -> anyhow::Res
     })
 }
 
+#[test]
+fn preferences_are_accessible_without_a_project() -> anyhow::Result<()> {
+    with_server_settings(None, |window, cx| {
+        window.click("language-server-open:csharp", cx);
+        window.render_frame(cx);
+
+        assert!(window.find("language-server-auto-start").visible());
+        assert!(window.find("language-server-change").visible());
+        assert!(window.try_find("language-server-start").is_none());
+    })
+}
+
 fn with_server_settings(
-    state: ServerState,
+    state: Option<ServerState>,
     scenario: impl FnOnce(&mut Window, &mut App),
 ) -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
@@ -97,9 +109,11 @@ fn with_server_settings(
     let (window, owner) = open_headless_window(&mut cx, size(px(1280.), px(900.)), |window, cx| {
         cx.new(|cx| {
             let mut view = CodeView::new((window, cx), dirs, None);
-            view.settings = Some(WorkspaceSettings::new(root));
-            view.servers.insert(Language::CSharp, state.clone());
-            view.servers.insert(Language::Python, state);
+            if let Some(state) = state {
+                view.settings = Some(WorkspaceSettings::new(root));
+                view.servers.insert(Language::CSharp, state.clone());
+                view.servers.insert(Language::Python, state);
+            }
             view
         })
     });

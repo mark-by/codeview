@@ -155,7 +155,7 @@ const fn scope(target: &ContextTarget) -> Result<CommandScope, &'static str> {
         ContextTarget::Background => Ok(CommandScope::Background),
         ContextTarget::File(_) => Ok(CommandScope::File),
         ContextTarget::Folder(_) => Ok(CommandScope::Folder),
-        ContextTarget::Symbol { .. } => Ok(CommandScope::Symbol),
+        ContextTarget::Symbol { .. } | ContextTarget::BaseSymbol { .. } => Ok(CommandScope::Symbol),
         _ => Err("Unsupported canvas command target"),
     }
 }
@@ -287,9 +287,14 @@ impl CodeView {
             CommandScope::Symbol => self
                 .symbols
                 .current_symbol()
-                .map(|symbol| ContextTarget::Symbol {
-                    file: symbol.id().file().clone(),
-                    offset: symbol.offset(),
+                .map(|symbol| {
+                    let file = symbol.id().file().clone();
+                    let offset = symbol.offset();
+                    if self.symbols.is_base(symbol.id()) {
+                        ContextTarget::BaseSymbol { file, offset }
+                    } else {
+                        ContextTarget::Symbol { file, offset }
+                    }
                 })
                 .ok_or("Select a symbol"),
             _ => Err("Unsupported command scope"),

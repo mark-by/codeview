@@ -1,4 +1,6 @@
-use codeview_canvas::{CanvasMode, CanvasPoint, CanvasRect, CanvasTool, CanvasView, CodeBlock};
+use codeview_canvas::{
+    CanvasMode, CanvasPoint, CanvasRect, CanvasTool, CanvasView, CodeBlock, CodeSide,
+};
 use codeview_lsp::QueryKind;
 use codeview_model::{FileId, SourceLocation};
 use codeview_symbols::SelectedSymbol;
@@ -38,12 +40,17 @@ impl CodeView {
             metrics,
             elements: Vec::new(),
         };
-        for symbol in selected {
+        for symbol in selected
+            .iter()
+            .filter(|symbol| !self.symbols.is_base(symbol.id()))
+        {
             layer.selected(symbol);
         }
         if let Some((file, block)) = hover {
             let active = selected.iter().any(|symbol| {
-                symbol.id().file() == file && symbol.offset() == block.name_range().start()
+                !self.symbols.is_base(symbol.id())
+                    && symbol.id().file() == file
+                    && symbol.offset() == block.name_range().start()
             });
             if !active {
                 layer.block((file, block), false);
@@ -174,6 +181,7 @@ impl SymbolLayer<'_> {
         let display = self.view.state().filters().display();
         let mut answers: Vec<_> = overlay
             .visible_answers()
+            .filter(|answer| self.owner.current_answer(answer))
             .filter(|answer| match answer.kind() {
                 QueryKind::Callers
                 | QueryKind::References
@@ -192,7 +200,8 @@ impl SymbolLayer<'_> {
             _ => 1,
         });
         for answer in answers {
-            let Some(selected) = Endpoint::selected(answer.symbol()) else {
+            let side = self.owner.symbols.side(answer.symbol().id());
+            let Some(selected) = Endpoint::selected((answer.symbol(), side)) else {
                 continue;
             };
             let kind = answer.kind();
@@ -202,7 +211,7 @@ impl SymbolLayer<'_> {
                 self.cx.theme().muted_foreground
             };
             for entry in answer.locations() {
-                if kind == QueryKind::Definition {
+                if kind == QueryKind::Definition && side == CodeSide::Current {
                     self.definition((selected, entry.location()), color);
                 }
                 routes.add((selected, entry), (kind, color));

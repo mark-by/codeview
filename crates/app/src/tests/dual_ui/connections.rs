@@ -63,6 +63,7 @@ fn graph_preferences_and_connection_filters_follow_the_workspace() -> anyhow::Re
             display.set_depth(3);
             display.set_only_selected_paths(true);
             canvas.set_display_filters(display, cx);
+            canvas.set_folded(true, cx);
         });
     });
     ui.cx.run_until_parked();
@@ -71,6 +72,7 @@ fn graph_preferences_and_connection_filters_follow_the_workspace() -> anyhow::Re
     let mut restored = Ui::start(dirs, None);
     restored.wait_for(|view, cx| view.canvas.read(cx).status() == CanvasStatus::Ready);
     restored.frame(|view, _, cx| {
+        assert!(view.canvas.read(cx).folded());
         let display = view.canvas.read(cx).state().filters().display();
         assert!(!display.show_file_names());
         assert!(!display.highlight_selected_connections());

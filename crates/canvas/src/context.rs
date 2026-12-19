@@ -2,7 +2,7 @@ use codeview_graph::{FolderId, NodeId};
 use codeview_model::{ByteOffset, FileId};
 use gpui_kit::{App, EventEmitter, Pixels, Point, Window};
 
-use crate::{CanvasPoint, CanvasView};
+use crate::{CanvasPoint, CanvasView, CodeSide};
 
 /// Объект под указателем при правом клике.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +19,13 @@ pub enum CanvasContextTarget {
         /// Исходный файл.
         file: FileId,
         /// Начало имени в байтах UTF-8 от начала файла.
+        offset: ByteOffset,
+    },
+    /// Токен в базовом исходнике сравнения.
+    BaseSymbol {
+        /// Исходный файл базовой версии.
+        file: FileId,
+        /// Смещение от начала файла базовой версии.
         offset: ByteOffset,
     },
 }
@@ -61,13 +68,19 @@ impl CanvasView {
                     .and_then(|targets| targets.offset_at(position))
                     .or_else(|| {
                         self.block_at(point, self.block_metrics(window, cx))
-                            .map(|(_, block)| block.name_range().start())
+                            .map(|(_, block)| (CodeSide::Current, block.name_range().start()))
                     });
                 offset.map_or_else(
                     || CanvasContextTarget::File(file.clone()),
-                    |offset| CanvasContextTarget::Symbol {
-                        file: file.clone(),
-                        offset,
+                    |(side, offset)| match side {
+                        CodeSide::Current => CanvasContextTarget::Symbol {
+                            file: file.clone(),
+                            offset,
+                        },
+                        CodeSide::Base => CanvasContextTarget::BaseSymbol {
+                            file: file.clone(),
+                            offset,
+                        },
                     },
                 )
             }

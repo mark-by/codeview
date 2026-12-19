@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context, ensure};
 use codeview_canvas::LineChange;
 use codeview_graph::FolderId;
-use codeview_model::{FileId, RootId};
+use codeview_model::{FileId, RootId, RootRevision};
 use codeview_workspace::RevisionSnapshot;
 use similar::{Algorithm, DiffOp, capture_diff_slices};
 
@@ -22,6 +22,29 @@ pub(super) struct WorkingChanges {
     pub(crate) files: Changes,
     pub(crate) dirty_folders: BTreeSet<FolderId>,
     pub(crate) errors: BTreeMap<RootId, String>,
+    revisions: BTreeMap<RootId, (DiffRevision, DiffRevision)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DiffRevision {
+    Empty,
+    Working(RootRevision),
+    Commit(Arc<str>),
+}
+
+impl WorkingChanges {
+    pub(crate) fn source_revision(
+        &self,
+        root: RootId,
+        side: codeview_canvas::CodeSide,
+    ) -> Option<&DiffRevision> {
+        let (base, target) = self.revisions.get(&root)?;
+        match side {
+            codeview_canvas::CodeSide::Base => Some(base),
+            codeview_canvas::CodeSide::Current => Some(target),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -83,11 +106,23 @@ fn collect_worktree(
     let Some(status) = status::read(folder)? else {
         return Ok(());
     };
+    if branch.is_none()
+        && let Some(revision) = snapshot.root_revision_for(folder.id())
+    {
+        let base = status.repository.head.as_deref().map_or_else(
+            || DiffRevision::Empty,
+            |head| DiffRevision::Commit(Arc::from(head)),
+        );
+        changes
+            .revisions
+            .insert(folder.id(), (base, DiffRevision::Working(revision)));
+    }
     changes.repositories.insert(folder.id(), status.repository);
     if let Some(branch) = branch {
         let base = branch.resolve(folder)?;
         let sides = (&base, &history::Revision::Working);
         let diff = history::compare(folder, sides, snapshot)?.changes;
+        changes.revisions.extend(diff.revisions);
         changes.dirty_folders.extend(diff.dirty_folders);
         changes.files.extend(diff.files);
         return Ok(());

@@ -97,12 +97,21 @@ impl CodeView {
         location: &codeview_model::Location,
         cx: &mut Context<'_, Self>,
     ) {
+        self.navigate_code(|canvas, cx| canvas.reveal_location(location, cx), cx);
+    }
+
+    pub(super) fn navigate_code(
+        &mut self,
+        reveal: impl FnOnce(
+            &mut codeview_canvas::CanvasView,
+            &mut Context<'_, codeview_canvas::CanvasView>,
+        ),
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.canvas.read(cx).mode() == codeview_canvas::CanvasMode::TreeMap {
             self.set_mode(codeview_canvas::CanvasMode::Graph, cx);
         }
-        self.canvas.update(cx, |canvas, cx| {
-            canvas.reveal_location(location, cx);
-        });
+        self.canvas.update(cx, reveal);
         self.view_state_changed(cx);
         cx.notify();
     }

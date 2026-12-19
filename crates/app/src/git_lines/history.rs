@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs, io::Write as _, path::Path};
 
 use anyhow::{Context, ensure};
 use codeview_model::RelativePath;
@@ -171,12 +171,16 @@ pub(in crate::app) fn compare(
         live.roots().contains(root),
         "Снимок не содержит выбранный корень"
     );
-    let base = tree::read(root, sides.0, live)?;
-    let target = tree::read(root, sides.1, live)?;
+    let (base, base_revision) = tree::read(root, sides.0, live)?;
+    let (target, target_revision) = tree::read(root, sides.1, live)?;
     let mut result = Comparison {
         target: (sides.1 != &Revision::Working).then(BTreeMap::new),
         changes: WorkingChanges::default(),
     };
+    result
+        .changes
+        .revisions
+        .insert(root.id(), (base_revision, target_revision));
     let mut diff = tree::Diff {
         root: root.id(),
         result: &mut result,
@@ -185,4 +189,33 @@ pub(in crate::app) fn compare(
         diff.compare_files((base, target), reader)
     })?;
     Ok(result)
+}
+
+pub(in crate::app) fn materialize_commit(
+    root: &WorkspaceRoot,
+    oid: &str,
+    destination: &Path,
+) -> anyhow::Result<()> {
+    let tree = tree::committed(root, object_id(oid)?)?;
+    super::with_blob_reader(root.path(), |reader| {
+        let mut bytes = Vec::new();
+        for (path, content) in tree {
+            let tree::Content::Blob(oid) = content else {
+                anyhow::bail!("Дерево коммита содержит запись без Git blob");
+            };
+            let file = path.resolve(destination);
+            let parent = file
+                .parent()
+                .context("У файла коммита нет родительской папки")?;
+            fs::create_dir_all(parent)?;
+            bytes.clear();
+            reader.read_blob(&oid, &mut bytes)?;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&file)?
+                .write_all(&bytes)?;
+        }
+        Ok(())
+    })
 }

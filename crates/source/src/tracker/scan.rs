@@ -75,7 +75,7 @@ pub(super) fn visit(
             && (path.starts_with(&scope) || scope.starts_with(path))
             && path.strip_prefix(&root).is_ok_and(|relative| {
                 let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-                !(rules.excludes(relative)
+                !(rules.excludes(relative, is_dir)
                     || use_defaults && crate::IndexingRules::is_artifact(relative, is_dir))
             })
     });

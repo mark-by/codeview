@@ -40,7 +40,7 @@ impl Default for ServerPreference {
 }
 
 impl WorkspaceStore {
-    /// Загружает сохранённые настройки языковых серверов для абсолютного пути проекта.
+    /// Загружает настройки языковых серверов. Старые настройки доступны только своему проекту.
     ///
     /// # Errors
     /// Возвращает ошибку SQLite или ошибку проверки пути.
@@ -48,12 +48,37 @@ impl WorkspaceStore {
         &self,
         project: &Path,
     ) -> Result<BTreeMap<String, ServerPreference>, PersistenceError> {
-        let project_path = checked_path(project, "недопустимый путь проекта")?;
+        self.read_servers(Some(checked_path(project, "недопустимый путь проекта")?))
+    }
+
+    /// Загружает глобальные настройки без привязки к проекту.
+    ///
+    /// # Errors
+    /// Возвращает ошибку SQLite или ошибку проверки пути.
+    pub fn load_global_servers(
+        &self,
+    ) -> Result<BTreeMap<String, ServerPreference>, PersistenceError> {
+        self.read_servers(None)
+    }
+
+    fn read_servers(
+        &self,
+        project_path: Option<&str>,
+    ) -> Result<BTreeMap<String, ServerPreference>, PersistenceError> {
         self.connection
             .lock()
             .prepare(
-                "SELECT lsp_id, executable, auto_start, managed
-                 FROM server_preferences WHERE project_path = ?1",
+                "WITH legacy AS (SELECT * FROM server_preferences WHERE project_path = ?1),
+                      languages AS (
+                          SELECT lsp_id FROM legacy UNION SELECT lsp_id FROM global_server_preferences
+                      )
+                 SELECT lsp_id,
+                        CASE WHEN global.executable_set THEN global.executable ELSE legacy.executable END,
+                        COALESCE(global.auto_start, legacy.auto_start, 1),
+                        CASE WHEN global.executable_set THEN global.managed ELSE legacy.managed END
+                 FROM languages
+                 LEFT JOIN global_server_preferences AS global USING (lsp_id)
+                 LEFT JOIN legacy USING (lsp_id)",
             )?
             .query_map([project_path], |row| {
                 let preference = ServerPreference {
@@ -71,11 +96,56 @@ impl WorkspaceStore {
             .collect()
     }
 
-    /// Сохраняет локальные настройки одного языка, не меняя настройки остальных языков.
+    /// Сохраняет глобальный путь к серверу. `None` сбрасывает путь к автообнаружению.
     ///
     /// # Errors
     /// Возвращает ошибку SQLite или ошибку проверки пути.
-    pub fn save_server(
+    pub fn save_server_executable(
+        &self,
+        lsp_id: &str,
+        executable: Option<(&Path, Option<&str>)>,
+    ) -> Result<(), PersistenceError> {
+        let (executable, managed) = match executable {
+            Some((path, managed)) => (
+                Some(checked_path(path, "недопустимый путь к языковому серверу")?),
+                managed,
+            ),
+            None => (None, None),
+        };
+        // Запись с NULL перекрывает старый путь проекта и после перезапуска.
+        self.connection.lock().execute(
+            "INSERT INTO global_server_preferences (lsp_id, executable_set, executable, managed)
+             VALUES (?1, 1, ?2, ?3)
+             ON CONFLICT(lsp_id) DO UPDATE SET
+                executable_set = 1, executable = excluded.executable, managed = excluded.managed",
+            params![lsp_id, executable, managed],
+        )?;
+        Ok(())
+    }
+
+    /// Сохраняет глобальный автозапуск, не меняя путь к серверу.
+    ///
+    /// # Errors
+    /// Возвращает ошибку SQLite.
+    pub fn save_server_auto_start(
+        &self,
+        lsp_id: &str,
+        enabled: bool,
+    ) -> Result<(), PersistenceError> {
+        self.connection.lock().execute(
+            "INSERT INTO global_server_preferences (lsp_id, auto_start) VALUES (?1, ?2)
+             ON CONFLICT(lsp_id) DO UPDATE SET auto_start = excluded.auto_start",
+            params![lsp_id, enabled],
+        )?;
+        Ok(())
+    }
+
+    /// Записывает настройки в прежнем формате для проверки совместимости.
+    ///
+    /// # Errors
+    /// Возвращает ошибку SQLite или ошибку проверки пути.
+    #[cfg(test)]
+    pub(crate) fn save_server(
         &self,
         project: &Path,
         entry: (&str, &ServerPreference),

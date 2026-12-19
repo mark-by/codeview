@@ -252,7 +252,7 @@ impl CodeView {
         if let Some(previous) = self.history.previous_diff.take() {
             self.changes.only_changed = previous.only_changed;
             self.canvas.update(cx, |canvas, cx| {
-                *canvas.state_mut() = previous.state;
+                canvas.restore_checkpoint(previous.state);
                 canvas.set_diff_options(previous.options, cx);
                 canvas.set_diff_visible(previous.visible, cx);
             });

@@ -32,7 +32,7 @@ mod visibility;
 pub use visibility::WorkspaceVisibility;
 
 pub use camera::{Camera, CanvasDelta};
-pub use card_source::CodeRow;
+pub use card_source::{CodeRow, CodeSide};
 pub use command::CanvasCommand;
 pub use context::{CanvasContextRequested, CanvasContextTarget};
 pub use diff::{DiffCell, DiffHunk, DiffKind, DiffMode, DiffOptions, DiffRow, DiffRows};
@@ -40,6 +40,7 @@ pub use expansion::{ExpansionState, FolderId};
 pub use filter::{CanvasFilters, DisplayFilters, LayoutFilters};
 pub use geometry::{CanvasPoint, CanvasRect, Viewport};
 pub use lens::{CanvasLens, LensMetric};
+pub use palette::code_paper;
 pub use primitives::{NodeDetail, RenderEdge, RenderNode};
 pub use scene::{CanvasContent, CanvasMode, CanvasScene, CanvasSceneError, CanvasVisibility};
 pub use selection::Selection;

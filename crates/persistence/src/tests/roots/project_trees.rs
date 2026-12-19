@@ -153,6 +153,40 @@ fn with_hidden_file(root: WorkspaceRoot) -> WorkspaceSettings {
 }
 
 #[test]
+fn project_options_and_filters_survive_switching_primary_folders() {
+    // У проекта A свои правила индексации и отображения графа.
+    let fixture = Fixture::new();
+    let mut a = WorkspaceSettings::new(project(&fixture, "a"));
+    let id = a.root().id();
+    a.set_indexing(id, (false, vec!["*_gen.go".into()]))
+        .unwrap();
+    a.filters_mut().set_ordinary_edge_limit(Some(64));
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    store.save(&a).unwrap();
+
+    // В другом проекте A подключён как дополнительный корень.
+    let mut b = WorkspaceSettings::new(project(&fixture, "b"));
+    b.add_root(a.root().clone()).unwrap();
+    store.restore_project_trees(&mut b).unwrap();
+    assert_eq!(b.options_for(id), a.options_for(id));
+    assert_eq!(b.filters().ordinary_edge_limit(), None);
+    b.filters_mut().set_ordinary_edge_limit(Some(256));
+    store.save(&b).unwrap();
+    drop(store);
+
+    // При повторном открытии A получает новый идентификатор, но сохраняет свои настройки.
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    let root = WorkspaceRoot::new(RootId::new(), a.root().path().into()).unwrap();
+    let mut reopened = WorkspaceSettings::new(root);
+    store.restore_project_trees(&mut reopened).unwrap();
+    assert_eq!(
+        reopened.options_for(reopened.root().id()),
+        a.options_for(id)
+    );
+    assert_eq!(reopened.filters(), a.filters());
+}
+
+#[test]
 fn returning_to_a_after_b_restores_tree_by_canonical_path() {
     // У проектов разные состояния дерева.
     let fixture = Fixture::new();
@@ -172,6 +206,38 @@ fn returning_to_a_after_b_restores_tree_by_canonical_path() {
     // При смене проекта состояние не переходит к соседу.
     assert_eq!(reopened.file_tree(), a.file_tree());
     assert_eq!(store.load().unwrap(), Some(b));
+}
+
+#[test]
+fn upgrading_tree_only_databases_before_opening_another_folder_keeps_options() {
+    let fixture = Fixture::new();
+    let mut a = with_hidden_file(project(&fixture, "a"));
+    a.set_skip_gitignore(false);
+    a.filters_mut().set_ordinary_edge_limit(Some(32));
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    let mut snapshot = a.clone();
+    snapshot.set_file_tree(FileTreeState::default());
+    let db = store.connection.lock();
+    db.execute_batch(
+        "CREATE TABLE project_trees (project TEXT PRIMARY KEY, revision BLOB NOT NULL);",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO workspace VALUES (1, ?1)",
+        [serde_json::to_string(&snapshot).unwrap()],
+    )
+    .unwrap();
+    drop(db);
+
+    // Первой после обновления открыли другую папку.
+    store
+        .save(&WorkspaceSettings::new(project(&fixture, "b")))
+        .unwrap();
+    let mut reopened = WorkspaceSettings::new(a.root().clone());
+    store.restore_project_trees(&mut reopened).unwrap();
+
+    assert!(!reopened.skip_gitignore());
+    assert_eq!(reopened.filters().ordinary_edge_limit(), Some(32));
 }
 
 #[test]

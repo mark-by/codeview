@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use codeview_lsp::{Language, QueryOutcome, ServerSession, ServerState};
-use codeview_model::{QueryId, RootId, RootRevision};
+use codeview_lsp::{Language, QueryOutcome, ServerState};
+use codeview_model::{QueryId, RootId};
 use codeview_symbols::{QueryRevisions, SelectedSymbol, SelectionChange, SelectionMode};
 use gpui_kit::{Context, SharedString};
 
@@ -12,24 +12,26 @@ use super::{
     symbols::StartedQuery,
 };
 
+mod source;
+pub(super) use source::{AnswerOrigin, AnswerScope};
+
 struct SelectionPreparation {
     server_generation: u64,
     generation: u64,
     target: SymbolTarget,
     language: Language,
     lsp: Arc<LspWorkspace>,
-    prepared: anyhow::Result<(PreparedDocument, RootRevision)>,
-    server: Result<ServerState, codeview_lsp::LspError>,
+    prepared: anyhow::Result<PreparedSelection>,
+    server: Option<Result<ServerState, codeview_lsp::LspError>>,
+}
+
+#[derive(Clone)]
+struct PreparedSelection {
+    document: PreparedDocument,
+    scope: AnswerScope,
 }
 
 impl CodeView {
-    fn is_current_revision(&self, root: RootId, revision: RootRevision) -> bool {
-        self.snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.root_revision_for(root))
-            == Some(revision)
-    }
-
     pub(super) fn select_symbol(
         &mut self,
         (target, additive): (SymbolTarget, bool),
@@ -46,6 +48,7 @@ impl CodeView {
             cx.notify();
             return;
         }
+        self.symbols.set_side(target.id(), target.side());
         self.canvas.update(cx, |canvas, cx| {
             canvas.update_selection(
                 |selection| {
@@ -60,14 +63,11 @@ impl CodeView {
             );
         });
         self.symbol_error = None;
+        self.request_symbol_answers(target, cx);
+    }
+
+    fn request_symbol_answers(&mut self, target: SymbolTarget, cx: &mut Context<'_, Self>) {
         let generation = self.symbols.generation();
-        if self.history.comparison.is_some() {
-            self.fail_symbol(
-                "Return to the working tree for language server queries".into(),
-                cx,
-            );
-            return;
-        }
         let Some(language) = language_for(target.id().file()) else {
             self.symbol_error = Some("No language server for this file type".into());
             cx.notify();
@@ -76,31 +76,38 @@ impl CodeView {
         let root = target.id().file().root();
         let key = (root, language);
         if let Some(reason) = self.selection_server_error(key) {
-            self.symbols.set_preparing(generation, false);
             self.fail_symbol(reason.into(), cx);
             return;
         }
         let server_generation = self.roots.controls.generation(key);
-        let (Some(lsp), Some(snapshot), Some(text)) = (
-            self.lsp_for(root),
-            self.snapshot.clone(),
-            self.documents.get(target.id().file()).cloned(),
-        ) else {
-            self.symbol_error = Some("The selected document is no longer available".into());
-            cx.notify();
+        let Some(lsp) = self.lsp_for(root) else {
+            self.fail_symbol("Языковой сервер недоступен".into(), cx);
             return;
         };
-        if let Some(servers) = self.servers_for_mut(root)
+        let input = match self.selection_input(&target, cx) {
+            Ok(input) => input,
+            Err(error) => {
+                self.fail_symbol(error.to_string(), cx);
+                return;
+            }
+        };
+        let working = input.is_working();
+        if working
+            && let Some(servers) = self.servers_for_mut(root)
             && matches!(servers.get(&language), Some(ServerState::Ready { .. }))
         {
             servers.insert(language, ServerState::Starting);
         }
-        let graph = Arc::clone(&self.source_graph);
         let worker = self.runtime.spawn(async move {
-            let prepared = lsp
-                .prepare_selection((target.id().file(), text), (&snapshot, &graph))
-                .await;
-            let server = lsp.state(language).await;
+            let prepared = input
+                .prepare(&lsp, target.id().file())
+                .await
+                .map(|(document, scope)| PreparedSelection { document, scope });
+            let server = if working {
+                Some(lsp.state(language).await)
+            } else {
+                None
+            };
             SelectionPreparation {
                 server_generation,
                 generation,
@@ -171,42 +178,48 @@ impl CodeView {
             .symbols
             .is_current(preparation.target.id(), preparation.generation);
         match preparation.server {
-            Ok(state) => {
+            Some(Ok(state)) => {
                 if let Some(servers) = self.servers_for_mut(root) {
                     servers.insert(preparation.language, state);
                 }
             }
-            Err(error) if current => self.symbol_error = Some(error.to_string().into()),
-            Err(error) => tracing::debug!(%error, "выбор символа уже изменился"),
+            Some(Err(error)) if current => self.symbol_error = Some(error.to_string().into()),
+            Some(Err(error)) => tracing::debug!(%error, "выбор символа уже изменился"),
+            None => {}
         }
         if !current {
             cx.notify();
             return;
         }
-        let (prepared, revision) = match preparation.prepared {
+        let prepared = match preparation.prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.fail_symbol(error.to_string(), cx);
                 return;
             }
         };
-        if !self.is_current_revision(root, revision) {
+        if !prepared.scope.is_current(self, root) {
             cx.notify();
             return;
         }
         let selected =
             SelectedSymbol::new(preparation.target.id().clone(), preparation.target.offset());
-        let revisions = QueryRevisions::new(revision, prepared.revision());
+        self.symbols
+            .set_scope(selected.id(), prepared.scope.clone());
+        let revisions = QueryRevisions::new(
+            prepared.scope.query_revision(),
+            prepared.document.revision(),
+        );
         let started = self.symbols.begin_queries(&selected, revisions);
         for query in started {
-            self.start_query((prepared.session().clone(), query), cx);
+            self.start_query((prepared.clone(), query), cx);
         }
         cx.notify();
     }
 
     fn start_query(
         &mut self,
-        (session, started): (ServerSession, StartedQuery),
+        (prepared, started): (PreparedSelection, StartedQuery),
         cx: &mut Context<'_, Self>,
     ) {
         let StartedQuery {
@@ -215,9 +228,15 @@ impl CodeView {
         } = started;
         let id = query.query_id();
         let root = query.target().file().root();
-        let worker = self
-            .runtime
-            .spawn(async move { session.query(query, cancellation.as_ref()).await });
+        let worker = self.runtime.spawn(async move {
+            let mut outcome = prepared
+                .document
+                .session()
+                .query(query, cancellation.as_ref())
+                .await;
+            prepared.scope.clean_locations(&mut outcome);
+            (outcome, prepared.scope)
+        });
         let worker = match worker {
             Ok(worker) => worker,
             Err(error) => {
@@ -230,13 +249,17 @@ impl CodeView {
     }
 
     fn await_query(
-        (root, id, worker): (RootId, QueryId, tokio::task::JoinHandle<QueryOutcome>),
+        (root, id, worker): (
+            RootId,
+            QueryId,
+            tokio::task::JoinHandle<(QueryOutcome, AnswerScope)>,
+        ),
         cx: &Context<'_, Self>,
     ) {
         cx.spawn(async move |view, cx| match worker.await {
-            Ok(outcome) => {
+            Ok((outcome, scope)) => {
                 if let Err(error) = view.update(cx, |view, cx| {
-                    if !view.is_current_revision(root, outcome.context().root_revision()) {
+                    if !scope.is_current(view, root) {
                         view.symbols.abandon_query(id);
                     } else if let codeview_symbols::AnswerReceipt::Rejected(reason) =
                         view.symbols.complete(&outcome)
@@ -301,7 +324,7 @@ impl CodeView {
         }
     }
 
-    fn fail_symbol(&mut self, error: String, cx: &mut Context<'_, Self>) {
+    pub(super) fn fail_symbol(&mut self, error: String, cx: &mut Context<'_, Self>) {
         self.symbol_error = Some(SharedString::from(error));
         cx.notify();
     }

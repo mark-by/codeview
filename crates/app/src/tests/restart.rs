@@ -1,4 +1,4 @@
-use codeview_canvas::{Camera, CanvasDelta, CanvasState, Viewport};
+use codeview_canvas::{Camera, CanvasDelta, CanvasPoint, CanvasState, Viewport};
 use codeview_model::RootId;
 use codeview_persistence::{
     AppDirectories, WorkspaceMode, WorkspaceRoot, WorkspaceSettings, WorkspaceStore,
@@ -59,9 +59,10 @@ fn restored_camera_replaces_fit_and_is_idempotent() {
     assert!(camera.zoom_by(1.875));
     assert!(camera.pan_by(CanvasDelta::new(32.0, 234.0)));
     let saved = codeview_persistence::Camera::new(-688.5, 40.25, 1.0).expect("сохранённая камера");
+    let anchor = CanvasPoint::new(512.0, 384.0);
 
     for _ in 0..2 {
-        CodeView::restore_camera(&mut camera, saved);
+        CodeView::restore_camera(&mut camera, saved, anchor);
 
         assert_eq!(camera.offset(), CanvasDelta::new(-688.5, 40.25));
         assert_eq!(camera.zoom().to_bits(), 1.0_f32.to_bits());

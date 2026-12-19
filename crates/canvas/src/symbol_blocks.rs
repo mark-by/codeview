@@ -200,6 +200,41 @@ impl<'a> CodeCard<'a> {
         Some(self.display_line(rows.row_for_byte(logical, byte)?))
     }
 
+    pub(super) fn base_token(
+        self,
+        range: TextRange,
+        column: f32,
+    ) -> Option<(CanvasRect, Option<CanvasRect>)> {
+        let (rows, mode) = self.diff?;
+        let source = rows.base().unwrap_or(self.source);
+        let logical = source.reference_row(range)?;
+        let start = source.line_offset(logical)?;
+        let byte = range.start().get() as usize;
+        let page = source.page_for_byte(logical, byte)?;
+        let (offset, _) = source.pages(logical).get(page)?;
+        let (display, cell) = rows.base_cell((logical, offset))?;
+        let row = self.display_line(display);
+        let row = if mode == DiffMode::Split {
+            CanvasRect::new(row.origin, row.width * 0.5, row.height)
+        } else {
+            row
+        };
+        let start = start.checked_add(offset)?;
+        let local = byte.checked_sub(start)?..(range.end().get() as usize).checked_sub(start)?;
+        let inset = AsPrimitive::<f32>::as_(BODY_INSETS) * 0.5;
+        let gutter = crate::canvas::diff_paint::gutter_columns(mode);
+        let left = inset.mul_add(self.zoom, row.origin.x + self.zoom.min(1.));
+        let token = token_columns(cell.text().chars(), local).map(|columns| {
+            let x = column.mul_add(AsPrimitive::<f32>::as_(columns.start) + gutter, left);
+            CanvasRect::new(
+                CanvasPoint::new(x, row.origin.y),
+                AsPrimitive::<f32>::as_(columns.len()) * column,
+                row.height,
+            )
+        });
+        Some((row, token))
+    }
+
     /// Положение имени на миниатюре или за экраном, где нет сформированных глифов.
     pub fn token(self, range: TextRange, column: f32) -> Option<CanvasRect> {
         let index = self.source.reference_row(range)?;
@@ -232,7 +267,7 @@ impl<'a> CodeCard<'a> {
                 bytes.start.checked_sub(cell.offset)?..bytes.end.checked_sub(cell.offset)?;
             Some((
                 self.display_line(display),
-                token_columns(cell.text.chars(), local)?,
+                token_columns(cell.text().chars(), local)?,
             ))
         } else {
             let line = self.source.lines().get(index)?;
@@ -360,7 +395,10 @@ impl<'a> CodeCard<'a> {
             return None;
         }
         let index = AsPrimitive::<usize>::as_(((point.y - first.origin.y) / first.height).floor());
-        if let Some((rows, _)) = self.diff {
+        if let Some((rows, mode)) = self.diff {
+            if mode == DiffMode::Split && point.x < self.bounds.center().x {
+                return None;
+            }
             if !rows.is_folded() && !matches!(rows.rows().get(index)?, DiffRow::Code { .. }) {
                 return None;
             }
@@ -438,6 +476,31 @@ impl BlockPressed {
 impl EventEmitter<BlockPressed> for CanvasView {}
 
 impl CanvasView {
+    /// Возвращает строку и примерные границы имени для якоря связи на указанной стороне.
+    pub fn symbol_anchor(
+        &self,
+        (file, side): (&FileId, crate::CodeSide),
+        (range, column): (TextRange, f32),
+    ) -> Option<(CanvasRect, Option<CanvasRect>)> {
+        match side {
+            crate::CodeSide::Current => {
+                let card = self.code_card(file)?;
+                Some((card.at(range.start())?, card.token(range, column)))
+            }
+            crate::CodeSide::Base => {
+                let scene = self.scene.as_ref()?;
+                let rows = scene.diff_rows(file)?;
+                let source = scene.diff_source(file)?;
+                let rect = scene.node(&NodeId::File(file.clone()))?;
+                let camera = self.state.camera();
+                let bounds = CanvasRect::from_layout(rect, camera);
+                CodeCard::new(source, bounds, camera.zoom())
+                    .with_diff(Some(rows), scene.diff_mode())
+                    .base_token(range, column)
+            }
+        }
+    }
+
     /// Метрика шрифта совпадает с карточкой. Подпись заменяет нечитаемое имя.
     pub fn block_metrics(&self, window: &Window, cx: &App) -> (f32, bool) {
         let zoom = self.state.camera().zoom();

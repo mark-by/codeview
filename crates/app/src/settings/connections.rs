@@ -1,48 +1,24 @@
 use codeview_canvas::{CanvasStatus, CanvasView, DisplayFilters};
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
+    ActiveTheme, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonGroup},
     h_flex,
-    scroll::ScrollableElement as _,
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    Subscription, WeakEntity, Window, assets::IconName, div, px, rems,
+    App, AppContext as _, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, TestSupportExt, WeakEntity, Window, assets::IconName, div, rems,
 };
 
 use super::super::shell::CodeView;
-use super::{DisplayFilterControl, setting_row, update_display_filters};
+use super::{DisplayFilterControl, update_display_filters};
 
 impl CodeView {
-    pub(crate) fn open_connections(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        if window.focused(cx).is_none() {
-            self.focus_handle.focus(window, cx);
-        }
-        let rem_size = window.rem_size();
-        let panel_width = rems(20.).to_pixels(rem_size);
-        let toolbar_clearance = f32::from(rems(6.).to_pixels(rem_size));
-        let viewport_height = f32::from(window.viewport_size().height);
-        let available =
-            viewport_height - toolbar_clearance - f32::from(rems(2.).to_pixels(rem_size));
-        let panel_height = px(available).clamp(rem_size, rems(33.).to_pixels(rem_size));
-        let margin_top =
-            px(viewport_height - f32::from(panel_height) - toolbar_clearance).max(rem_size);
-        let owner = cx.weak_entity();
-        let connections = cx.new(|cx| ConnectionsView::new(owner, &self.canvas, cx));
-        window.open_dialog(cx, move |dialog, _, cx| {
-            dialog
-                .title("Connections")
-                .w(panel_width)
-                .h(panel_height)
-                .margin_top(margin_top)
-                .overlay(false)
-                .bg(cx.theme().popover)
-                .child(connections.clone())
-        });
+    pub(crate) fn quick_controls(owner: &Entity<Self>, cx: &mut App) -> gpui_kit::AnyView {
+        let canvas = owner.read(cx).canvas.clone();
+        cx.new(|cx| ConnectionsView::new(owner.downgrade(), &canvas, cx))
+            .into()
     }
 
     fn file_view_control(&self, folded: bool, ready: bool) -> ButtonGroup {
@@ -66,6 +42,18 @@ impl CodeView {
                         })
                 }),
             )
+    }
+
+    fn code_files_only_control(&self, checked: bool, ready: bool) -> Switch {
+        let canvas = self.canvas.clone();
+        Switch::new("layout-code-files-only")
+            .small()
+            .accessibility_label("Code files only")
+            .checked(checked)
+            .disabled(!ready)
+            .on_change(move |checked, _, cx| {
+                canvas.update(cx, |canvas, cx| canvas.set_code_files_only(*checked, cx));
+            })
     }
 
     fn connection_depth_control(&self, depth: usize, ready: bool) -> impl IntoElement {
@@ -153,75 +141,83 @@ impl Render for ConnectionsView {
         let content = self.owner.upgrade().map_or_else(v_flex, |owner| {
             let view = owner.read(cx);
             let canvas = view.canvas.read(cx);
-            let display = *canvas.state().filters().display();
-            let folded = canvas.folded();
+            let filters = canvas.state().filters();
+            let display = filters.display();
             let ready = canvas.status() == CanvasStatus::Ready;
+            let file_view = view.file_view_control(canvas.folded(), ready);
+            let code_files_only =
+                view.code_files_only_control(filters.layout().code_files_only(), ready);
+            let dependencies = view
+                .dependencies_control("connections-dependencies", cx)
+                .small();
+            let incoming = view.display_filter_control(DisplayFilterControl {
+                id: "connections-incoming",
+                label: "Incoming",
+                checked: display.incoming(),
+                ready,
+                update: DisplayFilters::set_incoming,
+            });
+            let outgoing = view.display_filter_control(DisplayFilterControl {
+                id: "connections-outgoing",
+                label: "Outgoing",
+                checked: display.outgoing(),
+                ready,
+                update: DisplayFilters::set_outgoing,
+            });
+            let only_selected_paths = view.display_filter_control(DisplayFilterControl {
+                id: "connections-only-selected-paths",
+                label: "Only selected paths",
+                checked: display.only_selected_paths(),
+                ready,
+                update: DisplayFilters::set_only_selected_paths,
+            });
+            let edge_limit = view.ordinary_edge_limit_button("connections-ordinary-edge-limit", cx);
             v_flex()
-                .gap_0()
-                .child(setting_row(
-                    "File view",
-                    view.file_view_control(folded, ready),
-                    cx,
-                ))
-                .child(setting_row(
-                    "Show dependencies",
-                    view.dependencies_control("connections-dependencies", cx)
-                        .small(),
-                    cx,
-                ))
-                .child(setting_row(
-                    "Incoming",
-                    view.display_filter_control(DisplayFilterControl {
-                        id: "connections-incoming",
-                        label: "Incoming",
-                        checked: display.incoming(),
-                        ready,
-                        update: DisplayFilters::set_incoming,
-                    }),
-                    cx,
-                ))
-                .child(setting_row(
-                    "Outgoing",
-                    view.display_filter_control(DisplayFilterControl {
-                        id: "connections-outgoing",
-                        label: "Outgoing",
-                        checked: display.outgoing(),
-                        ready,
-                        update: DisplayFilters::set_outgoing,
-                    }),
-                    cx,
-                ))
-                .child(setting_row(
-                    "Depth",
-                    view.connection_depth_control(display.depth(), ready),
-                    cx,
-                ))
-                .child(setting_row(
-                    "Only selected paths",
-                    view.display_filter_control(DisplayFilterControl {
-                        id: "connections-only-selected-paths",
-                        label: "Only selected paths",
-                        checked: display.only_selected_paths(),
-                        ready,
-                        update: DisplayFilters::set_only_selected_paths,
-                    }),
-                    cx,
-                ))
+                .child(section_heading("quick-files", "Files", cx))
+                .child(quick_row("File view", file_view))
+                .child(quick_row("Code files only", code_files_only))
                 .child(
                     div()
-                        .py_4()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            view.ordinary_edge_limit_button("connections-ordinary-edge-limit", cx),
-                        ),
+                        .mt_2()
+                        .child(section_heading("quick-connections", "Connections", cx)),
                 )
-                .child(div().pt_4().child(view.reset_connections_button(ready)))
+                .child(quick_row("Show dependencies", dependencies))
+                .child(quick_row("Incoming", incoming))
+                .child(quick_row("Outgoing", outgoing))
+                .child(quick_row(
+                    "Depth",
+                    view.connection_depth_control(display.depth(), ready),
+                ))
+                .child(quick_row("Only selected paths", only_selected_paths))
+                .child(div().mt_2().child(edge_limit))
+                .child(
+                    h_flex()
+                        .mt_2()
+                        .justify_end()
+                        .child(view.reset_connections_button(ready)),
+                )
         });
-        content
-            .id("connections-content")
-            .h_full()
-            .min_h_0()
-            .overflow_y_scrollbar()
+        content.id("connections-content")
     }
+}
+
+fn section_heading(id: &'static str, title: &'static str, cx: &App) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .text_xs()
+        .font_medium()
+        .text_color(cx.theme().muted_foreground)
+        .child(title)
+}
+
+fn quick_row(label: &'static str, control: impl IntoElement) -> Div {
+    h_flex()
+        .w_full()
+        .min_h_9()
+        .justify_between()
+        .gap_3()
+        .text_sm()
+        .child(div().flex_1().min_w_0().child(label))
+        .child(div().flex_shrink_0().child(control))
 }

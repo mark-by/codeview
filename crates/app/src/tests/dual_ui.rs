@@ -33,6 +33,7 @@ mod lenses;
 mod mcp;
 mod note_explanations;
 mod note_links;
+mod note_scroll;
 mod notes;
 mod panel_resize;
 mod preferences;

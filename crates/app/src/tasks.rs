@@ -502,7 +502,10 @@ mod tests {
 
     #[test]
     fn status_strip_updates_and_dismisses_open_project_analysis() -> anyhow::Result<()> {
-        use std::sync::Arc;
+        use std::{
+            sync::Arc,
+            time::{Duration, Instant},
+        };
 
         use codeview_canvas::CanvasStatus;
         use codeview_model::RootId;
@@ -514,7 +517,7 @@ mod tests {
         use crate::app::test_support::open_headless_window;
         use crate::{CodeView, bind_keys, install_theme};
 
-        // Given: CodeView показывает status strip без ожидания filesystem.
+        // Given: CodeView завершил запуск без открытого проекта.
         let storage = tempfile::tempdir()?;
         let dirs = AppDirectories::from_roots(
             &storage.path().join("support"),
@@ -531,10 +534,21 @@ mod tests {
             open_headless_window(&mut cx, size(px(1280.), px(720.)), |window, cx| {
                 cx.new(|cx| CodeView::new((window, cx), dirs, None))
             });
-        cx.run_until_parked();
-        cx.update(|cx| {
-            assert!(!view.read(cx).workspace_load.opening);
-        });
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if cx.update(|cx| {
+                let view = view.read(cx);
+                view.preferences_ready && !view.workspace_load.opening
+            }) {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(8),
+                "CodeView не завершил запуск без открытого проекта"
+            );
+            std::thread::yield_now();
+        }
         cx.update(|cx| {
             view.update(cx, |view, cx| {
                 view.workspace_load.opening = true;

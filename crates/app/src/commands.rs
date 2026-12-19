@@ -382,7 +382,7 @@ impl CodeView {
     ) {
         match command {
             AppCommand::Context(command) => self.execute_context(command, (target, window, cx)),
-            AppCommand::OpenFolder => self.pick_root(window, cx),
+            AppCommand::OpenFolder => Self::pick_root(window, cx),
             AppCommand::AddFolder => Self::choose_workspace_path(true, cx),
             AppCommand::OpenWorkspace => Self::choose_workspace_path(false, cx),
             AppCommand::SaveWorkspace => self.choose_save_path(cx),

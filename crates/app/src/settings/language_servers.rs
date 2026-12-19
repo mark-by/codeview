@@ -22,7 +22,7 @@ mod list;
 #[cfg(test)]
 mod tests;
 
-type Server = (RootId, Language);
+type Server = (Option<RootId>, Language);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
@@ -65,6 +65,7 @@ pub(super) struct ServerEditor {
     input: Entity<InputState>,
     selected_file: Option<PathBuf>,
     picker_error: bool,
+    preferences_error: Option<String>,
     _owner_subscription: Option<Subscription>,
     _input_subscription: Subscription,
 }
@@ -84,6 +85,9 @@ impl ServerEditor {
                 cx.notify();
             })
         });
+        if project.is_none() {
+            discovery::load_global_preferences(&owner, cx);
+        }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Command or file path"));
         let input_subscription = cx.subscribe_in(&input, window, |editor, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -98,6 +102,7 @@ impl ServerEditor {
             input,
             selected_file: None,
             picker_error: false,
+            preferences_error: None,
             _owner_subscription: owner_subscription,
             _input_subscription: input_subscription,
         }
@@ -120,7 +125,7 @@ impl ServerEditor {
         let Some(detail) = &mut self.detail else {
             return;
         };
-        if project != Some(detail.server.0) {
+        if project != detail.server.0 {
             self.detail = None;
             return;
         }
@@ -154,10 +159,11 @@ impl ServerEditor {
             current.clone()
         };
         let choice = Choice::initial(server.1, detected.is_some());
-        let page = if matches!(info.state, ServerState::NotInstalled)
-            || (server.1 == Language::CSharp
-                && detected.is_some()
-                && matches!(info.state, ServerState::Ready { .. }))
+        let page = if server.0.is_some()
+            && (matches!(info.state, ServerState::NotInstalled)
+                || (server.1 == Language::CSharp
+                    && detected.is_some()
+                    && matches!(info.state, ServerState::Ready { .. })))
         {
             Page::Choose
         } else {
@@ -175,7 +181,7 @@ impl ServerEditor {
             installation: false,
             pending: None,
         });
-        self.discover(None, cx);
+        self.discover(discovery::SdkChoice::Restore, cx);
         cx.notify();
     }
 
@@ -220,7 +226,7 @@ impl ServerEditor {
                     Ok(Some(paths)) => {
                         if let Some(path) = paths.into_iter().next() {
                             if sdk {
-                                editor.discover(Some(path), cx);
+                                editor.discover(discovery::SdkChoice::Select(path), cx);
                             } else {
                                 editor.set_path(Some(path), (window, cx));
                             }
@@ -267,13 +273,8 @@ impl ServerEditor {
                 choice,
             });
         }
-        let dotnet = detail.selected_sdk.clone();
         owner.update(cx, |owner, cx| {
-            if dotnet.is_some() {
-                owner.server_action_with_sdk((server, action, dotnet), cx);
-            } else {
-                owner.server_action((server, action), cx);
-            }
+            owner.server_action((server, action), cx);
         });
         self.owner_changed(&owner, cx);
         cx.notify();

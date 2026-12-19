@@ -1277,7 +1277,7 @@ fn graph_toolbar_has_compact_named_controls_without_mode_switch() {
             ("canvas-tool-select", "Select"),
             ("canvas-tool-move", "Move"),
             ("canvas-display-dependencies", "Hide dependencies"),
-            ("canvas-quick-settings", "Quick settings"),
+            ("canvas-quick-settings", "Quick Settings"),
             ("canvas-zoom-out", "Zoom out"),
             ("canvas-zoom-in", "Zoom in"),
             ("canvas-fit-all", "Fit all"),

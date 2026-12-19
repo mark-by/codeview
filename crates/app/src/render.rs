@@ -7,6 +7,7 @@ use gpui_kit::{
 };
 
 mod panels;
+mod tools;
 
 use super::commands::AppCommand;
 use super::shell::{
@@ -59,11 +60,6 @@ impl CodeView {
             .on_action(cx.listener(|view, _: &OpenSettings, window, cx| {
                 view.action(AppCommand::Settings, (window, cx));
             }))
-            .on_action(
-                cx.listener(|view, _: &codeview_canvas::OpenQuickSettings, window, cx| {
-                    view.open_connections(window, cx);
-                }),
-            )
             .on_action(cx.listener(|view, _: &FocusSearch, window, cx| {
                 view.action(AppCommand::FocusSearch, (window, cx));
             }))
@@ -89,15 +85,15 @@ impl Render for CodeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.trace_workspace("render", cx);
         let widths = self.panel_layout(window);
+        let viewport = f32::from(window.viewport_size().width)
+            - f32::from(widths.left)
+            - f32::from(widths.right);
         self.command_surface(cx)
             .v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_title_bar(cx))
-            .when(self.changes.has_git(), |root| {
-                root.child(self.changes_bar(cx))
-            })
             .children(
                 self.canvas_menu
                     .as_ref()
@@ -152,6 +148,11 @@ impl Render for CodeView {
                                     .children(self.note_viewport())
                                     .children(self.note_explanations(cx))
                                     .children(self.note_return_bar(cx))
+                                    .when(
+                                        self.changes.has_git()
+                                            && self.canvas.read(cx).diff_visible(),
+                                        |canvas| canvas.child(self.change_navigation(viewport, cx)),
+                                    )
                                     .when(!self.left_visible, |canvas| {
                                         canvas.children(self.render_status(cx))
                                     })

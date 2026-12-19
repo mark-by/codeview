@@ -9,6 +9,92 @@ use super::*;
 const LANGUAGE: Language = Language::Python;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+#[tokio::test]
+#[ignore = "requires installed gopls"]
+async fn historical_server_resolves_a_deleted_variable_in_another_old_file() -> anyhow::Result<()> {
+    use codeview_lsp::{QueryKind, QueryStatus, QueryTarget, SymbolQuery};
+    use codeview_model::{ByteOffset, Location, QueryId, SourceLocation, TextRange};
+    use codeview_persistence::WorkspaceRoot;
+    use tokio_util::sync::CancellationToken;
+
+    use crate::app::git_lines::Repository;
+
+    // В базовом коммите переменная объявлена отдельно от удалённого использования.
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project)?;
+    Repository::run_fixture_command(&project, &["init", "-q"]);
+    std::fs::write(
+        project.join("go.mod"),
+        "module example.test/base\n\ngo 1.20\n",
+    )?;
+    let reference = "package base\n\nfunc Read() int { return removed }\n";
+    let definition = "package base\n\n// café\nvar removed = 1\n";
+    let use_path = "use.go";
+    let definition_path = "definition.go";
+    std::fs::write(project.join(use_path), reference)?;
+    std::fs::write(project.join(definition_path), definition)?;
+    Repository::run_fixture_command(&project, &["add", "--all"]);
+    Repository::run_fixture_command(&project, &["commit", "-qm", "base"]);
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&project)
+        .output()?;
+    assert!(output.status.success());
+    let oid = String::from_utf8(output.stdout)?;
+    std::fs::remove_file(project.join(use_path))?;
+    let current = "package base\n\nvar replacement = 3\n";
+    std::fs::write(project.join(definition_path), current)?;
+    let root = WorkspaceRoot::new(RootId::new(), project.canonicalize()?)?;
+    let lsp = LspWorkspace::open(root.id(), project.clone(), temp.path()).await?;
+    let source = FileId::new(root.id(), use_path.parse()?);
+    let destination = FileId::new(root.id(), definition_path.parse()?);
+    let revision = RootRevision::INITIAL;
+    let offset = ByteOffset::new(u32::try_from(reference.find("removed").unwrap())?);
+    let target = QueryTarget::new(source, offset, QueryKind::Definition);
+    let query = SymbolQuery::new(QueryId::new(), target, revision);
+    let cancellation = CancellationToken::new();
+
+    // Запрашиваем определение в изолированной сессии базового коммита.
+    let outcome = tokio::time::timeout(TIMEOUT, async {
+        let historical = lsp
+            .prepare_historical(
+                (root, Arc::from(oid.trim_end())),
+                (query.target().file(), reference),
+            )
+            .await?;
+        let result = historical
+            .document
+            .session()
+            .query(query, &cancellation)
+            .await;
+        Ok::<_, anyhow::Error>(result)
+    })
+    .await??;
+
+    // Ответ указывает на старое объявление. Рабочий сервер и файлы не изменились.
+    let start = u32::try_from(definition.find("removed").unwrap())?;
+    let range = TextRange::new(
+        ByteOffset::new(start),
+        ByteOffset::new(start.saturating_add(7)),
+    )?;
+    let expected = SourceLocation::Workspace(Location::new(destination, range));
+    let QueryStatus::Success(locations) = outcome.status() else {
+        anyhow::bail!("Исторический запрос завершился с ошибкой: {outcome:?}");
+    };
+    assert_eq!(locations, &[expected]);
+    assert!(matches!(
+        lsp.state(Language::Go).await?,
+        ServerState::Ready { .. }
+    ));
+    assert_eq!(
+        std::fs::read_to_string(project.join(definition_path))?,
+        current
+    );
+    assert!(!project.join(use_path).exists());
+    Ok(())
+}
+
 async fn workspace(path: &Path) -> anyhow::Result<LspWorkspace> {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lsp/tests/fake_server.py");
     let arguments = vec![

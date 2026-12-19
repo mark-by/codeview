@@ -1,6 +1,7 @@
 use codeview_model::{SourceLocation, SymbolId};
 use codeview_search::SearchIndex;
-use gpui_kit::SharedString;
+use codeview_symbols::SymbolAnswer;
+use gpui_kit::{App, SharedString};
 
 use crate::app::shell::CodeView;
 
@@ -16,12 +17,44 @@ impl CodeView {
         }
         name
     }
+
+    pub(super) fn answer_location_button(
+        &self,
+        (answer, source): (&SymbolAnswer, &SourceLocation),
+        (prefix, cx): (std::fmt::Arguments<'_>, &App),
+    ) -> (SharedString, String) {
+        let index = self.search_index.as_deref();
+        if self.symbols.is_base(answer.symbol().id()) {
+            let line = source.workspace().ok().and_then(|location| {
+                self.canvas
+                    .read(cx)
+                    .base_source_excerpt(location.file())?
+                    .reference_row(location.range())
+                    .map(|row| row.saturating_add(1))
+            });
+            return location_label(index, prefix, (source, line));
+        }
+        location_button(index, prefix, source)
+    }
 }
 
 pub(super) fn location_button(
     index: Option<&SearchIndex>,
     prefix: std::fmt::Arguments<'_>,
     location: &SourceLocation,
+) -> (SharedString, String) {
+    let line = location
+        .workspace()
+        .ok()
+        .and_then(|location| index?.line_number(location))
+        .and_then(|line| usize::try_from(line.get()).ok());
+    location_label(index, prefix, (location, line))
+}
+
+fn location_label(
+    index: Option<&SearchIndex>,
+    prefix: std::fmt::Arguments<'_>,
+    (location, line): (&SourceLocation, Option<usize>),
 ) -> (SharedString, String) {
     match location.workspace() {
         Ok(location) => {
@@ -34,8 +67,8 @@ pub(super) fn location_button(
                 format!("{prefix}:{path}:{offset}")
             };
             let path = index.map_or_else(|| path.into(), |index| index.display_path(file));
-            let label = match index.and_then(|index| index.line_number(location)) {
-                Some(line) => format!("{path}:{}", line.get()),
+            let label = match line {
+                Some(line) => format!("{path}:{line}"),
                 None => path.into_owned(),
             };
             (id.into(), label)

@@ -14,6 +14,7 @@ use crate::app::{
     commands::ContextTarget, lsp_workspace::LspWorkspace, tests::lsp_workflow::fake_client,
 };
 
+mod diff_edges;
 mod servers;
 
 const EDITOR: &str = "fn one() {}\nimpl Editor {\n    fn edit(&self) {\n        one(); one();\n    }\n}\nstruct Editor;\n";
@@ -192,6 +193,7 @@ fn nested_method_click_routes_answers_and_escape_clears_the_layer() -> anyhow::R
     let body = check_method_click(&mut ui, &target, &file)?;
     check_answer_details(&mut ui, body)?;
     let definition_camera = check_navigation(&mut ui, &target, &file)?;
+    check_modal_navigation(&mut ui, &target, definition_camera)?;
     check_method_menu(&mut ui, &target, &file)?;
     // Act: выбираем тип из меню и переходим к реализации.
     let type_offset = ByteOffset::new(u32::try_from(text.rfind("Editor").expect("тип"))?);
@@ -398,8 +400,31 @@ fn check_method_click(
 }
 
 fn check_answer_details(ui: &mut Ui, body: ByteOffset) -> anyhow::Result<()> {
-    // Act: открываем расширенные ответы через явную команду карточки.
+    // Act: открываем места из карточки без переключения боковой панели.
     ui.click("symbol-card-details");
+    ui.frame(|_, window, _| {
+        assert!(window.find("symbol-details-dialog").visible());
+        assert!(window.try_find("symbol-selection-summary").is_none());
+    });
+    ui.press(&["escape"]);
+    ui.frame(|_, window, _| {
+        assert!(window.try_find("symbol-details-dialog").is_none());
+        assert!(window.find("symbol-card").visible());
+    });
+
+    // Act: отдельно проверяем ответы в боковой панели.
+    ui.click("open-panel-switcher");
+    ui.cx.update_window(ui.window, |_, window, cx| {
+        window.render_frame(cx);
+        let point = window
+            .within("popup-menu")
+            .find_by_label("Symbols")
+            .bounds()
+            .center();
+        window.pointer_down(point, MouseButton::Left, cx);
+        window.pointer_up(point, MouseButton::Left, cx);
+    })?;
+    ui.cx.run_until_parked();
     ui.frame(|view, window, cx| {
         // Assert: singular forms и порядок групп не зависят от завершения запросов.
         assert_eq!(
@@ -596,5 +621,70 @@ fn check_method_menu(
         assert_eq!(view.symbols.state().overlay().answers(), []);
         assert_eq!(view.symbol_anchors.link_offsets(), [] as [(u32, u32); 0]);
     });
+    Ok(())
+}
+
+fn check_modal_navigation(
+    ui: &mut Ui,
+    target: &crate::app::symbol_targets::SymbolTarget,
+    definition_camera: codeview_canvas::Camera,
+) -> anyhow::Result<()> {
+    const MODAL: &str = "symbol-details-dialog";
+    const REFERENCE: &str = "Reference · editor.rs:1";
+
+    // Arrange: возвращаем камеру к уменьшенному масштабу.
+    ui.press(&["secondary--"]);
+    ui.click("symbol-card-details");
+    ui.frame(|_, window, _| {
+        let dialog = window.within(MODAL);
+        assert_eq!(
+            dialog.find_by_label("Definition · editor.rs:1").selected(),
+            Some(true)
+        );
+    });
+
+    // Act: Down пропускает внешнее определение и выбирает ссылку.
+    ui.press(&["down"]);
+    ui.frame(|_, window, _| {
+        assert_eq!(
+            window.within(MODAL).find_by_label(REFERENCE).selected(),
+            Some(true)
+        );
+    });
+    ui.press(&["enter"]);
+
+    // Assert: диалог закрылся, камера и подсветка совпадают с переходом по точной строке.
+    let assert_revealed = |ui: &mut Ui| {
+        ui.frame(|view, window, cx| {
+            let canvas = view.canvas.read(cx);
+            assert!(window.try_find(MODAL).is_none());
+            assert_eq!(canvas.state().camera(), &definition_camera);
+            assert!(canvas.has_navigation_highlight());
+            assert!(
+                canvas
+                    .state()
+                    .selection()
+                    .selected_symbols()
+                    .eq([target.id()])
+            );
+        });
+    };
+    assert_revealed(ui);
+
+    // Act: нажимаем на строки исходника внутри следующего результата, а не на заголовок.
+    ui.press(&["secondary--"]);
+    ui.click("symbol-card-details");
+    ui.cx.update_window(ui.window, |_, window, cx| {
+        window.render_frame(cx);
+        let position = window
+            .within(MODAL)
+            .find_by_label(REFERENCE)
+            .bounds()
+            .center();
+        window.pointer_down(position, MouseButton::Left, cx);
+        window.pointer_up(position, MouseButton::Left, cx);
+    })?;
+    ui.cx.run_until_parked();
+    assert_revealed(ui);
     Ok(())
 }

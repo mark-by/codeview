@@ -1,6 +1,7 @@
 use gpui_kit::{Hsla, rgb};
 
-pub(super) fn code_paper() -> Hsla {
+/// Возвращает фон для текста из палитры подсветки исходников.
+pub fn code_paper() -> Hsla {
     rgb(0x0002_0202).into()
 }
 

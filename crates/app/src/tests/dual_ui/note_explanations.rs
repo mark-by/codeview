@@ -22,6 +22,33 @@ fn project() -> anyhow::Result<(tempfile::TempDir, Ui)> {
 }
 
 #[test]
+fn hidden_note_highlights_stay_hidden_after_restart() -> anyhow::Result<()> {
+    let (storage, mut ui) = project()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    ui.click("open-notes");
+    ui.click("notes-highlights");
+    let assert_hidden = |ui: &mut Ui| {
+        ui.frame(|_, window, _| {
+            assert_eq!(
+                window.find("notes-highlights").label(),
+                Some("Show all highlights")
+            );
+        });
+    };
+    assert_hidden(&mut ui);
+    drop(ui);
+
+    let mut reopened = Ui::start(dirs, None);
+    reopened.wait_for(|view, _| view.documents.len() == 1);
+    reopened.click("open-notes");
+    assert_hidden(&mut reopened);
+    Ok(())
+}
+
+#[test]
 fn cancelling_bulk_trash_keeps_the_notes_and_their_menu() -> anyhow::Result<()> {
     let (_storage, mut ui) = project()?;
     let newest = ui.cx.update(|cx| {

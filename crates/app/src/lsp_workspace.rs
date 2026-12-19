@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 use codeview_graph::StaticGraph;
 use codeview_lsp::{ChangeDocument, Language, LspClient, OpenDocument, ServerSession};
@@ -6,7 +9,9 @@ use codeview_model::{DocumentRevision, FileId, RootId, RootRevision};
 use codeview_workspace::RevisionSnapshot;
 use tokio::sync::{Mutex, MutexGuard};
 
+mod history;
 mod lifecycle;
+pub(super) use history::HistoricalProject;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -42,6 +47,7 @@ pub(super) struct LspWorkspace {
     client: LspClient,
     // Одна блокировка на язык охватывает запуск, привязку файла и его импортёров.
     documents: BTreeMap<Language, Mutex<Documents>>,
+    history: Mutex<VecDeque<Arc<HistoricalProject>>>,
 }
 
 impl LspWorkspace {
@@ -70,7 +76,7 @@ impl LspWorkspace {
     pub(crate) async fn prepare_selection(
         &self,
         (file, text): (&FileId, Arc<str>),
-        (snapshot, graph): (&RevisionSnapshot, &StaticGraph),
+        (snapshot, graph): (&RevisionSnapshot, Option<&StaticGraph>),
     ) -> anyhow::Result<(PreparedDocument, RootRevision)> {
         let revision = self.revision_for(snapshot)?;
         let (prepared, mut documents) = self.prepare((file, &text), revision).await?;
@@ -78,6 +84,13 @@ impl LspWorkspace {
             prepared.session.language(),
             Language::Python | Language::JavaScript | Language::TypeScript
         ) {
+            let owned_graph;
+            let graph = if let Some(graph) = graph {
+                graph
+            } else {
+                owned_graph = snapshot.graph().static_graph()?;
+                &owned_graph
+            };
             Self::open_importers(
                 &mut documents,
                 (&prepared.session, file),

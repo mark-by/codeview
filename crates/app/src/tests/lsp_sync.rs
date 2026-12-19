@@ -84,7 +84,7 @@ async fn combined_snapshot_uses_the_second_roots_document_and_revision() {
 
     // Act: после синхронизации одноимённый документ второго проекта остаётся открыт.
     let (prepared, revision) = lsp
-        .prepare_selection((&file, Arc::from(text)), (&combined, &graph))
+        .prepare_selection((&file, Arc::from(text)), (&combined, Some(&graph)))
         .await
         .unwrap();
     lsp.synchronize(&combined).await.unwrap();

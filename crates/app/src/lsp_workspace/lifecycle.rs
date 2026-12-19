@@ -34,6 +34,11 @@ impl LspWorkspace {
         (executables, dotnet): (BTreeMap<Language, PathBuf>, Option<PathBuf>),
     ) -> anyhow::Result<Self> {
         let mut client = LspClient::new().with_cache_dir(cache_dir.to_owned());
+        if dotnet.is_some() && !executables.contains_key(&Language::CSharp) {
+            client = client.with_profile(
+                LaunchProfile::standard(Language::CSharp).with_dotnet(dotnet.clone()),
+            );
+        }
         for (language, program) in executables {
             anyhow::ensure!(
                 program.is_absolute(),
@@ -59,6 +64,7 @@ impl LspWorkspace {
             root,
             client,
             documents,
+            history: Mutex::default(),
         })
     }
 
@@ -108,6 +114,14 @@ impl LspWorkspace {
         documents.clear();
         drop(documents);
         Ok(())
+    }
+
+    pub(crate) async fn set_next_profile(&self, profile: LaunchProfile) -> Result<(), LspError> {
+        self.client.set_next_profile(self.root, profile).await
+    }
+
+    pub(crate) async fn set_next_dotnet(&self, dotnet: Option<PathBuf>) -> Result<(), LspError> {
+        self.client.set_next_dotnet(self.root, dotnet).await
     }
 
     pub(crate) async fn shutdown(&self, language: Language) -> Result<(), LspError> {

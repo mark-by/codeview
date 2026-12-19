@@ -56,5 +56,9 @@ rustix = { version = "1", features = ["fs", "process"] }
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 
+[[test]]
+name = "note_scroll_frames"
+harness = false
+
 [lints]
 workspace = true

@@ -1,7 +1,7 @@
 use codeview_graph::NodeId;
 use gpui_kit::{Action, Context, SharedString};
 
-use crate::{Camera, CanvasRect, CanvasTool, CanvasView};
+use crate::{CanvasPoint, CanvasRect, CanvasTool, CanvasView};
 
 /// Команды холста, доступные через клавиатуру и панель инструментов.
 #[derive(Action, Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -105,17 +105,20 @@ impl CanvasView {
                     .pointer
                     .filter(|&p| viewport.contains(p))
                     .unwrap_or_else(|| viewport.center());
-                let camera = self.state.camera_mut();
-                if camera.zoom_at(anchor, Camera::MAX_ZOOM / camera.zoom()) {
-                    self.refresh(cx);
-                }
+                self.zoom_to_maximum_at(anchor, cx);
             }
         }
     }
 
     /// Палитра приближает центр, даже если указатель остался над графом.
     pub fn zoom_to_center(&mut self, cx: &mut Context<'_, Self>) {
-        self.zoom(Camera::MAX_ZOOM / self.state.camera().zoom(), cx);
+        self.zoom_to_maximum_at(self.viewport_center(), cx);
+    }
+
+    fn zoom_to_maximum_at(&mut self, anchor: CanvasPoint, cx: &mut Context<'_, Self>) {
+        if self.state.camera_mut().zoom_to_maximum(anchor) {
+            self.refresh(cx);
+        }
     }
 
     /// Вмещает все выделенные узлы, сохраняя выделение.

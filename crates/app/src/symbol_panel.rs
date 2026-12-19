@@ -17,7 +17,9 @@ use super::{shell::CodeView, symbols::QUERY_KINDS};
 
 mod card;
 mod details;
+mod historical;
 mod labels;
+pub(super) mod modal;
 #[cfg(test)]
 mod tests;
 
@@ -47,7 +49,11 @@ impl CodeView {
                 }
                 answers
                     .iter()
-                    .find(|answer| answer.symbol() == symbol && answer.kind() == kind)
+                    .find(|answer| {
+                        answer.symbol() == symbol
+                            && answer.kind() == kind
+                            && self.current_answer(answer)
+                    })
                     .map(Group::Answer)
             })
     }
@@ -144,43 +150,33 @@ impl CodeView {
         (query, location): (QueryId, &SourceLocation),
         cx: &mut Context<'_, Self>,
     ) {
-        if !self
+        let Some(answer) = self
             .symbols
             .state()
             .overlay()
             .answers()
             .iter()
-            .any(|answer| answer.query_id() == query)
-        {
+            .find(|answer| answer.query_id() == query)
+        else {
+            return;
+        };
+        if !self.current_answer(answer) {
             return;
         }
         match location.workspace() {
             Ok(location) => {
-                self.navigate_location(location, cx);
-                // reveal_location заменяет выбор узлом файла. Сохраняем также символы,
-                // пока наблюдатель холста не снял их ответы.
-                let symbols = self.symbols.state().selection().symbols();
-                self.canvas.update(cx, |canvas, cx| {
-                    if canvas
-                        .state()
-                        .selection()
-                        .selected_symbols()
-                        .next()
-                        .is_none()
-                    {
-                        canvas.update_selection(
-                            |selection| {
-                                for symbol in symbols {
-                                    selection.toggle_symbol(symbol.id().clone());
-                                }
-                            },
-                            cx,
-                        );
-                    }
-                });
+                self.navigate_scoped_answer((query, location), cx);
             }
             Err(location) => cx.open_url(location.url().as_str()),
         }
+    }
+
+    pub(super) fn current_answer(&self, answer: &SymbolAnswer) -> bool {
+        let id = answer.symbol().id();
+        self.symbols.scope(id).is_some_and(|scope| {
+            scope.query_revision() == answer.revisions().root()
+                && scope.is_current(self, id.file().root())
+        })
     }
 }
 

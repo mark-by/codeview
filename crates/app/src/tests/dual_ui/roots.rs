@@ -7,6 +7,8 @@ use super::Ui;
 
 #[test]
 fn applying_exclusions_to_one_root_keeps_the_other_root_and_its_index() -> anyhow::Result<()> {
+    const PATTERNS: [&str; 3] = ["generated/**", "*_gen.go", "/mock/"];
+    const EXCLUDED: [&str; 3] = ["generated/data.rs", "src/types_gen.go", "mock/deep/data.go"];
     let storage = tempfile::tempdir()?;
     let dirs = AppDirectories::from_roots(
         &storage.path().join("support"),
@@ -16,15 +18,20 @@ fn applying_exclusions_to_one_root_keeps_the_other_root_and_its_index() -> anyho
     let second = storage.path().join("second");
     for root in [&first, &second] {
         fs::create_dir_all(root.join("generated"))?;
-        fs::write(root.join("generated/data.rs"), "fn generated() {}")?;
+        fs::create_dir_all(root.join("src"))?;
+        fs::create_dir_all(root.join("mock/deep"))?;
+        let [rust, go, mock] = EXCLUDED;
+        fs::write(root.join(rust), "fn generated() {}")?;
+        fs::write(root.join(go), "package example\n")?;
+        fs::write(root.join(mock), "package example\n")?;
         fs::write(root.join("main.rs"), "fn main() {}")?;
     }
     let mut ui = Ui::start(dirs.clone(), Some(&first));
-    ui.wait_for(|view, _| view.documents.len() == 2);
+    ui.wait_for(|view, _| view.documents.len() == 4);
     ui.cx.update(|cx| {
         ui.view.update(cx, |view, cx| view.add_folder(second, cx));
     });
-    ui.wait_for(|view, _| view.documents.len() == 4);
+    ui.wait_for(|view, _| view.documents.len() == 8);
     let (first_id, second_id) = ui.frame(|view, _, _| {
         let [first, second] = view.settings.as_ref().unwrap().roots() else {
             panic!("ожидаются два корня")
@@ -56,7 +63,7 @@ fn applying_exclusions_to_one_root_keeps_the_other_root_and_its_index() -> anyho
             view.settings.as_ref().unwrap().excluded_patterns(first_id),
             [] as [&str; 0]
         );
-        assert_eq!(view.documents.len(), 4);
+        assert_eq!(view.documents.len(), 8);
     });
     ui.cx.update(|cx| {
         ui.view.update(cx, |view, cx| {
@@ -64,21 +71,22 @@ fn applying_exclusions_to_one_root_keeps_the_other_root_and_its_index() -> anyho
                 view.settings.as_ref().unwrap(),
                 second_id,
             );
-            rules.patterns.push("generated/**".into());
+            rules.patterns.extend(PATTERNS.map(str::to_owned));
             view.apply_indexing((second_id, rules), cx)
                 .expect("применить маску");
         });
     });
     let matches = |view: &crate::CodeView, _: &gpui_kit::App| {
-        view.documents.len() == 3
-            && view
-                .documents
-                .keys()
-                .any(|id| id.root() == first_id && id.path().as_str() == "generated/data.rs")
-            && !view
-                .documents
-                .keys()
-                .any(|id| id.root() == second_id && id.path().as_str() == "generated/data.rs")
+        view.documents.len() == 5
+            && EXCLUDED.iter().all(|&path| {
+                view.documents
+                    .keys()
+                    .any(|id| id.root() == first_id && id.path().as_str() == path)
+                    && !view
+                        .documents
+                        .keys()
+                        .any(|id| id.root() == second_id && id.path().as_str() == path)
+            })
     };
     ui.wait_for(matches);
     drop(ui);
@@ -87,7 +95,7 @@ fn applying_exclusions_to_one_root_keeps_the_other_root_and_its_index() -> anyho
     restored.frame(|view, _, _| {
         let settings = view.settings.as_ref().unwrap();
         assert_eq!(settings.excluded_patterns(first_id), [] as [&str; 0]);
-        assert_eq!(settings.excluded_patterns(second_id), ["generated/**"]);
+        assert_eq!(settings.excluded_patterns(second_id), PATTERNS);
     });
     Ok(())
 }

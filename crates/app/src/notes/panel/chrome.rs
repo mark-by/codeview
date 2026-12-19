@@ -139,7 +139,7 @@ impl CodeView {
         has_notes: bool,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let highlights = self.notes.highlights;
+        let highlights = self.note_highlights();
         let highlight_icon = if highlights {
             IconName::Eye
         } else {
@@ -181,6 +181,7 @@ impl CodeView {
             .child(
                 Button::new("notes-highlights")
                     .ghost()
+                    .disabled(self.settings.is_none())
                     .xsmall()
                     .icon(highlight_icon)
                     .selected(highlights)

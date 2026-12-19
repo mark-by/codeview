@@ -7,6 +7,21 @@ use gpui_kit::Context;
 use crate::canvas::{CanvasView, DiffMode, DiffOptions, RenderNode, diff_paint::DiffPaint};
 
 impl CanvasView {
+    /// Возвращает исходный текст базовой стороны сравнения.
+    pub fn base_document(&self, file: &FileId) -> Option<&str> {
+        self.scene.as_ref()?.diff_source(file)?.base_document()
+    }
+
+    /// Возвращает исходные строки базовой стороны активной карточки.
+    pub fn base_source_excerpt(&self, file: &FileId) -> Option<&crate::SourceExcerpt> {
+        let scene = self.scene.as_ref()?;
+        if scene.diff_mode() == DiffMode::Changes {
+            return None;
+        }
+        let rows = scene.diff_rows(file)?;
+        rows.base().or_else(|| scene.source(file))
+    }
+
     /// Показывает удаление, которому не соответствует строка рабочей версии.
     pub fn reveal_deletion(
         &mut self,
@@ -118,12 +133,14 @@ impl CanvasView {
         Some(DiffPaint {
             file: file.clone(),
             rows: Arc::clone(rows),
+            source: Arc::clone(scene.diff_source(file)?),
+            targets: self.code_targets.clone(),
             mode: scene.diff_mode(),
             zoom: node.graph_zoom?,
             strips: false,
             highlight: self.diff_options.highlight,
             owner: cx.weak_entity(),
-            navigation: self.highlight_for(node.id()),
+            navigation: self.diff_highlight_for(node.id()),
         })
     }
 }

@@ -18,6 +18,7 @@ fn custom_preferences() -> AppPreferences {
             interface_font: Some("SF Pro".into()),
             code_font: Some("JetBrains Mono".into()),
             text_size: 16,
+            maximum_code_text_size: 96,
             compact: false,
         },
         shortcuts: BTreeMap::from([
@@ -66,6 +67,7 @@ fn legacy_database_keeps_workspace_and_starts_with_default_preferences() {
                 interface_font: None,
                 code_font: None,
                 text_size: 14,
+                maximum_code_text_size: 48,
                 compact: true,
             },
             shortcuts: BTreeMap::new(),
@@ -95,6 +97,30 @@ fn preferences_survive_restart_and_workspace_changes() {
 }
 
 #[test]
+fn preferences_without_a_maximum_code_text_size_use_48_pixels() {
+    let fixture = Fixture::new();
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    let connection = Connection::open(fixture.directories.workspace_database_path()).unwrap();
+    let mut legacy = serde_json::to_value(custom_preferences()).unwrap();
+    legacy
+        .get_mut("appearance")
+        .and_then(serde_json::Value::as_object_mut)
+        .expect("настройки содержат объект appearance")
+        .remove("maximum_code_text_size");
+    connection
+        .execute(
+            "INSERT INTO preferences (singleton, settings) VALUES (1, ?1)",
+            [legacy.to_string()],
+        )
+        .unwrap();
+
+    let loaded = store.load_preferences().unwrap();
+
+    assert_eq!(loaded.appearance.maximum_code_text_size, 48);
+    assert_eq!(loaded.appearance.text_size, 16);
+}
+
+#[test]
 fn resetting_appearance_preserves_shortcuts() {
     let fixture = Fixture::new();
     let store = WorkspaceStore::open(&fixture.directories).unwrap();
@@ -115,6 +141,7 @@ fn load_rejects_invalid_preferences_instead_of_resetting_them() {
     let connection = Connection::open(fixture.directories.workspace_database_path()).unwrap();
     for (section, field, value) in [
         ("appearance", "text_size", serde_json::json!(0)),
+        ("appearance", "maximum_code_text_size", serde_json::json!(0)),
         ("appearance", "interface_font", serde_json::json!(" ")),
         ("appearance", "code_font", serde_json::json!("Mono\n")),
         ("shortcuts", "", serde_json::json!("cmd-k")),

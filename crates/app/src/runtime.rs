@@ -19,7 +19,7 @@ use tokio::sync::oneshot;
 
 use super::{git_lines, lsp_workspace::LspWorkspace};
 
-const LANGUAGES: [Language; 6] = [
+pub(super) const LANGUAGES: [Language; 6] = [
     Language::CSharp,
     Language::Rust,
     Language::Go,

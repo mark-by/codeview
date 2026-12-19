@@ -111,11 +111,7 @@ impl CodeView {
             written.await?;
             let root = WorkspaceRoot::new(RootId::new(), path.canonicalize()?)?;
             settings.add_root(root.clone())?;
-            if let Some(tree) =
-                WorkspaceStore::open(&directories)?.load_project_tree(root.path())?
-            {
-                settings.set_file_tree_for(root.id(), tree);
-            }
+            WorkspaceStore::open(&directories)?.restore_project_trees(&mut settings)?;
             let session = start_root(&root, &directories, &settings).await?;
             Ok::<_, anyhow::Error>((settings, session))
         });

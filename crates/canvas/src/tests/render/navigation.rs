@@ -1,5 +1,161 @@
 use super::*;
 use codeview_model::{Location, RootRevision};
+use gpui_kit::component::ActiveTheme as _;
+
+#[test]
+fn navigation_centers_the_source_row_without_exceeding_the_code_text_limit() {
+    let target = file("main.rs");
+    let source = "fn f() {}\n";
+    let hit = location(&target, 3, 1);
+    let scene = CanvasScene::from_content(
+        content(&target, Some(source), 1),
+        Viewport::new(1024., 768.),
+    )
+    .expect("сцена");
+    let (mut app, handle, view) = open_sized_canvas(
+        (scene, CanvasState::default(), 2400.),
+        None,
+        std::convert::identity,
+    );
+    let limit = 24;
+    app.update(|cx| {
+        view.update(cx, |canvas, cx| {
+            canvas.set_maximum_code_text_size(limit, cx);
+        });
+    });
+
+    app.update_window(handle, |_, window, cx| {
+        view.update(cx, |canvas, cx| canvas.reveal_location(&hit, cx));
+        window.render_frame(cx);
+
+        let canvas = view.read(cx);
+        let size = f32::from(cx.theme().mono_font_size) * canvas.state().camera().zoom();
+        let row = canvas
+            .code_card(&target)
+            .expect("карточка файла")
+            .at(hit.range().start())
+            .expect("строка перехода");
+        assert!(
+            (size - f32::from(limit)).abs() < 0.001,
+            "Размер текста {size} px, ожидалось {limit} px",
+        );
+        assert!((row.center().y() - canvas.viewport_center().y()).abs() < 1.);
+        assert!(canvas.has_navigation_highlight());
+    })
+    .expect("переход к строке");
+}
+
+#[test]
+fn base_answer_opens_the_shifted_gap_and_centers_the_left_fragment() {
+    let file = file("main.rs");
+    let base = format!("// старый\r\n{}\tvalue;\r\n", " ".repeat(96));
+    let start = base.find("value").unwrap();
+    let hit = location(&file, start, 5);
+    let text = format!("// вставка\r\n{base}");
+    let source = SourceExcerpt::for_path(&text, file.path().as_str()).with_diff(
+        Some(Arc::from(base)),
+        vec![crate::DiffHunk::from_ranges(0..0, 0..1)],
+    );
+    let mut delta = GraphDelta::default();
+    delta.set_file(
+        file.clone(),
+        FileGraph::new(ByteSize::new(1), BTreeMap::new()),
+    );
+    let mut graph = StaticGraph::default();
+    graph.apply(GraphRevision::INITIAL, delta).unwrap();
+    let scene = CanvasScene::new(
+        Arc::new(graph),
+        [(file.clone(), Arc::new(source))].into(),
+        Viewport::new(1024., 768.),
+    )
+    .unwrap();
+    let (mut app, handle, view) = open_canvas(scene, CanvasState::default());
+    app.update(|cx| {
+        view.update(cx, |canvas, cx| {
+            let mut options = canvas.diff_options().clone();
+            options.mode = crate::DiffMode::Split;
+            options.collapse = true;
+            options.context = 0;
+            canvas.set_diff_options(options, cx);
+            canvas.set_diff_visible(true, cx);
+        });
+    });
+    app.run_until_parked();
+
+    app.update_window(handle, |_, _, cx| {
+        let rows = view
+            .read(cx)
+            .scene
+            .as_ref()
+            .unwrap()
+            .diff_rows(&file)
+            .unwrap();
+        assert_eq!(rows.expanded_gap(2), Some(1));
+        view.update(cx, |canvas, cx| {
+            assert!(canvas.reveal_base_answer_location(&hit, cx));
+        });
+    })
+    .unwrap();
+    app.run_until_parked();
+
+    app.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let canvas = view.read(cx);
+        assert_eq!(
+            canvas
+                .diff_highlight_for(&NodeId::File(file.clone()))
+                .map(|(side, hit)| (side, hit.row)),
+            Some((crate::CodeSide::Base, 1)),
+        );
+        assert!(canvas.diff_options().expanded.contains(&(file.clone(), 1)));
+        let card = canvas.code_card(&file).expect("карточка Split");
+        let (row, glyph) = card.base_token(hit.range(), 8.).expect("левый фрагмент");
+        assert!((row.center().y() - canvas.viewport_center().y()).abs() < 1.);
+        assert!(canvas.visible_bounds().intersects(glyph.unwrap()));
+    })
+    .unwrap();
+}
+
+#[test]
+fn base_answer_opens_a_file_deleted_from_the_working_tree() {
+    let file = file("removed.rs");
+    let text = "// удалён\r\nold_value;\r\n";
+    let hit = location(&file, text.find("old_value").unwrap(), "old_value".len());
+    let removed = SourceExcerpt::new("").with_diff(
+        Some(Arc::from(text)),
+        vec![crate::DiffHunk::from_ranges(0..2, 0..0)],
+    );
+    let content = CanvasContent::new(
+        Arc::new(StaticGraph::default()),
+        BTreeMap::new(),
+        BTreeSet::new(),
+    )
+    .with_removed([(file.clone(), Arc::new(removed))].into());
+    let scene = CanvasScene::from_content(content, Viewport::new(1024., 768.)).unwrap();
+    let (mut app, handle, view) = open_canvas(scene, CanvasState::default());
+
+    app.update(|cx| {
+        view.update(cx, |canvas, cx| {
+            assert!(canvas.reveal_base_answer_location(&hit, cx));
+        });
+    });
+    app.run_until_parked();
+
+    app.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let canvas = view.read(cx);
+        assert_eq!(canvas.diff_options().mode, crate::DiffMode::Unified);
+        assert_eq!(canvas.base_document(&file), Some(text));
+        assert!(canvas.source_excerpt(&file).is_none());
+        assert_eq!(
+            canvas
+                .diff_highlight_for(&NodeId::File(file))
+                .map(|(side, highlight)| (side, highlight.row)),
+            Some((crate::CodeSide::Base, 1)),
+        );
+    })
+    .unwrap();
+}
 
 #[test]
 fn folded_navigation_opens_the_body_and_keeps_the_next_method_closed() {

@@ -191,11 +191,15 @@ impl CodeView {
             Err(error) => return self.root_error(&error, cx),
         };
         self.workspace_load.opening = true;
+        let preferences_applied = self.workspace_load.wait_for_preferences();
         self.open_task = Some(cx.spawn(async move |owner, cx| {
             let result = worker
                 .await
                 .map_err(anyhow::Error::from)
                 .and_then(|result| result);
+            if !preferences_applied.await {
+                return;
+            }
             if let Err(error) = owner.update(cx, |view, cx| {
                 view.workspace_load.opening = false;
                 match result {

@@ -188,16 +188,20 @@ impl RootSet {
 }
 
 impl WorkspaceSettings {
-    pub(crate) fn project_trees(&self) -> impl Iterator<Item = (&WorkspaceRoot, &FileTreeState)> {
+    pub(crate) fn project_trees(
+        &self,
+    ) -> impl Iterator<Item = (&WorkspaceRoot, &FileTreeState, &RootOptions)> {
         self.roots
             .records()
-            .map(|record| (&record.root, &record.file_tree))
+            .map(|record| (&record.root, &record.file_tree, &record.options))
     }
 
     pub(crate) fn clear_project_trees(&mut self) {
         for record in self.roots.records_mut() {
             record.file_tree = FileTreeState::default();
+            record.options = RootOptions::default();
         }
+        self.view.filters = crate::WorkspaceFilters::default();
     }
 
     pub(crate) fn validate_roots(&self) -> Result<(), PersistenceError> {

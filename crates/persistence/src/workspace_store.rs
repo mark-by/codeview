@@ -45,6 +45,13 @@ impl WorkspaceStore {
                 auto_start INTEGER NOT NULL CHECK (auto_start IN (0, 1)),
                 managed TEXT,
                 PRIMARY KEY (project_path, lsp_id)
+            );
+            CREATE TABLE IF NOT EXISTS global_server_preferences (
+                lsp_id TEXT PRIMARY KEY NOT NULL,
+                executable_set INTEGER NOT NULL DEFAULT 0 CHECK (executable_set IN (0, 1)),
+                executable TEXT,
+                auto_start INTEGER CHECK (auto_start IN (0, 1)),
+                managed TEXT
             );",
         )?;
         Ok(Self {
@@ -119,9 +126,7 @@ impl WorkspaceStore {
                 kind: StorageKind::Workspace,
                 source,
             })?;
-        for project in settings.project_trees() {
-            self.write_tree(db, project)?;
-        }
+        self.write_projects(db, settings)?;
         db.execute(
             "INSERT INTO workspace (singleton, settings) VALUES (1, ?1)
              ON CONFLICT(singleton) DO UPDATE SET settings = excluded.settings",

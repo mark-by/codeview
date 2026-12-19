@@ -179,7 +179,7 @@ impl CodeView {
             .icon(IconName::ChevronDown)
             .disabled(canvas.status() != CanvasStatus::Ready)
             .tooltip("Zoomed-out bundles count as one line. Selected files show all their edges.")
-            .dropdown_menu(move |menu, _, cx| {
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomLeft, move |menu, _, cx| {
                 let current = entity
                     .read(cx)
                     .state()

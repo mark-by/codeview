@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::Group;
-use crate::app::shell::{CodeView, NavigationSection};
+use crate::app::shell::CodeView;
 
 const CARD_LOCATION_LIMIT: usize = 3;
 
@@ -92,8 +92,8 @@ impl CodeView {
                         .small()
                         .m_2()
                         .label("Open details")
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.set_navigation(NavigationSection::Symbols, cx);
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.open_symbol_details(window, cx);
                         })),
                 )
                 .into_any_element(),
@@ -149,10 +149,9 @@ impl CodeView {
                 .take(CARD_LOCATION_LIMIT)
                 .map(|location| {
                     let source = location.location().clone();
-                    let (id, label) = super::labels::location_button(
-                        self.search_index.as_deref(),
-                        format_args!("symbol-card:{kind:?}"),
-                        &source,
+                    let (id, label) = self.answer_location_button(
+                        (answer, &source),
+                        (format_args!("symbol-card:{kind:?}"), cx),
                     );
                     Button::new(id)
                         .ghost()

@@ -1,7 +1,5 @@
 use codeview_canvas::{CanvasMode, CanvasStatus, DisplayFilters};
-use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Sizable as _, button::Button, switch::Switch, v_flex,
-};
+use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _, button::Button, v_flex};
 use gpui_kit::{
     App, Context, Div, Entity, ParentElement, Styled, assets::IconName as AssetIconName, div,
 };
@@ -14,15 +12,9 @@ use super::{DisplayFilterControl, setting_row};
 
 impl CodeView {
     pub(super) fn graph_controls(&self, owner: &Entity<Self>, cx: &App) -> Div {
-        let (code_only, display, ready) = {
-            let canvas = self.canvas.read(cx);
-            let filters = canvas.state().filters();
-            (
-                filters.layout().code_files_only(),
-                *filters.display(),
-                canvas.status() == CanvasStatus::Ready,
-            )
-        };
+        let canvas = self.canvas.read(cx);
+        let display = canvas.state().filters().display();
+        let ready = canvas.status() == CanvasStatus::Ready;
         v_flex()
             .gap_0()
             .child(setting_row(
@@ -31,11 +23,6 @@ impl CodeView {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child("Dependencies"),
-                cx,
-            ))
-            .child(setting_row(
-                "Code files only",
-                self.code_files_only_control(code_only, ready),
                 cx,
             ))
             .child(setting_row(
@@ -75,20 +62,6 @@ impl CodeView {
                 cx,
             ))
             .child(Self::expand_all_folders_button(owner, ready))
-    }
-
-    fn code_files_only_control(&self, code_only: bool, ready: bool) -> Switch {
-        let canvas = self.canvas.clone();
-        Switch::new("layout-code-files-only")
-            .small()
-            .accessibility_label("Code files only")
-            .checked(code_only)
-            .disabled(!ready)
-            .on_change(move |checked, _, cx| {
-                canvas.update(cx, |canvas, cx| {
-                    canvas.set_code_files_only(*checked, cx);
-                });
-            })
     }
 
     fn expand_all_folders_button(owner: &Entity<Self>, ready: bool) -> Button {

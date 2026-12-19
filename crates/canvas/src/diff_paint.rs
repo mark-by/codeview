@@ -9,8 +9,8 @@ use gpui_kit::{
 };
 
 use crate::canvas::{
-    CanvasView, DiffMode, DiffRow, DiffRows,
-    card_source::{EDIT_ROW, edit_row_center},
+    CanvasView, CodeSide, DiffMode, DiffRow, DiffRows, SourceExcerpt,
+    card_source::{CodeTargets, EDIT_ROW, edit_row_center},
     navigation::Highlight,
     palette::code_paper,
 };
@@ -26,21 +26,23 @@ const SIGN_COLUMNS: f32 = 2.0;
 
 pub(super) const fn gutter_columns(mode: DiffMode) -> f32 {
     let numbers = match mode {
-        DiffMode::Unified => 2.0,
-        DiffMode::Changes | DiffMode::Split => 1.0,
+        DiffMode::Unified => NUMBER_COLUMNS + NUMBER_COLUMNS,
+        DiffMode::Changes | DiffMode::Split => NUMBER_COLUMNS,
     };
-    numbers * NUMBER_COLUMNS + SIGN_COLUMNS
+    numbers + SIGN_COLUMNS
 }
 
 pub(super) struct DiffPaint {
     pub(crate) file: FileId,
     pub(crate) rows: Arc<DiffRows>,
+    pub(crate) source: Arc<SourceExcerpt>,
+    pub(crate) targets: Option<CodeTargets>,
     pub(crate) mode: DiffMode,
     pub(crate) zoom: f32,
     pub(crate) strips: bool,
     pub(crate) highlight: bool,
     pub(crate) owner: WeakEntity<CanvasView>,
-    pub(crate) navigation: Option<Highlight>,
+    pub(crate) navigation: Option<(CodeSide, Highlight)>,
 }
 
 pub(super) fn render(input: DiffPaint, cx: &App) -> impl IntoElement + 'static {
@@ -86,14 +88,12 @@ impl DiffPaint {
         } else {
             1
         };
-        let line_base = self.navigation.and_then(|hit| {
-            self.owner
-                .upgrade()?
-                .read(cx)
-                .scene
-                .as_ref()?
-                .source(&self.file)?
-                .line_offset(hit.row)
+        let line_base = self.navigation.and_then(|(side, hit)| {
+            let source = match side {
+                CodeSide::Current => &self.source,
+                CodeSide::Base => self.rows.base().unwrap_or(&self.source),
+            };
+            source.line_offset(hit.row)
         });
         let system = window.text_system();
         let column = crate::canvas::card_source::glyph_width(system, (font, font_size), '0');

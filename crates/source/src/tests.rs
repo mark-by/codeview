@@ -5,6 +5,7 @@ use codeview_model::{RelativePath, RootId};
 use tempfile::TempDir;
 
 mod defaults;
+mod exclusions;
 
 fn path(value: &str) -> RelativePath {
     RelativePath::new(value).expect("тестовый относительный путь должен быть валидным")
@@ -39,7 +40,7 @@ fn paths(snapshot: &SourceSnapshot) -> Vec<&str> {
 #[test]
 fn exclusion_patterns_reject_empty_and_invalid_globs() {
     // Arrange: пустая строка и незакрытый класс не задают допустимые маски.
-    for pattern in [" ", "[", "a\nb", "a\0b"] {
+    for pattern in [" ", "/", "//", "[", "a\nb", "a\0b"] {
         // Act: проверяем весь набор до запуска обхода.
         let result = crate::validate_exclusion_patterns(&["src/**".into(), pattern.into()]);
         // Assert: корректная первая строка не скрывает ошибку.

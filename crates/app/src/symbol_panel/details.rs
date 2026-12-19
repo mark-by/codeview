@@ -83,10 +83,9 @@ impl CodeView {
         section
             .children(answer.locations().iter().map(|location| {
                 let source = location.location().clone();
-                let (id, label) = super::labels::location_button(
-                    self.search_index.as_deref(),
-                    format_args!("symbol-location:{}", query_id.as_uuid()),
-                    &source,
+                let (id, label) = self.answer_location_button(
+                    (answer, &source),
+                    (format_args!("symbol-location:{}", query_id.as_uuid()), cx),
                 );
                 Button::new(id)
                     .ghost()

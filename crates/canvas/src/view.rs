@@ -29,6 +29,8 @@ use crate::canvas::{
 
 pub(super) const CANVAS_KEY_CONTEXT: &str = "CodeViewCanvas";
 
+type SettingsControls = Box<dyn Fn(&CanvasView, &App) -> AnyElement>;
+
 fn workspace_file_width(window: &Window) -> f32 {
     const PANEL_REMS: f32 = 18.0;
     // В узком окне оставляем холсту не меньше доли исходного окна (960 из 1536).
@@ -77,6 +79,7 @@ pub struct CanvasView {
     pub(super) focus_handle: FocusHandle,
     pub(super) shortcut_labels: BTreeMap<CanvasCommand, SharedString>,
     pub(super) code_targets: Option<CodeTargets>,
+    pub(super) settings_controls: Option<SettingsControls>,
     lens: Option<crate::CanvasLens>,
     edge_view: Entity<EdgeView>,
     bundle_wait: Option<(crate::canvas::index::PendingBand, Task<()>)>,
@@ -117,6 +120,7 @@ impl CanvasView {
             focus_handle,
             shortcut_labels: BTreeMap::new(),
             code_targets: None,
+            settings_controls: None,
             lens: None,
             edge_view: cx.new(|cx| EdgeView::new(cx)),
             bundle_wait: None,
@@ -189,6 +193,16 @@ impl CanvasView {
         self
     }
 
+    /// Заменяет стандартные кнопки связей и настроек инструментами оболочки.
+    #[must_use]
+    pub fn with_settings_controls(
+        mut self,
+        controls: impl Fn(&Self, &App) -> AnyElement + 'static,
+    ) -> Self {
+        self.settings_controls = Some(Box::new(controls));
+        self
+    }
+
     /// Предоставляет интерактивные элементы для диапазонов видимых строк графа.
     /// Canvas позиционирует их по тем же глифам, которыми рисует исходник.
     #[must_use]
@@ -208,6 +222,14 @@ impl CanvasView {
     /// Возвращает доменное состояние; владелец вызывает `notify` или `refresh`.
     pub const fn state_mut(&mut self) -> &mut CanvasState {
         &mut self.state
+    }
+
+    /// Возвращает состояние холста без замены действующего предела зума.
+    pub fn restore_checkpoint(&mut self, mut state: CanvasState) {
+        state
+            .camera_mut()
+            .set_maximum_zoom(self.state.camera().maximum_zoom(), self.viewport_center());
+        self.state = state;
     }
 
     /// Меняет выделение и сразу обновляет видимые узлы и связи.
@@ -411,8 +433,28 @@ impl CanvasView {
         let Some(snapshot) = self.snapshot() else {
             return false;
         };
-        let mut fitted = crate::Camera::default();
+        let mut fitted = *self.state.camera();
         fitted.fit_to(snapshot.content(), self.viewport) && &fitted == self.state.camera()
+    }
+
+    /// Возвращает якорь для центрированного зума в координатах холста.
+    pub fn viewport_center(&self) -> CanvasPoint {
+        self.viewport.bounds().center()
+    }
+
+    /// Ограничивает экранный размер текста кода в логических пикселях.
+    pub fn set_maximum_code_text_size(&mut self, size: u16, cx: &mut Context<'_, Self>) {
+        let maximum = f32::from(size) / f32::from(cx.theme().mono_font_size);
+        let anchor = self.viewport_center();
+        let keep_fit = self.is_fitted();
+        if self.state.camera_mut().set_maximum_zoom(maximum, anchor) {
+            if keep_fit && let Some(scene) = &self.scene {
+                self.state
+                    .camera_mut()
+                    .fit_to(scene.snapshot().content(), self.viewport);
+            }
+            self.refresh(cx);
+        }
     }
 
     /// Применяет фильтры линий и подписей без изменения раскладки.
@@ -468,9 +510,8 @@ impl CanvasView {
     }
 
     pub(super) fn zoom(&mut self, factor: f32, cx: &mut Context<'_, Self>) {
-        let pointer =
-            crate::CanvasPoint::new(self.viewport.width() * 0.5, self.viewport.height() * 0.5);
-        if self.state.camera_mut().zoom_at(pointer, factor) {
+        let anchor = self.viewport_center();
+        if self.state.camera_mut().zoom_at(anchor, factor) {
             self.refresh(cx);
         }
     }

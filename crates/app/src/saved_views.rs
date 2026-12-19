@@ -100,6 +100,7 @@ impl CodeView {
                 self.files.install_root_visibility(root.id(), state.clone());
             }
         }
+        self.restore_file_display(settings.filters(), cx);
         self.refresh_tree(cx);
         let visibility = self.root_visibility(self.search_index.as_deref());
         let mode = Self::restored_mode(settings.mode());
@@ -107,7 +108,8 @@ impl CodeView {
         self.symbol_error = None;
         self.canvas.update(cx, |canvas, cx| {
             Self::restore_canvas_state(canvas, settings);
-            Self::restore_camera(canvas.state_mut().camera_mut(), settings.camera());
+            let anchor = canvas.viewport_center();
+            Self::restore_camera(canvas.state_mut().camera_mut(), settings.camera(), anchor);
             apply_snapshot_expansion(
                 canvas.state_mut().expansion_mut(),
                 self.source_graph.files().keys(),

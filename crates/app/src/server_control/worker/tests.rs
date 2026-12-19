@@ -37,31 +37,40 @@ async fn verify_real_csharp_server_outside_open_project() -> anyhow::Result<()> 
 }
 
 #[tokio::test]
-async fn manual_csharp_verification_restores_selected_sdk_after_reopening() -> anyhow::Result<()> {
+async fn manual_csharp_verification_restores_server_and_sdk_in_another_project()
+-> anyhow::Result<()> {
     // Arrange: сервер требует SDK из каталога, которого нет в PATH.
     let temp = tempfile::tempdir()?;
     let home = temp.path();
     let project = home.join("project");
     fs::create_dir(&project)?;
+    let another_project = home.join("another-project");
+    fs::create_dir(&another_project)?;
     let dirs = AppDirectories::from_roots(&home.join("support"), &home.join("cache"));
     let host = home.join("dotnet");
     let server = home.join("csharp-ls");
     script(&host, r"echo '10.0.101 [/sdk]'")?;
     let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lsp/tests/fake_server.py");
+    let dotnet_root = home.canonicalize()?;
     let body = format!(
-        r#"[ "$(command -v dotnet)" = "{}" ]
+        r#"[ "${{PATH%%:*}}" = "{}" ]
+[ "$(command -v dotnet)" = "{}" ]
+[ "$DOTNET_ROOT" = "{}" ]
 exec python3 "{}" --mode full --external-uri file:///other.cs"#,
+        home.display(),
         host.display(),
+        dotnet_root.display(),
         fake.display()
     );
     script(&server, &body)?;
     let root = RootId::new();
     let lsp = LspWorkspace::open(root, project.clone(), dirs.cache_dir()).await?;
     let language = Language::CSharp;
+    Dotnet::select(&dirs, &host).await?;
     let operation = Operation {
-        dotnet: Some(host.clone()),
-        lsp: Arc::new(lsp),
-        project: project.clone(),
+        lsp: Some(Arc::new(lsp)),
+        project: Some(project.clone()),
+        peers: Vec::new(),
         directories: dirs.clone(),
         language,
         profile: ServerPreference::default(),
@@ -69,7 +78,7 @@ exec python3 "{}" --mode full --external-uri file:///other.cs"#,
         progress: watch::channel(Stage::Download).0,
     };
 
-    // Act: проверяем через initialize, затем заново открываем проект.
+    // Act: проверяем через initialize, затем читаем настройки для другого проекта.
     let report = operation.run(ServerAction::Verify(server.clone())).await;
     report.status.map_err(anyhow::Error::msg)?;
     assert_eq!(
@@ -78,7 +87,7 @@ exec python3 "{}" --mode full --external-uri file:///other.cs"#,
             executable: server.clone()
         }
     );
-    let saved = WorkspaceStore::open(&dirs)?.load_servers(&project)?;
+    let saved = WorkspaceStore::open(&dirs)?.load_servers(&another_project)?;
     let executable = saved
         .get(language.lsp_id())
         .and_then(|p| p.executable.clone());
@@ -87,14 +96,14 @@ exec python3 "{}" --mode full --external-uri file:///other.cs"#,
         .and_then(|p| p.executable.clone());
     assert_eq!(executable, Some(server.clone()));
     assert_eq!(sdk, Some(host));
-    let profiles = (std::collections::BTreeMap::from([(language, server)]), sdk);
-    let restored =
-        LspWorkspace::open_profiles((root, project.clone()), dirs.cache_dir(), profiles).await?;
+    let root = codeview_persistence::WorkspaceRoot::new(RootId::new(), another_project)?;
+    let settings = codeview_persistence::WorkspaceSettings::new(root);
+    let restored = crate::app::runtime::start_root(settings.root(), &dirs, &settings).await?;
 
     // Assert: реальный дочерний процесс получил сохранённый путь к SDK.
-    restored.start(language).await?;
-    assert_eq!(restored.state(language).await?, ServerState::Running);
-    restored.shutdown(language).await?;
+    restored.lsp.start(language).await?;
+    assert_eq!(restored.lsp.state(language).await?, ServerState::Running);
+    restored.lsp.shutdown(language).await?;
     assert_eq!(fs::read_dir(project)?.count(), 0);
     Ok(())
 }

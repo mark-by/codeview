@@ -49,8 +49,7 @@ impl IndexingEditor {
             })
         });
         let draft = rules_for(&owner, root, cx).map_or_else(Draft::empty, Draft::from_rules);
-        let pattern =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Folder or glob pattern"));
+        let pattern = cx.new(|cx| InputState::new(window, cx).placeholder("Exclusion pattern"));
         let pattern_subscription = cx.subscribe_in(&pattern, window, |this, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.clear_feedback();
@@ -174,7 +173,18 @@ impl IndexingEditor {
         v_flex()
             .w_full()
             .gap_2()
-            .child(div().text_sm().font_semibold().child("Excluded folders"))
+            .child(
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .child("Excluded files and folders"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Use *_gen.go for matches at any depth and /mock/ for a folder at the project root."),
+            )
             .children(self.draft.patterns.iter().map(|pattern| {
                 let id = pattern.id;
                 h_flex()
@@ -210,7 +220,7 @@ impl IndexingEditor {
                         .py_2()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("No excluded folders"),
+                        .child("No exclusion patterns"),
                 )
             })
     }
@@ -268,7 +278,7 @@ impl Render for IndexingEditor {
                         Button::new("indexing-add-pattern")
                             .small()
                             .outline()
-                            .label("Add pattern…")
+                            .label("Add pattern")
                             .disabled(self.root.is_none())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let pattern = this.pattern.read(cx).value().to_string();

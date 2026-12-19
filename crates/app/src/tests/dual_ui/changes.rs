@@ -6,6 +6,8 @@ use gpui_kit::test::TestWindowExt as _;
 use super::Ui;
 use crate::app::{changes::ChangeAction, git_lines::Repository};
 
+mod file_filter;
+
 fn status(project: &Path) -> Vec<u8> {
     let result = Command::new("git")
         .args(["--no-optional-locks", "status", "--porcelain", "-z"])
@@ -54,9 +56,9 @@ fn expanding_a_visible_separator_keeps_the_other_gap_folded() -> anyhow::Result<
     let mut ui = Ui::start(dirs, Some(root));
     ui.wait_for(|view, _| view.documents.len() == 1);
     let id = ui.frame(|view, _, _| view.documents.keys().next().unwrap().clone());
+    ui.click("canvas-git");
     ui.click("git-diff");
     ui.click("git-diff-mode-unified");
-    ui.click("git-diff-options");
     ui.click("git-diff-collapse");
     ui.press(&["escape"]);
     ui.cx.run_until_parked();
@@ -73,12 +75,71 @@ fn expanding_a_visible_separator_keeps_the_other_gap_folded() -> anyhow::Result<
         assert!(window.try_find(gap(0)).is_none());
         assert!(window.find(gap(7)).visible());
     });
-    ui.click("git-diff-options");
+    ui.click("canvas-git");
     ui.click("git-diff-highlight");
     ui.frame(|view, _, cx| {
         let options = view.canvas.read(cx).diff_options();
         assert!(!options.highlight);
         assert_eq!(options.mode, codeview_canvas::DiffMode::Changes);
+    });
+    Ok(())
+}
+
+#[test]
+fn comparison_preferences_survive_reopening_the_project() -> anyhow::Result<()> {
+    let project = tempfile::tempdir()?;
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    prepare_worktree(project.path())?;
+    let mut ui = Ui::start(dirs.clone(), Some(project.path()));
+    ui.wait_for(|view, _| view.documents.len() == 3);
+    let (clean, _) = changed_files(&mut ui);
+    ui.frame(|_, window, _| {
+        assert!(window.try_find("git-diff").is_none());
+        assert!(window.try_find("git-diff-next").is_none());
+        let hand = window.find("canvas-tool-move").bounds();
+        let git = window.find("canvas-git").bounds();
+        let quick = window.find("canvas-quick-settings").bounds();
+        assert!(hand.right() <= git.left() && git.right() <= quick.left());
+    });
+    ui.click("canvas-git");
+    ui.click("git-diff");
+    ui.click("git-diff-mode-split");
+    ui.press(&["escape"]);
+    ui.frame(|_, window, _| {
+        assert!(window.try_find("git-diff").is_none());
+        let next = window.find("git-diff-next").bounds();
+        let viewport = window.find("workspace-viewport").bounds();
+        assert!(viewport.contains(&next.center()));
+        assert!(next.left() > window.find("canvas-quick-settings").bounds().right());
+        assert!(next.top() > viewport.center().y);
+    });
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            view.change_action(ChangeAction::Collapse(true), cx);
+            view.change_action(ChangeAction::Context(5), cx);
+            view.change_action(ChangeAction::OnlyChanged(true), cx);
+        });
+    });
+    ui.wait_for(|view, cx| view.canvas.read(cx).code_card(&clean).is_none());
+    drop(ui);
+
+    let mut reopened = Ui::start(dirs, Some(project.path()));
+    reopened.wait_for(|view, cx| {
+        view.documents.len() == 3
+            && view.canvas.read(cx).status() == codeview_canvas::CanvasStatus::Ready
+    });
+    reopened.frame(|view, _, cx| {
+        let canvas = view.canvas.read(cx);
+        assert!(canvas.diff_visible());
+        assert_eq!(canvas.diff_options().mode, codeview_canvas::DiffMode::Split);
+        assert!(canvas.diff_options().collapse);
+        assert_eq!(canvas.diff_options().context, 5);
+        assert!(view.changes.only_changed);
+        assert!(canvas.code_card(&clean).is_none());
     });
     Ok(())
 }
@@ -104,7 +165,9 @@ fn diff_and_changed_only_are_independent_and_leave_the_worktree_intact() -> anyh
             });
         });
         if ui.frame(|view, _, cx| view.canvas.read(cx).diff_visible() != enabled) {
+            ui.click("canvas-git");
             ui.click("git-diff");
+            ui.press(&["escape"]);
         }
         ui.wait_for(|view, cx| view.canvas.read(cx).code_card(&clean).is_none() == only_changed);
         ui.frame(|view, _, cx| {
@@ -114,7 +177,9 @@ fn diff_and_changed_only_are_independent_and_leave_the_worktree_intact() -> anyh
             assert_eq!(view.documents.len(), 3);
         });
     }
+    ui.click("canvas-git");
     ui.click("git-diff");
+    ui.click("tool-close");
     ui.click("git-diff-next");
     ui.frame(|view, _, cx| {
         let canvas = view.canvas.read(cx);
@@ -198,7 +263,7 @@ fn prepare_worktree(root: &Path) -> anyhow::Result<()> {
 
 fn changed_files(ui: &mut Ui) -> (codeview_model::FileId, codeview_model::FileId) {
     ui.frame(|view, window, cx| {
-        assert!(window.find("git-diff").visible());
+        assert!(window.find("canvas-git").visible());
         assert!(!view.canvas.read(cx).diff_visible());
         assert_eq!(view.changes.data.files.len(), 3);
         assert_eq!(view.changes.blocks.len(), 4);

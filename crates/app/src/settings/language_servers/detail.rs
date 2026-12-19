@@ -69,7 +69,15 @@ impl ServerEditor {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(project_name(owner, root)),
+                            .child(root.map_or_else(
+                                || "Settings for all projects".to_owned(),
+                                |root| {
+                                    format!(
+                                        "Settings for all projects · Session: {}",
+                                        project_name(owner, root)
+                                    )
+                                },
+                            )),
                     ),
             );
         let body = if info.operation.busy
@@ -165,10 +173,16 @@ impl ServerEditor {
                 panel.child(installation_details(info, cx))
             })
             .child(setting_row("Diagnostics", diagnostics, cx))
-            .child(Self::process_buttons((info, busy), cx))
+            .when(detail.server.1 == codeview_lsp::Language::CSharp, |panel| {
+                panel.child(Self::sdk_info(detail, busy, cx))
+            })
+            .child(Self::process_buttons((detail, info, busy), cx))
     }
 
-    fn process_buttons((info, busy): (&ServerInfo, bool), cx: &Context<'_, Self>) -> Div {
+    fn process_buttons(
+        (detail, info, busy): (&Detail, &ServerInfo, bool),
+        cx: &Context<'_, Self>,
+    ) -> Div {
         let change = Button::new("language-server-change")
             .small()
             .outline()
@@ -178,8 +192,8 @@ impl ServerEditor {
                 editor.set_page(Page::Choose, cx);
             }));
         let controls = h_flex().gap_2().flex_wrap().pt_2();
-        let controls = match info.state {
-            ServerState::Running => controls
+        let controls = match (detail.server.0, &info.state) {
+            (Some(_), ServerState::Running) => controls
                 .child(
                     Button::new("language-server-restart")
                         .small()
@@ -200,21 +214,34 @@ impl ServerEditor {
                             editor.dispatch(ServerAction::Stop, cx);
                         })),
                 ),
-            ServerState::Ready { .. } | ServerState::Starting | ServerState::Failed { .. } => {
-                controls.child(
-                    Button::new("language-server-start")
-                        .small()
-                        .primary()
-                        .label("Start")
-                        .disabled(busy || executable(info).is_none())
-                        .on_click(cx.listener(|editor, _, _, cx| {
-                            editor.dispatch(ServerAction::Start, cx);
-                        })),
-                )
-            }
+            (
+                Some(_),
+                ServerState::Ready { .. } | ServerState::Starting | ServerState::Failed { .. },
+            ) => controls.child(
+                Button::new("language-server-start")
+                    .small()
+                    .primary()
+                    .label("Start")
+                    .disabled(busy || executable(info).is_none())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.dispatch(ServerAction::Start, cx);
+                    })),
+            ),
             _ => controls,
         };
-        controls.child(change)
+        controls.child(change).when(info.configured, |controls| {
+            controls.child(
+                Button::new("language-server-reset-executable")
+                    .small()
+                    .ghost()
+                    .label("Detect server automatically")
+                    .disabled(busy)
+                    .on_click(cx.listener(|editor, _, window, cx| {
+                        editor.set_path(None, (window, cx));
+                        editor.dispatch(ServerAction::ResetExecutable, cx);
+                    })),
+            )
+        })
     }
 
     fn diagnostics(&self, info: &ServerInfo, cx: &Context<'_, Self>) -> Div {

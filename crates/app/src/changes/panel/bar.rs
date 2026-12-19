@@ -1,110 +1,33 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
     switch::Switch,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{Context, IntoElement, ParentElement, Styled, div};
+use gpui_kit::{
+    App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement, Render, Styled,
+    Subscription, WeakEntity, Window, div,
+};
 
 use super::ChangeAction;
 use crate::CodeView;
+use crate::app::history::HistoryAction;
 
 mod options;
 
 impl CodeView {
-    pub(crate) fn changes_bar(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let visible = self.canvas.read(cx).diff_visible();
-        let owner = cx.weak_entity();
-        let toggle = Switch::new("git-diff")
-            .accessibility_label("Diff")
-            .checked(visible)
-            .on_change(move |checked, _, cx| {
-                if let Some(owner) = owner.upgrade() {
-                    owner.update(cx, |view, cx| {
-                        view.change_action(ChangeAction::Diff(*checked), cx);
-                    });
-                }
-            });
-
-        h_flex()
-            .w_full()
-            .min_h_12()
-            .flex_shrink_0()
-            .items_center()
-            .flex_wrap()
-            .gap_x_3()
-            .gap_y_1()
-            .px_3()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().title_bar_border)
-            .bg(cx.theme().title_bar)
-            .text_sm()
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .gap_3()
-                    .child(div().flex_shrink_0().child("Diff"))
-                    .child(toggle)
-                    .child(self.revision_menu(cx)),
-            )
-            .when(
-                self.history.previewing() && self.history.snapshot_commit.is_none(),
-                |bar| {
-                    bar.child(
-                        Button::new("git-compare-revisions")
-                            .small()
-                            .label("Compare…")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.compare_dialog(window, cx);
-                            })),
-                    )
-                },
-            )
-            .when(
-                self.history.previewing() || self.history.live_branch.is_some(),
-                |bar| {
-                    bar.child(
-                        Button::new("git-exit-comparison")
-                            .small()
-                            .label("Back to live")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.history_action(crate::app::history::HistoryAction::Exit, cx);
-                            })),
-                    )
-                },
-            )
-            .when(visible, |bar| {
-                bar.child(self.diff_modes(cx)).child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .gap_1()
-                        .child(self.change_block_controls(cx))
-                        .child(Self::diff_options_popover(cx)),
-                )
-            })
-            .child(div().flex_1())
-            .child(self.changed_files_menu(cx))
-            .when_some(self.history.snapshot_commit.as_ref(), |bar, commit| {
-                bar.child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .text_xs()
-                        .child(div().truncate().child(format!(
-                            "Read-only snapshot   ·   {}   ·   {}",
-                            &commit.oid[..7],
-                            commit.subject
-                        )))
-                        .child(div().text_color(cx.theme().muted_foreground).child("Esc")),
-                )
-            })
+    pub(crate) fn git_controls(
+        owner: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui_kit::AnyView {
+        cx.new(|cx| GitControls::new(owner, window, cx)).into()
     }
 
-    fn change_block_controls(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    pub(crate) fn change_block_controls(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let count = self.changes.blocks.len();
         let position = self.changes.active.saturating_add(1).min(count);
 
@@ -142,45 +65,171 @@ impl CodeView {
                     })),
             )
     }
+}
 
-    fn changed_files_menu(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let owner = cx.weak_entity();
-        let only_changed = self.changes.only_changed;
-        let choices = [("All files", false), ("Only changed files", true)];
+struct GitControls {
+    owner: WeakEntity<CodeView>,
+    context_lines: options::ContextLines,
+    _subscriptions: [Subscription; 2],
+}
 
-        Button::new("git-diff-file-filter")
-            .ghost()
+impl GitControls {
+    fn new(owner: &Entity<CodeView>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let canvas = owner.read(cx).canvas.clone();
+        let context_lines = options::ContextLines::new(owner, window, cx);
+        let owner_subscription = cx.observe(owner, |_, _, cx| cx.notify());
+        let canvas_subscription = cx.observe_in(&canvas, window, |controls, canvas, window, cx| {
+            controls
+                .context_lines
+                .sync(canvas.read(cx).diff_options().context, (window, cx));
+            cx.notify();
+        });
+        Self {
+            owner: owner.downgrade(),
+            context_lines,
+            _subscriptions: [owner_subscription, canvas_subscription],
+        }
+    }
+
+    fn change(&self, action: ChangeAction, cx: &mut App) {
+        if let Some(owner) = self.owner.upgrade() {
+            owner.update(cx, |view, cx| view.change_action(action, cx));
+        }
+    }
+
+    fn switch(
+        (id, label, action): (&'static str, &'static str, fn(bool) -> ChangeAction),
+        (checked, disabled): (bool, bool),
+        cx: &Context<'_, Self>,
+    ) -> Switch {
+        Switch::new(id)
             .small()
-            .flex_shrink_0()
-            .icon(IconName::ListFilter)
-            .label(if only_changed {
-                choices[1].0
-            } else {
-                choices[0].0
-            })
-            .accessibility_label("Filter graph files")
-            .tooltip("Filter graph files")
-            .dropdown_menu(move |menu, _, _| {
-                choices.into_iter().fold(
-                    menu.accessibility_label("Filter graph files"),
-                    |menu, (label, changed)| {
-                        let owner = owner.clone();
-                        menu.item(
-                            PopupMenuItem::new(label)
-                                .checked(changed == only_changed)
-                                .on_click(move |_, _, cx| {
-                                    if let Some(owner) = owner.upgrade() {
-                                        owner.update(cx, |view, cx| {
-                                            view.change_action(
-                                                ChangeAction::OnlyChanged(changed),
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                }),
-                        )
-                    },
+            .checked(checked)
+            .disabled(disabled)
+            .accessibility_label(label)
+            .on_change(cx.listener(move |controls, checked, _, cx| {
+                controls.change(action(*checked), cx);
+            }))
+    }
+
+    fn comparison(&self, view: &CodeView, cx: &Context<'_, Self>) -> Div {
+        let diff_visible = view.canvas.read(cx).diff_visible();
+        let diff = "Diff";
+        let only_changed = "Only changed files";
+        let diff_switch = Self::switch(
+            ("git-diff", diff, ChangeAction::Diff),
+            (diff_visible, false),
+            cx,
+        );
+        let changed_switch = Self::switch(
+            ("git-only-changed", only_changed, ChangeAction::OnlyChanged),
+            (view.changes.only_changed, !view.changes.has_git()),
+            cx,
+        );
+        v_flex()
+            .gap_2()
+            .child(section_title("Comparison", cx))
+            .child(row(diff, diff_switch))
+            .child(row("Compare", view.revision_menu(&self.owner)))
+            .child(row(only_changed, changed_switch))
+            .when(
+                view.history.previewing()
+                    || view.history.live_branch.is_some()
+                    || view.history.snapshot_commit.is_some(),
+                |section| section.child(Self::history_actions(view, cx)),
+            )
+    }
+
+    fn history_actions(view: &CodeView, cx: &Context<'_, Self>) -> Div {
+        let previewing = view.history.previewing();
+        v_flex()
+            .when(
+                previewing || view.history.live_branch.is_some(),
+                |section| {
+                    section.child(
+                        h_flex()
+                            .gap_2()
+                            .when(
+                                previewing && view.history.snapshot_commit.is_none(),
+                                |row| {
+                                    row.child(
+                                        Button::new("git-compare-revisions")
+                                            .small()
+                                            .label("Compare…")
+                                            .on_click(cx.listener(|controls, _, window, cx| {
+                                                if let Some(owner) = controls.owner.upgrade() {
+                                                    owner.update(cx, |view, cx| {
+                                                        view.compare_dialog(window, cx);
+                                                    });
+                                                }
+                                            })),
+                                    )
+                                },
+                            )
+                            .child(
+                                Button::new("git-exit-comparison")
+                                    .small()
+                                    .label("Back to live")
+                                    .on_click(cx.listener(|controls, _, _, cx| {
+                                        if let Some(owner) = controls.owner.upgrade() {
+                                            owner.update(cx, |view, cx| {
+                                                view.history_action(HistoryAction::Exit, cx);
+                                            });
+                                        }
+                                    })),
+                            ),
+                    )
+                },
+            )
+            .when_some(view.history.snapshot_commit.as_ref(), |section, commit| {
+                section.child(
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!(
+                            "Read-only snapshot · {} · {}",
+                            &commit.oid[..7],
+                            commit.subject
+                        )),
                 )
             })
     }
+}
+
+impl Render for GitControls {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let Some(owner) = self.owner.upgrade() else {
+            return v_flex();
+        };
+        let view = owner.read(cx);
+        v_flex()
+            .w_full()
+            .gap_3()
+            .text_sm()
+            .child(self.comparison(view, cx))
+            .child(
+                self.diff_view(view, cx)
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border),
+            )
+    }
+}
+
+fn section_title(label: &'static str, cx: &App) -> Div {
+    div()
+        .text_xs()
+        .font_medium()
+        .text_color(cx.theme().muted_foreground)
+        .child(label)
+}
+
+fn row(label: &'static str, control: impl IntoElement) -> Div {
+    h_flex()
+        .min_w_0()
+        .justify_between()
+        .gap_3()
+        .child(div().flex_shrink_0().child(label))
+        .child(control)
 }

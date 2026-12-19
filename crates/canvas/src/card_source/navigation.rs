@@ -29,7 +29,7 @@ pub(super) fn control_width(zoom: f32, width: Pixels) -> Pixels {
     px(72.0 * zoom).min(width)
 }
 
-pub(super) fn shape(
+pub(in crate::canvas) fn shape(
     (system, font, size): (&WindowTextSystem, &Font, Pixels),
     line: &SourceLine,
     width: Option<Pixels>,

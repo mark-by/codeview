@@ -1,6 +1,8 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
-use codeview_canvas::{BlockPressed, CanvasMode, CanvasTool, CodeRow, NodeDetail, SourceLine};
+use codeview_canvas::{
+    BlockPressed, CanvasMode, CanvasTool, CodeRow, CodeSide, NodeDetail, SourceLine,
+};
 use codeview_graph::NodeId;
 use codeview_lsp::QueryKind;
 use codeview_model::{FileId, SourceLocation};
@@ -13,7 +15,7 @@ use gpui_kit::{
 
 use super::{
     shell::CodeView,
-    symbol_targets::{LineToken, SymbolTarget, line_start_offsets, line_tokens},
+    symbol_targets::{LineToken, SymbolTarget, fragment_targets, line_start_offsets, line_tokens},
 };
 
 impl CodeView {
@@ -26,6 +28,9 @@ impl CodeView {
             return;
         };
         let source = card.source();
+        if source.document() != Some(document) {
+            return;
+        }
         if let Some(block) = source.declaration(event.offset())
             && let Some(target) = SymbolTarget::declaration((file, document), source, block)
         {
@@ -113,13 +118,12 @@ pub(super) fn graph_symbol_targets(
         return Vec::new();
     };
     let view = owner_entity.read(cx);
-    let Some(document) = view.documents.get(file) else {
-        return Vec::new();
-    };
-    let Some(line_offset) = row.line_offset() else {
-        return Vec::new();
-    };
-    let Some(line) = document.get(line_offset..) else {
+    let excerpt = row.excerpt();
+    let (Some(document), Some(line), Some(line_offset)) = (
+        excerpt.document(),
+        excerpt.lines().get(row.index()),
+        row.line_offset(),
+    ) else {
         return Vec::new();
     };
     let fragment = row.fragment_offset();
@@ -128,40 +132,33 @@ pub(super) fn graph_symbol_targets(
         return Vec::new();
     };
     let visible = fragment..end;
-    let Some(text) = line.get(visible.clone()) else {
+    if line.text().get(visible.clone()) != Some(row.source().text()) {
         return Vec::new();
-    };
-    view.symbol_anchors.measure(file, (&row, text));
+    }
+    view.symbol_anchors.measure(file, &row);
     if view.canvas.read(cx).state().tool() != CanvasTool::Select {
         return Vec::new();
     }
-    let Some(base) = line_offset.checked_add(fragment) else {
-        return Vec::new();
-    };
-    line_tokens(file, row.source(), (text, base))
+    fragment_targets(file, (line, line_offset), visible)
         .into_iter()
-        .filter_map(|token| {
-            let target = token.target?;
-            let start = usize::try_from(target.offset().get())
-                .ok()?
-                .checked_sub(base)?;
-            let range = start..start.checked_add(token.text.len())?;
-            if cut_identifier(line, &visible, &range) {
-                return None;
-            }
-            let target = row
-                .excerpt()
+        .filter_map(|(range, target)| {
+            let first = line_offset
+                .saturating_add(fragment)
+                .saturating_add(range.start);
+            let part = (first > target.offset().get() as usize).then_some(fragment);
+            let target = excerpt
                 .declaration(target.offset())
-                .and_then(|block| SymbolTarget::declaration((file, document), row.excerpt(), block))
-                .unwrap_or(target);
+                .and_then(|block| SymbolTarget::declaration((file, document), excerpt, block))
+                .unwrap_or(target)
+                .on_side(row.side())?;
             let selected = view
                 .symbols
                 .state()
                 .selection()
                 .symbols()
                 .iter()
-                .any(|s| s.id().file() == file && s.offset() == target.offset());
-            let mut element = symbol_target(target, owner, cx).size_full();
+                .any(|s| s.id() == target.id() && s.offset() == target.offset());
+            let mut element = symbol_target((target, Some(document), part), owner, cx).size_full();
             if selected {
                 element = element.bg(cx.theme().foreground.opacity(0.52));
             }
@@ -169,20 +166,6 @@ pub(super) fn graph_symbol_targets(
             Some((range, element))
         })
         .collect()
-}
-
-fn cut_identifier(line: &str, visible: &Range<usize>, range: &Range<usize>) -> bool {
-    let identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
-    (range.start == 0
-        && line
-            .get(..visible.start)
-            .and_then(|s| s.chars().next_back())
-            .is_some_and(identifier))
-        || (range.end == visible.len()
-            && line
-                .get(visible.end..)
-                .and_then(|s| s.chars().next())
-                .is_some_and(identifier))
 }
 
 fn render_node_targets(
@@ -232,22 +215,32 @@ fn render_token(token: LineToken, cx: &Context<'_, CodeView>) -> AnyElement {
     let Some(target) = token.target else {
         return div().flex_none().child(token.text).into_any_element();
     };
-    symbol_target(target, &cx.entity().downgrade(), cx)
+    symbol_target((target, None, None), &cx.entity().downgrade(), cx)
         .child(token.text)
         .into_any_element()
 }
 
 fn symbol_target(
-    target: super::symbol_targets::SymbolTarget,
+    (target, document, part): (SymbolTarget, Option<&Arc<str>>, Option<usize>),
     owner: &WeakEntity<CodeView>,
     cx: &App,
 ) -> Stateful<Div> {
-    let id = SharedString::from(format!(
+    let mut id = format!(
         "symbol-target:{}:{}:{}",
         target.id().file().root().as_uuid(),
         target.id().file().path().as_str(),
         target.offset().get()
-    ));
+    );
+    if target.side() == CodeSide::Base {
+        id.push_str(":base");
+    }
+    if let Some(part) = part {
+        id.push(':');
+        id.push_str(&part.to_string());
+    }
+    let id = SharedString::from(id);
+    let click_document = document.cloned();
+    let key_document = click_document.clone();
     let click_target = target.clone();
     let hover_name = target.name().to_owned();
     let key_target = target;
@@ -267,7 +260,9 @@ fn symbol_target(
             // GPUI переносит фокус следующим обработчиком и отменяет выбор фона.
             if click_owner
                 .update(cx, |view, cx| {
-                    view.select_symbol((click_target.clone(), event.modifiers.shift), cx);
+                    if same_document(view, (&click_target, click_document.as_ref()), cx) {
+                        view.select_symbol((click_target.clone(), event.modifiers.shift), cx);
+                    }
                 })
                 .is_err()
             {
@@ -278,16 +273,38 @@ fn symbol_target(
             if event.keystroke.key == "enter"
                 && key_owner
                     .update(cx, |view, cx| {
-                        view.select_symbol(
-                            (key_target.clone(), event.keystroke.modifiers.shift),
-                            cx,
-                        );
+                        if same_document(view, (&key_target, key_document.as_ref()), cx) {
+                            view.select_symbol(
+                                (key_target.clone(), event.keystroke.modifiers.shift),
+                                cx,
+                            );
+                        }
                     })
                     .is_ok()
             {
                 cx.stop_propagation();
             }
         })
+}
+
+fn same_document(
+    view: &CodeView,
+    (target, source): (&SymbolTarget, Option<&Arc<str>>),
+    cx: &App,
+) -> bool {
+    let Some(source) = source else { return true };
+    let file = target.id().file();
+    let current = match target.side() {
+        CodeSide::Current => view.documents.get(file).map(AsRef::as_ref),
+        CodeSide::Base => view
+            .canvas
+            .read(cx)
+            .base_source_excerpt(file)
+            .and_then(|excerpt| excerpt.document())
+            .map(AsRef::as_ref),
+        _ => return false,
+    };
+    current == Some(source.as_ref())
 }
 
 pub(super) fn answer_color(kind: QueryKind, cx: &App) -> Hsla {

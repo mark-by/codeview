@@ -1,4 +1,6 @@
-use codeview_canvas::{CodeBlock, SourceExcerpt, SourceLine, SyntaxRole};
+use std::ops::Range;
+
+use codeview_canvas::{CodeBlock, CodeSide, SourceExcerpt, SourceLine, SyntaxRole};
 use codeview_model::{ByteOffset, FileId, SymbolId};
 
 use crate::app::symbols::SymbolClass;
@@ -8,6 +10,7 @@ pub(super) struct SymbolTarget {
     id: SymbolId,
     offset: ByteOffset,
     class: SymbolClass,
+    side: CodeSide,
 }
 
 impl SymbolTarget {
@@ -35,6 +38,7 @@ impl SymbolTarget {
             id: SymbolId::new(file.clone(), path).ok()?,
             offset: block.name_range().start(),
             class,
+            side: CodeSide::Current,
         })
     }
 
@@ -48,6 +52,21 @@ impl SymbolTarget {
 
     pub(crate) const fn class(&self) -> SymbolClass {
         self.class
+    }
+
+    pub(crate) const fn side(&self) -> CodeSide {
+        self.side
+    }
+
+    pub(crate) fn on_side(mut self, side: CodeSide) -> Option<Self> {
+        if side == CodeSide::Base {
+            let path = std::iter::once("Git base".to_owned())
+                .chain(self.id.path().iter().cloned())
+                .collect();
+            self.id = SymbolId::new(self.id.file().clone(), path).ok()?;
+        }
+        self.side = side;
+        Some(self)
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -97,6 +116,65 @@ pub(super) fn line_start_offsets(source: &str) -> Vec<usize> {
         .collect()
 }
 
+pub(super) fn fragment_targets(
+    file: &FileId,
+    (line, base): (&SourceLine, usize),
+    visible: Range<usize>,
+) -> Vec<(Range<usize>, SymbolTarget)> {
+    let mut result = Vec::new();
+    let mut span_start = 0_usize;
+    for span in line.spans() {
+        let text = span.text();
+        let start = span_start;
+        span_start = span_start.saturating_add(text.len());
+        if start >= visible.end {
+            break;
+        }
+        if span_start <= visible.start || span.role() != SyntaxRole::Plain {
+            continue;
+        }
+        let inside =
+            visible.start.saturating_sub(start)..visible.end.saturating_sub(start).min(text.len());
+        let Some((offset, fragment)) = identifier_fragment(text, inside) else {
+            continue;
+        };
+        for (index, name) in split_identifiers(fragment) {
+            let at = start.saturating_add(offset).saturating_add(index);
+            let absolute = base.saturating_add(at);
+            let Some(target) = make_target(file, (name, absolute), (line.text(), base)) else {
+                continue;
+            };
+            let left = at.max(visible.start);
+            let right = at.saturating_add(name.len()).min(visible.end);
+            if left < right {
+                let start = left.saturating_sub(visible.start);
+                let end = right.saturating_sub(visible.start);
+                result.push((start..end, target));
+            }
+        }
+    }
+    result
+}
+
+fn identifier_fragment(text: &str, visible: Range<usize>) -> Option<(usize, &str)> {
+    let start = text
+        .get(..visible.start)?
+        .chars()
+        .rev()
+        .take_while(|character| is_continue(*character))
+        .fold(visible.start, |offset, character| {
+            offset.saturating_sub(character.len_utf8())
+        });
+    let end = text
+        .get(visible.end..)?
+        .chars()
+        .take_while(|character| is_continue(*character))
+        .fold(visible.end, |offset, character| {
+            offset.saturating_add(character.len_utf8())
+        });
+    Some((start, text.get(start..end)?))
+}
+
 fn split_identifiers(text: &str) -> Vec<(usize, &str)> {
     let mut result = Vec::new();
     let mut start = None;
@@ -142,6 +220,7 @@ fn make_target(
         id,
         offset: ByteOffset::new(u32::try_from(offset).ok()?),
         class,
+        side: CodeSide::Current,
     })
 }
 

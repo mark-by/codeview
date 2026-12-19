@@ -1,28 +1,62 @@
 use codeview_canvas::DiffMode;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Selectable as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonGroup, ButtonVariants as _},
-    h_flex,
+    Disableable as _, Selectable as _, Sizable as _,
+    button::{Button, ButtonGroup},
     input::{InputEvent, InputState, NumberInput},
-    popover::{Popover, PopoverState},
-    switch::Switch,
     v_flex,
 };
 use gpui_kit::{
-    Anchor, App, AppContext, Context, Div, Entity, IntoElement, ParentElement, SharedString,
-    Styled, WeakEntity, Window, div,
+    App, AppContext, Context, Div, Entity, InteractiveElement as _, ParentElement, SharedString,
+    Styled, Subscription, TestSupportExt as _, Window, div,
 };
 
-use super::{ChangeAction, CodeView};
+use super::{ChangeAction, CodeView, GitControls, row};
 use crate::app::commands::AppCommand;
 
-impl CodeView {
-    pub(super) fn diff_modes(&self, cx: &Context<'_, Self>) -> ButtonGroup {
-        let current = self.canvas.read(cx).diff_options().mode;
+impl GitControls {
+    pub(super) fn diff_view(&self, view: &CodeView, cx: &Context<'_, Self>) -> Div {
+        let canvas = view.canvas.read(cx);
+        let options = canvas.diff_options();
+        let visible = canvas.diff_visible();
+        let highlight = "Highlight changes";
+        let collapse = "Collapse unchanged";
+        let highlight_switch = Self::switch(
+            ("git-diff-highlight", highlight, ChangeAction::Highlight),
+            (options.highlight, !visible),
+            cx,
+        );
+        let collapse_switch = Self::switch(
+            ("git-diff-collapse", collapse, ChangeAction::Collapse),
+            (options.collapse, !visible),
+            cx,
+        );
+        let collapse_tooltip: SharedString = view
+            .shortcuts
+            .keycap(AppCommand::ToggleContext)
+            .map_or_else(
+                || "Toggle context".into(),
+                |key| format!("Toggle context ({key})").into(),
+            );
+        v_flex()
+            .gap_2()
+            .child(super::section_title("Diff view", cx))
+            .child(row(
+                "Mode",
+                Self::diff_modes(view, (options.mode, visible), cx),
+            ))
+            .child(row(highlight, highlight_switch))
+            .child(row(collapse, collapse_switch.tooltip(collapse_tooltip)))
+            .child(row("Context lines", self.context_lines.control(visible)))
+    }
+
+    fn diff_modes(
+        view: &CodeView,
+        (current, visible): (DiffMode, bool),
+        cx: &Context<'_, Self>,
+    ) -> ButtonGroup {
         let keys = [
-            self.shortcuts.keycap(AppCommand::NextDiffMode),
-            self.shortcuts.keycap(AppCommand::PreviousDiffMode),
+            view.shortcuts.keycap(AppCommand::NextDiffMode),
+            view.shortcuts.keycap(AppCommand::PreviousDiffMode),
         ];
         let tooltip: SharedString = keys
             .into_iter()
@@ -40,115 +74,29 @@ impl CodeView {
             .small()
             .outline()
             .flex_shrink_0()
+            .disabled(!visible)
             .children(modes.map(|(mode, id, label)| {
                 Button::new(id)
                     .label(label)
                     .selected(mode == current)
                     .tooltip(tooltip.clone())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.change_action(ChangeAction::Mode(mode), cx);
+                    .on_click(cx.listener(move |controls, _, _, cx| {
+                        controls.change(ChangeAction::Mode(mode), cx);
                     }))
             }))
     }
-
-    pub(super) fn diff_options_popover(cx: &Context<'_, Self>) -> Popover {
-        let owner = cx.weak_entity();
-        Popover::new("git-diff-options-popover")
-            .anchor(Anchor::TopRight)
-            .trigger(
-                Button::new("git-diff-options")
-                    .ghost()
-                    .small()
-                    .icon(IconName::SlidersHorizontal)
-                    .accessibility_label("Diff options")
-                    .tooltip("Diff options"),
-            )
-            .content(move |_, window, cx| {
-                owner.upgrade().map_or_else(
-                    || div().into_any_element(),
-                    |owner| diff_options_content(&owner, window, cx).into_any_element(),
-                )
-            })
-    }
 }
 
-fn diff_options_content(
-    owner: &Entity<CodeView>,
-    window: &mut Window,
-    cx: &mut Context<'_, PopoverState>,
-) -> Div {
-    let view = owner.read(cx);
-    let options = view.canvas.read(cx).diff_options();
-    let highlight = options.highlight;
-    let collapse = options.collapse;
-    let lines = options.context;
-    let collapse_tooltip: SharedString = view
-        .shortcuts
-        .keycap(AppCommand::ToggleContext)
-        .map_or_else(
-            || "Toggle context".into(),
-            |key| format!("Toggle context ({key})").into(),
-        );
-    let highlight_owner = owner.downgrade();
-    let collapse_owner = owner.downgrade();
-    let input = context_input((owner.downgrade(), lines), window, cx);
-
-    v_flex()
-        .gap_3()
-        .text_sm()
-        .child(div().font_semibold().child("Diff options"))
-        .child(option_row(
-            "Highlight changes",
-            Switch::new("git-diff-highlight")
-                .small()
-                .checked(highlight)
-                .accessibility_label("Highlight changes")
-                .on_change(move |checked, _, cx| {
-                    if let Some(owner) = highlight_owner.upgrade() {
-                        owner.update(cx, |view, cx| {
-                            view.change_action(ChangeAction::Highlight(*checked), cx);
-                        });
-                    }
-                }),
-        ))
-        .child(option_row(
-            "Collapse unchanged",
-            Switch::new("git-diff-collapse")
-                .small()
-                .checked(collapse)
-                .accessibility_label("Collapse unchanged")
-                .tooltip(collapse_tooltip)
-                .on_change(move |checked, _, cx| {
-                    if let Some(owner) = collapse_owner.upgrade() {
-                        owner.update(cx, |view, cx| {
-                            view.change_action(ChangeAction::Collapse(*checked), cx);
-                        });
-                    }
-                }),
-        ))
-        .child(option_row(
-            "Context lines",
-            NumberInput::new(&input)
-                .small()
-                .w_24()
-                .accessibility_label("Context lines"),
-        ))
+pub(super) struct ContextLines {
+    input: Entity<InputState>,
+    last_committed: usize,
+    _subscription: Subscription,
 }
 
-fn option_row(label: &'static str, control: impl IntoElement) -> Div {
-    h_flex()
-        .justify_between()
-        .gap_4()
-        .child(label)
-        .child(control)
-}
-
-fn context_input(
-    (owner, lines): (WeakEntity<CodeView>, usize),
-    window: &mut Window,
-    cx: &mut App,
-) -> Entity<InputState> {
-    let state = window.use_keyed_state("git-diff-context", cx, |window, cx| {
+impl ContextLines {
+    pub(super) fn new(owner: &Entity<CodeView>, window: &mut Window, cx: &mut App) -> Self {
+        let lines = owner.read(cx).canvas.read(cx).diff_options().context;
+        let owner = owner.downgrade();
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(lines.to_string())
@@ -176,7 +124,31 @@ fn context_input(
                 InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
             }
         });
-        (input, subscription)
-    });
-    state.read(cx).0.clone()
+        Self {
+            input,
+            last_committed: lines,
+            _subscription: subscription,
+        }
+    }
+
+    pub(super) fn sync(&mut self, live: usize, (window, cx): (&mut Window, &mut App)) {
+        if self.last_committed != live {
+            self.last_committed = live;
+            if self.input.read(cx).value().parse::<usize>() != Ok(live) {
+                self.input.update(cx, |input, cx| {
+                    input.set_value(live.to_string(), window, cx);
+                });
+            }
+        }
+    }
+
+    fn control(&self, visible: bool) -> impl gpui_kit::IntoElement {
+        div().id("git-diff-context").test_support().child(
+            NumberInput::new(&self.input)
+                .small()
+                .w_24()
+                .disabled(!visible)
+                .accessibility_label("Context lines"),
+        )
+    }
 }

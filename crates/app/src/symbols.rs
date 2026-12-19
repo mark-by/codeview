@@ -3,12 +3,15 @@ use std::{
     sync::Arc,
 };
 
+use codeview_canvas::CodeSide;
 use codeview_lsp::{QueryKind, QueryOutcome};
-use codeview_model::{ByteOffset, FileId, QueryId, SymbolId};
+use codeview_model::{QueryId, SymbolId};
 use codeview_symbols::{
     AnswerReceipt, QueryRevisions, SelectedSymbol, SelectionChange, SelectionMode, SymbolsState,
 };
 use tokio_util::sync::CancellationToken;
+
+use super::symbol_selection::AnswerScope;
 
 pub(super) const QUERY_KINDS: [QueryKind; 8] = [
     QueryKind::Definition,
@@ -46,6 +49,8 @@ struct ActiveSelection {
     class: SymbolClass,
     generation: u64,
     preparing: bool,
+    side: CodeSide,
+    scope: Option<AnswerScope>,
 }
 
 #[derive(Debug, Default)]
@@ -80,6 +85,8 @@ impl SymbolController {
                         class,
                         generation: self.generation,
                         preparing: false,
+                        side: CodeSide::Current,
+                        scope: None,
                     },
                 );
             }
@@ -87,6 +94,32 @@ impl SymbolController {
             _ => tracing::warn!("unknown symbol selection change"),
         }
         change
+    }
+
+    pub(crate) fn set_side(&mut self, id: &SymbolId, side: CodeSide) {
+        if let Some(selection) = self.active.get_mut(id) {
+            selection.side = side;
+        }
+    }
+
+    pub(crate) fn side(&self, id: &SymbolId) -> CodeSide {
+        self.active
+            .get(id)
+            .map_or(CodeSide::Current, |selection| selection.side)
+    }
+
+    pub(crate) fn set_scope(&mut self, id: &SymbolId, scope: AnswerScope) {
+        if let Some(selection) = self.active.get_mut(id) {
+            selection.scope = Some(scope);
+        }
+    }
+
+    pub(crate) fn scope(&self, id: &SymbolId) -> Option<&AnswerScope> {
+        self.active.get(id)?.scope.as_ref()
+    }
+
+    pub(crate) fn is_base(&self, id: &SymbolId) -> bool {
+        self.side(id) == CodeSide::Base
     }
 
     pub(crate) fn begin_queries(
@@ -212,15 +245,9 @@ impl SymbolController {
         self.card_dismissed = true;
     }
 
-    pub(crate) fn focus_answer(&mut self, position: (&FileId, ByteOffset), kind: QueryKind) {
-        if let Some(symbol) = self
-            .state
-            .selection()
-            .symbols()
-            .iter()
-            .find(|symbol| (symbol.id().file(), symbol.offset()) == position)
-        {
-            self.focus = Some((symbol.id().clone(), kind));
+    pub(crate) fn focus_answer(&mut self, symbol: &SymbolId, kind: QueryKind) {
+        if self.state.selection().get(symbol).is_some() {
+            self.focus = Some((symbol.clone(), kind));
             self.card_dismissed = false;
         }
     }

@@ -47,7 +47,7 @@ fn unified_maps_working_bytes_after_deletions_and_tab_wrap() {
             else {
                 panic!("ожидалась одна колонка");
             };
-            (cell.old, cell.new, cell.kind, cell.text.as_ref())
+            (cell.old, cell.new, cell.kind, cell.text())
         })
         .collect();
     assert_eq!(
@@ -200,20 +200,20 @@ fn insertion_does_not_shift_the_text_of_a_later_deletion() {
 
     // Assert: текст и номер удаления должны принадлежать одной строке HEAD.
     let removed = diff.rows().get(3);
-    assert_eq!(
+    assert!(matches!(
         removed,
-        Some(&DiffRow::Code {
+        Some(DiffRow::Code {
             left: None,
-            right: Some(DiffCell {
+            right: Some(cell @ DiffCell {
                 old: Some(2),
                 new: None,
                 kind: DiffKind::Removed,
-                text: Arc::from("removed"),
                 offset: 0,
                 continued: false,
+                ..
             })
-        })
-    );
+        }) if cell.text() == "removed"
+    ));
     assert_eq!(diff.display_row(3), Some(4));
 }
 
@@ -248,8 +248,8 @@ fn split_leaves_the_missing_version_empty() {
         let [DiffRow::Heading, DiffRow::Code { left, right }] = diff.rows() else {
             panic!("ожидалась одна строка под заголовком");
         };
-        assert_eq!(left.as_ref().map(|cell| cell.text.as_ref()), old);
-        assert_eq!(right.as_ref().map(|cell| cell.text.as_ref()), new);
+        assert_eq!(left.as_ref().map(DiffCell::text), old);
+        assert_eq!(right.as_ref().map(DiffCell::text), new);
     }
 }
 

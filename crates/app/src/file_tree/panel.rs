@@ -329,7 +329,9 @@ impl CodeView {
             CanvasContextTarget::Folder(folder) => {
                 selected.is_node_selected(&codeview_graph::NodeId::Folder(folder.clone()))
             }
-            CanvasContextTarget::Background | CanvasContextTarget::Symbol { .. } => false,
+            CanvasContextTarget::Background
+            | CanvasContextTarget::Symbol { .. }
+            | CanvasContextTarget::BaseSymbol { .. } => false,
             unknown => {
                 tracing::warn!(?unknown, "Неизвестная цель строки дерева");
                 false
@@ -346,7 +348,7 @@ impl CodeView {
                 let path = codeview_search::FolderId::new(folder.root(), folder.path().clone());
                 self.navigate_path(&PathId::Folder(path), cx);
             }
-            CanvasContextTarget::Symbol { .. } => {}
+            CanvasContextTarget::Symbol { .. } | CanvasContextTarget::BaseSymbol { .. } => {}
             unknown => {
                 self.error = Some(format!("Неизвестная цель строки дерева: {unknown:?}").into());
                 cx.notify();

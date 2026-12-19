@@ -212,11 +212,45 @@ impl FilterSet {
     }
 }
 
+/// Режимы Unified и Split всегда показывают подсветку изменений.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DiffStyle {
+    /// Рабочая версия без подсветки изменений.
+    Plain,
+    /// Рабочая версия с подсветкой изменений.
+    #[default]
+    Changes,
+    /// Обе версии в одной колонке.
+    Unified,
+    /// Версии в соседних колонках.
+    Split,
+}
+
+/// Параметры сравнения без временных раскрытий отдельных блоков.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ComparisonSettings {
+    /// Показывать сравнение.
+    pub visible: bool,
+    /// Скрывать неизменённые файлы независимо от видимости сравнения.
+    pub only_changed: bool,
+    /// Расположение версий и подсветка изменений.
+    pub style: DiffStyle,
+    /// Сворачивать строки за пределами контекста.
+    pub collapse: bool,
+    /// Число соседних строк или штатное значение холста.
+    pub context: Option<usize>,
+}
+
 /// Раздельные display-only и layout-affecting фильтры.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceFilters {
     display: FilterSet,
     layout: FilterSet,
+    /// Параметры сравнения в основной папке.
+    #[serde(default)]
+    pub comparison: ComparisonSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ordinary_edge_limit: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

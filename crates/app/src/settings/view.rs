@@ -123,16 +123,32 @@ impl SettingsView {
     }
 
     fn navigation(&self, narrow: bool, cx: &Context<'_, Self>) -> Div {
+        let groups: [(&str, &str, &[Section]); 2] = [
+            (
+                "settings-project",
+                "This project",
+                &[Section::Graph, Section::Indexing],
+            ),
+            (
+                "settings-global",
+                "All projects",
+                &[
+                    Section::Appearance,
+                    Section::LanguageServers,
+                    Section::Shortcuts,
+                    Section::Agent,
+                    Section::Updates,
+                ],
+            ),
+        ];
         v_flex()
-            .gap_1()
+            .gap_4()
+            .p_3()
             .bg(cx.theme().sidebar)
             .when(narrow, |navigation| {
                 navigation
-                    .flex_row()
-                    .flex_wrap()
                     .w_full()
                     .gap_2()
-                    .p_3()
                     .border_b_1()
                     .border_color(cx.theme().border)
             })
@@ -141,23 +157,33 @@ impl SettingsView {
                     .w(rems(13.))
                     .h_full()
                     .flex_shrink_0()
-                    .p_3()
                     .border_r_1()
                     .border_color(cx.theme().border)
             })
-            .children(
-                [
-                    Section::Graph,
-                    Section::LanguageServers,
-                    Section::Indexing,
-                    Section::Appearance,
-                    Section::Shortcuts,
-                    Section::Agent,
-                    Section::Updates,
-                ]
-                .into_iter()
-                .map(|section| self.navigation_button((section, narrow), cx)),
-            )
+            .children(groups.into_iter().map(|(id, label, sections)| {
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id(id)
+                            .test_support()
+                            .px_2()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(label),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .when(narrow, |buttons| buttons.flex_row().flex_wrap())
+                            .children(
+                                sections
+                                    .iter()
+                                    .map(|&section| self.navigation_button((section, narrow), cx)),
+                            ),
+                    )
+            }))
     }
 
     fn navigation_button(

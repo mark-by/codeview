@@ -96,6 +96,7 @@ impl ServerEditor {
         match detail.choice {
             Choice::Detected => {
                 let path = detail.detected.clone();
+                let ready = language != Language::CSharp || detail.sdk.is_some();
                 v_flex()
                     .gap_2()
                     .children(info.error.as_ref().map(|error| {
@@ -107,7 +108,7 @@ impl ServerEditor {
                             Button::new("language-server-use")
                                 .small()
                                 .primary()
-                                .disabled(busy || path.is_none())
+                                .disabled(busy || path.is_none() || !ready)
                                 .label(if busy {
                                     "Verifying…"
                                 } else if info.error.is_some() {
@@ -140,7 +141,9 @@ impl ServerEditor {
                             .small()
                             .primary()
                             .label("Install")
-                            .disabled(busy)
+                            .disabled(
+                                busy || (language == Language::CSharp && detail.sdk.is_none()),
+                            )
                             .on_click(cx.listener(move |editor, _, _, cx| {
                                 editor.dispatch(ServerAction::Install(package), cx);
                             })),
@@ -163,7 +166,7 @@ impl ServerEditor {
                         } else {
                             "Verify"
                         },
-                        busy,
+                        busy || (language == Language::CSharp && detail.sdk.is_none()),
                     ),
                     cx,
                 ))),

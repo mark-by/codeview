@@ -26,6 +26,10 @@ tracing.workspace = true
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 
+[[test]]
+name = "diff_syntax"
+harness = false
+
 [[bench]]
 name = "viewport_prepare"
 harness = false

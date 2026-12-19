@@ -4,7 +4,7 @@ use std::{
     rc::Rc,
 };
 
-use codeview_canvas::{CanvasRect, CanvasView, CodeRow};
+use codeview_canvas::{CanvasRect, CanvasView, CodeRow, CodeSide};
 use codeview_lsp::QueryKind;
 use codeview_model::{ByteOffset, FileId, SourceLocation, TextRange};
 use codeview_symbols::{AnswerLocation, SelectedSymbol};
@@ -13,30 +13,33 @@ use gpui_kit::{
     fill, point, px, size,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Endpoint<'a> {
     pub(super) file: &'a FileId,
     pub(super) range: TextRange,
+    pub(super) side: CodeSide,
 }
 
 impl<'a> Endpoint<'a> {
-    pub(super) fn selected(symbol: &'a SelectedSymbol) -> Option<Self> {
+    pub(super) fn selected((symbol, side): (&'a SelectedSymbol, CodeSide)) -> Option<Self> {
         let start = symbol.offset();
         let len = u32::try_from(symbol.id().path().last()?.len()).ok()?;
         let end = ByteOffset::new(start.get().checked_add(len)?);
         Some(Self {
             file: symbol.id().file(),
             range: TextRange::new(start, end).ok()?,
+            side,
         })
     }
 
-    const fn workspace(location: &'a SourceLocation) -> Option<Self> {
+    const fn workspace((location, side): (&'a SourceLocation, CodeSide)) -> Option<Self> {
         let SourceLocation::Workspace(local) = location else {
             return None;
         };
         Some(Self {
             file: local.file(),
             range: local.range(),
+            side,
         })
     }
 }
@@ -67,9 +70,17 @@ impl Anchor {
 
 #[derive(Default)]
 struct Frame {
-    files: HashMap<FileId, BTreeMap<usize, usize>>,
+    files: HashMap<FileId, [BTreeMap<usize, usize>; 2]>,
     anchors: Vec<Anchor>,
     links: Vec<Link>,
+}
+
+const fn pane(side: CodeSide) -> Option<usize> {
+    match side {
+        CodeSide::Current => Some(0),
+        CodeSide::Base => Some(1),
+        _ => None,
+    }
 }
 
 // Слой регистрирует диапазоны в render, карточки уточняют их в prepaint.
@@ -86,10 +97,9 @@ impl Anchors {
         };
         let frame = frame.borrow();
         let start = |id| {
-            frame
-                .anchors
-                .get(id)
-                .map(|a: &Anchor| a.range.start().get())
+            let anchor: &Anchor = frame.anchors.get(id)?;
+            anchor.bounds(Point::default())?;
+            Some(anchor.range.start().get())
         };
         frame
             .links
@@ -102,42 +112,50 @@ impl Anchors {
         self.0.borrow_mut().take();
     }
 
-    pub(crate) fn measure(&self, file: &FileId, (row, text): (&CodeRow<'_>, &str)) {
+    pub(crate) fn measure(&self, file: &FileId, row: &CodeRow<'_>) {
         let active = self.0.borrow();
         let Some(frame) = active.as_ref() else { return };
-        let Some(line) = row.line_offset() else {
-            return;
-        };
+        let mut frame = frame.borrow_mut();
+        if let Some(line) = row.line_offset() {
+            frame.measure((file, row.side()), (row, line));
+        }
+        if let Some(line) = row.base_line_offset() {
+            frame.measure((file, CodeSide::Base), (row, line));
+        }
+    }
+}
+
+impl Frame {
+    fn measure(&mut self, (file, side): (&FileId, CodeSide), (row, line): (&CodeRow<'_>, usize)) {
         let Some(start) = line.checked_add(row.fragment_offset()) else {
             return;
         };
+        let text = row.source().text();
         let Some(end) = start.checked_add(text.len()) else {
             return;
         };
-        let mut frame = frame.borrow_mut();
-        let Frame { files, anchors, .. } = &mut *frame;
-        let Some(offsets) = files.get(file) else {
+        let Self { files, anchors, .. } = self;
+        let Some(offsets) = pane(side).and_then(|side| files.get(file)?.get(side)) else {
             return;
         };
-        // Проекция по колонкам относится к первой странице длинной строки.
-        // После переключения её имена больше не совпадают с видимым текстом.
-        for &id in offsets.range(line..start).map(|(_, id)| id) {
-            if let Some(anchor) = anchors.get_mut(id) {
-                anchor.projected = None;
-                anchor.measured = None;
-            }
-        }
-        for (&byte, &id) in offsets.range(start..end) {
+        for (&byte, &id) in offsets.range(line..end) {
             let Some(anchor) = anchors.get_mut(id) else {
                 continue;
             };
+            if byte < start {
+                if anchor.measured.is_some() {
+                    continue;
+                }
+                // Используем видимое продолжение имени, если его начало вне кадра.
+                anchor.projected = None;
+            }
             let local = byte.saturating_sub(start)
                 ..(anchor.range.end().get() as usize)
                     .saturating_sub(start)
                     .min(text.len());
-            anchor.measured = text
-                .get(local.clone())
-                .and_then(|_| row.glyph_bounds(local));
+            if !local.is_empty() && text.get(local.clone()).is_some() {
+                anchor.measured = row.glyph_bounds(local);
+            }
         }
     }
 }
@@ -164,10 +182,15 @@ impl<'a> Routes<'a> {
         (selected, entry): (Endpoint<'_>, &AnswerLocation),
         (kind, color): (QueryKind, Hsla),
     ) {
-        let destination = Endpoint::workspace(entry.location());
+        let side = selected.side;
+        let destination = Endpoint::workspace((entry.location(), side));
         if matches!(kind, QueryKind::Callers | QueryKind::Callees) && !entry.call_sites().is_empty()
         {
-            for site in entry.call_sites().iter().filter_map(Endpoint::workspace) {
+            for site in entry
+                .call_sites()
+                .iter()
+                .filter_map(|location| Endpoint::workspace((location, side)))
+            {
                 if kind == QueryKind::Callers {
                     self.connect((selected, site), (kind, color));
                 } else if let Some(callee) = destination {
@@ -227,20 +250,20 @@ impl<'a> Routes<'a> {
     }
 
     fn anchor(&mut self, endpoint: Endpoint<'_>) -> Option<usize> {
+        let side = pane(endpoint.side)?;
         let byte = endpoint.range.start().get() as usize;
         if let Some(id) = self
             .frame
             .files
             .get(endpoint.file)
-            .and_then(|map| map.get(&byte))
+            .and_then(|panes| panes.get(side)?.get(&byte))
         {
             return Some(*id);
         }
-        let card = self.view.code_card(endpoint.file)?;
-        let projected = card.token(endpoint.range, self.column);
-        if projected.is_none() && card.at(endpoint.range.start()).is_none() {
-            return None;
-        }
+        let (_, projected) = self.view.symbol_anchor(
+            (endpoint.file, endpoint.side),
+            (endpoint.range, self.column),
+        )?;
         let id = self.frame.anchors.len();
         self.frame.anchors.push(Anchor {
             projected,
@@ -252,6 +275,7 @@ impl<'a> Routes<'a> {
             .files
             .entry(endpoint.file.clone())
             .or_default()
+            .get_mut(side)?
             .insert(byte, id);
         Some(id)
     }

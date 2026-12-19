@@ -5,8 +5,8 @@ use codeview_model::{FileId, Location};
 use gpui_kit::{Context, component::ActiveTheme, font, px};
 
 use crate::canvas::{
-    CanvasDelta, CanvasMode, CanvasRect, CanvasScene, CanvasView, CodeCard, SourceExcerpt,
-    camera::FitArea, card_source, scene::folders,
+    CanvasDelta, CanvasMode, CanvasRect, CanvasScene, CanvasView, CodeCard, CodeSide, DiffMode,
+    SourceExcerpt, camera::FitArea, card_source, scene::folders,
 };
 
 #[cfg(test)]
@@ -21,6 +21,8 @@ pub(super) struct Navigation {
 #[derive(Clone, Copy)]
 enum Framing {
     Search,
+    Answer,
+    BaseAnswer,
     Lines { fit: bool },
     Symbol { fit: bool },
 }
@@ -71,9 +73,12 @@ impl CanvasView {
             highlight: None,
             framing,
         });
-        self.state
-            .selection_mut()
-            .replace_file(location.file().clone());
+        let selection = self.state.selection_mut();
+        if matches!(framing, Framing::Answer | Framing::BaseAnswer) {
+            selection.replace_file_preserving_symbols(location.file().clone());
+        } else {
+            selection.replace_file(location.file().clone());
+        }
     }
 
     /// Центрирует строку по вертикали. По горизонтали показывает весь файл, если он помещается.
@@ -81,10 +86,60 @@ impl CanvasView {
         self.navigate((location, Framing::Search), cx);
     }
 
+    /// Показывает место из ответа LSP и сохраняет выделение символов.
+    pub fn reveal_answer_location(&mut self, location: &Location, cx: &mut Context<'_, Self>) {
+        self.navigate((location, Framing::Answer), cx);
+    }
+
+    /// Показывает место из ответа для базовой версии. При необходимости раскрывает промежуток.
+    pub fn reveal_base_answer_location(
+        &mut self,
+        location: &Location,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        self.clear_navigation_highlight(cx);
+        if self.mode() != CanvasMode::Graph {
+            return false;
+        }
+        if !self.diff_visible() || self.diff_options().mode == DiffMode::Changes {
+            self.defer_navigation(location, Framing::BaseAnswer);
+            let mut options = self.diff_options().clone();
+            if options.mode == DiffMode::Changes {
+                options.mode = DiffMode::Unified;
+                self.set_diff_options(options, cx);
+            }
+            self.set_diff_visible(true, cx);
+            return true;
+        }
+        self.navigate_base(location, cx).is_some()
+    }
+
+    fn navigate_base(&mut self, location: &Location, cx: &mut Context<'_, Self>) -> Option<()> {
+        let file = location.file();
+        let scene = self.scene.as_ref()?;
+        let rows = scene.diff_rows(file)?;
+        let source = rows.base().or_else(|| scene.source(file))?;
+        let (highlight, _) = Highlight::resolve(source, location)?;
+        if let Some(start) = rows.base_gap(highlight.row) {
+            self.defer_navigation(location, Framing::BaseAnswer);
+            self.expand_diff_gap((file.clone(), start), cx);
+            return Some(());
+        }
+        self.select_navigation_file((file, true), cx);
+        self.frame_search((location, highlight, CodeSide::Base), cx)?;
+        self.navigation = Some(Navigation {
+            location: location.clone(),
+            highlight: Some(highlight),
+            framing: Framing::BaseAnswer,
+        });
+        self.refresh(cx);
+        Some(())
+    }
+
     /// Центрирует карточку файла из заметки или вписывает её в видимую область.
     pub fn reveal_note_file(&mut self, (file, fit): (&FileId, bool), cx: &mut Context<'_, Self>) {
         self.navigation = None;
-        self.select_navigation_file(file, cx);
+        self.select_navigation_file((file, false), cx);
         if let Some(bounds) = self.note_file_anchor(file) {
             self.frame_note(bounds, fit);
             self.refresh(cx);
@@ -109,13 +164,20 @@ impl CanvasView {
         self.navigate((location, Framing::Symbol { fit }), cx);
     }
 
-    fn select_navigation_file(&mut self, file: &FileId, cx: &mut Context<'_, Self>) {
+    fn select_navigation_file(
+        &mut self,
+        (file, keep_symbols): (&FileId, bool),
+        cx: &mut Context<'_, Self>,
+    ) {
         for folder in folders(file) {
             self.state.expansion_mut().expand(folder);
         }
-        self.state
-            .selection_mut()
-            .replace_node(NodeId::File(file.clone()));
+        let selection = self.state.selection_mut();
+        if keep_symbols {
+            selection.replace_file_preserving_symbols(file.clone());
+        } else {
+            selection.replace_node(NodeId::File(file.clone()));
+        }
         self.refresh(cx);
     }
 
@@ -173,13 +235,17 @@ impl CanvasView {
             self.expand_diff_gap((file.clone(), start), cx);
             return;
         }
-        self.select_navigation_file(file, cx);
+        self.select_navigation_file((file, matches!(framing, Framing::Answer)), cx);
         match framing {
-            Framing::Search => {
-                if self.frame_search((location, highlight), cx).is_none() {
+            Framing::Search | Framing::Answer => {
+                if self
+                    .frame_search((location, highlight, CodeSide::Current), cx)
+                    .is_none()
+                {
                     return;
                 }
             }
+            Framing::BaseAnswer => return,
             Framing::Lines { fit } => {
                 let Some(card) = self.code_card(file) else {
                     return;
@@ -203,17 +269,23 @@ impl CanvasView {
 
     fn frame_search(
         &mut self,
-        (location, highlight): (&Location, Highlight),
+        (location, highlight, side): (&Location, Highlight, CodeSide),
         cx: &Context<'_, Self>,
     ) -> Option<()> {
         let file = location.file();
         let node = NodeId::File(file.clone());
         let scene = self.scene.as_ref()?;
         let bounds = CanvasRect::from_world(scene.node(&node)?);
-        let source = scene.source(file)?;
+        let source = match side {
+            CodeSide::Current => scene.source(file)?,
+            CodeSide::Base => scene.diff_source(file)?.as_ref(),
+        };
         let diff = scene.diff_rows(file);
         let card = CodeCard::new(source, bounds, 1.).with_diff(diff, scene.diff_mode());
-        let row = card.at(location.range().start())?;
+        let row = match side {
+            CodeSide::Current => card.at(location.range().start())?,
+            CodeSide::Base => card.base_token(location.range(), 1.)?.0,
+        };
         let camera = self.state.camera_mut();
         camera.fit_in(row, FitArea::new(self.viewport, self.workspace_file_width));
         let readable = f32::from(crate::canvas::node::SOURCE_GLYPH_THRESHOLD)
@@ -227,12 +299,19 @@ impl CanvasView {
             let span = if diff.is_some() {
                 let system = cx.text_system();
                 let font = font(cx.theme().mono_font_family.clone());
-                let size = px(f32::from(cx.theme().mono_font_size) * zoom);
-                let column = card_source::glyph_width(system, (&font, size), '0');
-                CodeCard::new(source, screen, zoom)
-                    .with_diff(diff, scene.diff_mode())
-                    .token(location.range(), f32::from(column))
-                    .map(|token| token.origin().x()..token.right())
+                let font_size = px(f32::from(cx.theme().mono_font_size) * zoom);
+                let column = card_source::glyph_width(system, (&font, font_size), '0');
+                let screen_card =
+                    CodeCard::new(source, screen, zoom).with_diff(diff, scene.diff_mode());
+                let column = f32::from(column);
+                let range = location.range();
+                let token = match side {
+                    CodeSide::Current => screen_card.token(range, column),
+                    CodeSide::Base => screen_card
+                        .base_token(range, column)
+                        .and_then(|(_, token)| token),
+                };
+                token.map(|token| token.origin().x()..token.right())
             } else {
                 card_source::match_span((source, highlight), (row.to_screen(camera), zoom), cx)
             };
@@ -258,9 +337,21 @@ impl CanvasView {
     }
 
     pub(super) fn highlight_for(&self, node: &NodeId) -> Option<Highlight> {
+        self.diff_highlight_for(node)
+            .and_then(|(side, highlight)| (side == CodeSide::Current).then_some(highlight))
+    }
+
+    pub(super) fn diff_highlight_for(&self, node: &NodeId) -> Option<(CodeSide, Highlight)> {
         let nav = self.navigation.as_ref()?;
         match node {
-            NodeId::File(file) if nav.location.file() == file => nav.highlight,
+            NodeId::File(file) if nav.location.file() == file => {
+                let side = if matches!(nav.framing, Framing::BaseAnswer) {
+                    CodeSide::Base
+                } else {
+                    CodeSide::Current
+                };
+                Some((side, nav.highlight?))
+            }
             _ => None,
         }
     }
@@ -274,13 +365,26 @@ impl CanvasView {
             return false;
         };
         let location = nav.location.clone();
-        self.navigate((&location, nav.framing), cx);
+        let framing = nav.framing;
+        if matches!(framing, Framing::BaseAnswer) {
+            self.navigation = None;
+            return self.navigate_base(&location, cx).is_some();
+        }
+        self.navigate((&location, framing), cx);
         self.navigation.is_some()
     }
 
     pub(crate) fn publish_scene(&mut self, scene: CanvasScene, cx: &mut Context<'_, Self>) {
         let same_revision = scene.revision.is_some()
             && self.scene.as_ref().and_then(|s| s.revision) == scene.revision;
+        if self
+            .navigation
+            .as_ref()
+            .is_some_and(|nav| matches!(nav.framing, Framing::BaseAnswer))
+        {
+            // Снимок рабочего дерева не задаёт ревизию базовой стороны Git.
+            self.navigation = None;
+        }
         self.scene = Some(scene);
         if same_revision {
             if self.has_navigation_highlight() {

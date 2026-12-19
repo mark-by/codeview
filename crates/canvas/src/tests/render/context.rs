@@ -133,6 +133,125 @@ fn token_wins_over_enclosing_declaration_and_file() {
 }
 
 #[test]
+fn diff_dispatches_a_click_on_a_wrapped_variable_after_an_insertion() {
+    let mode = crate::DiffMode::Unified;
+    check_diff_click(mode, false);
+}
+
+#[test]
+fn split_dispatches_clicks_to_both_revisions_after_an_insertion() {
+    let mode = crate::DiffMode::Split;
+    check_diff_click(mode, false);
+}
+
+#[test]
+fn changes_dispatches_clicks_when_another_gap_is_collapsed() {
+    let mode = crate::DiffMode::Changes;
+    check_diff_click(mode, true);
+}
+
+fn check_diff_click(mode: crate::DiffMode, collapse: bool) {
+    use crate::{CodeSide, DiffMode};
+
+    let file = file("main.rs");
+    let prefix = format!("{}\t", " ".repeat(96));
+    let base = format!("// строка\r\n{prefix}value;\r\n// a\r\n// b\r\n// c\r\n");
+    let expected_base = base.find("value").expect("базовое смещение");
+    let text = format!("// вставка\r\n{base}");
+    let expected = text.find("value").expect("рабочее смещение");
+    let source = SourceExcerpt::for_path(&text, file.path().as_str()).with_diff(
+        Some(Arc::from(base)),
+        vec![crate::DiffHunk::from_ranges(0..0, 0..1)],
+    );
+    let mut delta = GraphDelta::default();
+    delta.set_file(
+        file.clone(),
+        FileGraph::new(ByteSize::new(1), BTreeMap::new()),
+    );
+    let mut graph = StaticGraph::default();
+    graph.apply(GraphRevision::INITIAL, delta).unwrap();
+    let scene = CanvasScene::new(
+        Arc::new(graph),
+        [(file.clone(), Arc::new(source))].into(),
+        Viewport::new(1024., 768.),
+    )
+    .unwrap();
+    let measured = Rc::new(Cell::new(None));
+    let glyph = Rc::clone(&measured);
+    let previous = Rc::new(Cell::new(None));
+    let base_glyph = Rc::clone(&previous);
+    let (mut app, handle, view) = open_sized_canvas(
+        (scene, CanvasState::default(), 3000.),
+        None,
+        move |canvas| {
+            canvas.with_code_targets(move |_, row, _| {
+                if row.source().text() != "value;" {
+                    return Vec::new();
+                }
+                let line = row.line_offset().unwrap();
+                let offset = line.saturating_add(row.fragment_offset());
+                let center = row.glyph_bounds(0..5).map(|bounds| bounds.center());
+                if mode == DiffMode::Unified {
+                    let base = row.base_line_offset().unwrap();
+                    assert_eq!(base.saturating_add(row.fragment_offset()), expected_base);
+                }
+                match row.side() {
+                    CodeSide::Current if offset == expected => measured.set(center),
+                    CodeSide::Base if offset == expected_base => previous.set(center),
+                    side => panic!("некорректное смещение {offset} стороны {side:?}"),
+                }
+                vec![(0..5, div().size_full().into_any_element())]
+            })
+        },
+    );
+    app.update(|cx| {
+        view.update(cx, |canvas, cx| {
+            let mut options = canvas.diff_options().clone();
+            options.mode = mode;
+            options.collapse = collapse;
+            canvas.set_diff_options(options, cx);
+            canvas.set_diff_visible(true, cx);
+        });
+    });
+    app.run_until_parked();
+    app.update(|cx| view.update(cx, CanvasView::fit_all));
+
+    let requests = listen(&mut app, &view);
+    let expected = app
+        .update_window(handle, |_, window, cx| {
+            glyph.set(None);
+            base_glyph.set(None);
+            window.render_frame(cx);
+            let scene = view.read(cx).scene.as_ref().unwrap();
+            let rows = scene.diff_rows(&file).unwrap();
+            assert_eq!(rows.expanded_gap(3).is_some(), collapse);
+            let position = glyph.get().expect("цель переменной в рабочей версии");
+            right_click(window, cx, position);
+            let mut cases = vec![(
+                position,
+                CanvasContextTarget::Symbol {
+                    file: file.clone(),
+                    offset: ByteOffset::new(u32::try_from(expected).unwrap()),
+                },
+            )];
+            if mode == DiffMode::Split {
+                let base = base_glyph.get().expect("цель переменной в базовой версии");
+                right_click(window, cx, base);
+                cases.push((
+                    base,
+                    CanvasContextTarget::BaseSymbol {
+                        file,
+                        offset: ByteOffset::new(u32::try_from(expected_base).unwrap()),
+                    },
+                ));
+            }
+            cases
+        })
+        .unwrap();
+    assert_eq!(*requests.borrow(), expected);
+}
+
+#[test]
 fn pan_returning_to_origin_never_opens_a_menu() {
     for (tool, button) in [
         (CanvasTool::Select, MouseButton::Right),

@@ -171,6 +171,42 @@ fn hiding_the_last_visible_file_unchecks_its_mixed_folder() -> anyhow::Result<()
 }
 
 #[test]
+fn file_filter_preferences_survive_restart_independently_of_the_canvas() -> anyhow::Result<()> {
+    let storage = tempfile::tempdir()?;
+    let project = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    for file in ["main.rs", ".hidden.rs", "README.md"] {
+        fs::write(project.path().join(file), "fn main() {}")?;
+    }
+    let mut ui = Ui::start(dirs.clone(), Some(project.path()));
+    ui.wait_for(|view, _| view.files.row_count() == 3);
+    choose_filter(&mut ui, "Only code")?;
+    choose_filter(&mut ui, "Show hidden files")?;
+    ui.wait_for(|view, _| view.files.row_count() == 1);
+    drop(ui);
+
+    let mut reopened = Ui::start(dirs, None);
+    reopened.wait_for(|view, _| view.files.row_count() > 0 && view.documents.len() == 3);
+    reopened.frame(|view, window, cx| {
+        assert_eq!(view.files.row_count(), 1);
+        assert!(window.find("tree-check:main.rs").visible());
+        assert!(
+            !view
+                .canvas
+                .read(cx)
+                .state()
+                .filters()
+                .layout()
+                .code_files_only()
+        );
+    });
+    Ok(())
+}
+
+#[test]
 fn resetting_filters_keeps_canvas_exclusions_and_restores_dotfiles() -> anyhow::Result<()> {
     let project = tempfile::tempdir()?;
     let storage = tempfile::tempdir()?;

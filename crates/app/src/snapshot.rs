@@ -160,6 +160,9 @@ impl CodeView {
         });
         self.files.load_roots(trees);
         self.changes.replace(prepared.changes);
+        if let Some(settings) = settings.as_ref().filter(|_| restore) {
+            self.restore_file_display(settings.filters(), cx);
+        }
         let visibility = self.root_visibility(Some(&prepared.search));
         self.refresh_tree(cx);
         let expansion = SnapshotExpansion::new(restore, self.last_persisted.as_ref());
@@ -170,7 +173,7 @@ impl CodeView {
         self.source_graph = Arc::clone(&prepared.graph);
         self.documents = prepared.documents;
         let new_roots = &mut self.roots.expand_new;
-        let reset_diff = restore || !self.changes.has_git();
+        let reset_diff = !self.changes.has_git();
         self.canvas.update(cx, |canvas, cx| {
             if reset_diff && canvas.diff_visible() {
                 canvas.set_diff_visible(false, cx);
@@ -219,7 +222,8 @@ impl CodeView {
                     canvas.set_mode(Self::restored_mode(settings.mode()), cx);
                 }
                 if let Some(camera) = saved_camera {
-                    Self::restore_camera(canvas.state_mut().camera_mut(), camera);
+                    let anchor = canvas.viewport_center();
+                    Self::restore_camera(canvas.state_mut().camera_mut(), camera, anchor);
                 }
             } else if !keep_fit && !canvas.has_navigation_highlight() {
                 *canvas.state_mut().camera_mut() = previous;

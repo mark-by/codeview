@@ -58,7 +58,7 @@ impl CodeView {
 
     pub(crate) fn note_explanations(&mut self, cx: &Context<'_, Self>) -> Vec<AnyElement> {
         let mut elements = Vec::new();
-        if !self.notes.highlights {
+        if !self.note_highlights() {
             return elements;
         }
         let canvas = self.canvas.read(cx);

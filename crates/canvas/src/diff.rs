@@ -2,6 +2,8 @@ use std::{collections::BTreeSet, ops::Range, sync::Arc};
 
 use codeview_model::FileId;
 
+use crate::SourceLine;
+
 mod folding;
 mod projection;
 #[cfg(test)]
@@ -90,6 +92,10 @@ impl Comparison {
             hunks: hunks.into(),
         }
     }
+
+    pub(super) fn base_document(&self) -> Option<&str> {
+        self.base.as_deref()
+    }
 }
 
 /// Отметка фрагмента строки.
@@ -116,12 +122,18 @@ pub struct DiffCell {
     pub new: Option<usize>,
     /// Характер изменения.
     pub kind: DiffKind,
-    /// Текст без перевода строки.
-    pub text: Arc<str>,
+    pub(super) line: SourceLine,
     /// Смещение первого байта фрагмента от начала строки.
     pub offset: usize,
     /// Продолжение после переноса.
     pub continued: bool,
+}
+
+impl DiffCell {
+    /// Текст фрагмента без перевода строки.
+    pub fn text(&self) -> &str {
+        self.line.text()
+    }
 }
 
 /// Одна экранная строка карточки.
@@ -146,15 +158,57 @@ pub enum DiffRow {
     },
 }
 
+impl DiffRow {
+    fn base_cell(&self) -> Option<&DiffCell> {
+        match self {
+            Self::Code { left, right } => left
+                .as_ref()
+                .or(right.as_ref())
+                .filter(|cell| cell.old.is_some()),
+            Self::Heading | Self::Gap { .. } => None,
+        }
+    }
+}
+
 /// Готовая проекция с индексом переходов из рабочей версии.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DiffRows {
     folds: Option<folding::Folds>,
+    base: Option<Box<crate::SourceExcerpt>>,
+    base_starts: Option<Vec<usize>>,
     rows: Vec<DiffRow>,
     starts: Vec<usize>,
 }
 
 impl DiffRows {
+    pub(super) fn base(&self) -> Option<&crate::SourceExcerpt> {
+        self.base.as_deref()
+    }
+
+    pub(super) fn base_gap(&self, logical: usize) -> Option<usize> {
+        let display = *self.base_starts.as_ref()?.get(logical)?;
+        match self.rows.get(display)? {
+            DiffRow::Gap { start, .. } => Some(*start),
+            DiffRow::Heading | DiffRow::Code { .. } => None,
+        }
+    }
+
+    pub(super) fn base_cell(
+        &self,
+        (logical, offset): (usize, usize),
+    ) -> Option<(usize, &DiffCell)> {
+        let rows = self.base_starts.as_ref()?.get(logical..)?;
+        let (&start, tail) = rows.split_first()?;
+        let end = tail.first().copied().unwrap_or(self.rows.len());
+        let count = self.rows.get(start..end)?.partition_point(|row| {
+            row.base_cell()
+                .is_some_and(|cell| cell.old == Some(logical) && cell.offset < offset)
+        });
+        let display = start.checked_add(count)?;
+        let cell = self.rows.get(display)?.base_cell()?;
+        (cell.old == Some(logical) && cell.offset == offset).then_some((display, cell))
+    }
+
     /// Экранные строки в порядке показа.
     pub fn rows(&self) -> &[DiffRow] {
         &self.rows
@@ -203,7 +257,7 @@ impl DiffRows {
         else {
             return None;
         };
-        cell.text
+        cell.text()
             .is_char_boundary(byte_in_line.checked_sub(cell.offset)?)
             .then_some(display)
     }

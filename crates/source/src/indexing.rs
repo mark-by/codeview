@@ -75,30 +75,59 @@ pub fn validate_exclusion_patterns(patterns: &[String]) -> Result<(), SourceErro
     compile(patterns).map(drop)
 }
 
-fn compile(patterns: &[String]) -> Result<GlobSet, SourceError> {
-    let mut builder = GlobSetBuilder::new();
-    for pattern in patterns {
-        if pattern.trim().is_empty() || pattern.contains(['\0', '\n', '\r']) {
-            return Err(SourceError::InvalidPattern(pattern.clone()));
-        }
-        let glob = GlobBuilder::new(pattern).literal_separator(true).build()?;
-        builder.add(glob);
-    }
-    Ok(builder.build()?)
+#[derive(Debug)]
+struct Exclusions {
+    entries: GlobSet,
+    directories: GlobSet,
 }
 
-/// Правила одного корня. Маски сопоставляются с путями относительно корня.
+fn compile(patterns: &[String]) -> Result<Exclusions, SourceError> {
+    let mut entries = GlobSetBuilder::new();
+    let mut directories = GlobSetBuilder::new();
+    for pattern in patterns {
+        let directory = pattern.strip_suffix('/');
+        let glob = directory.unwrap_or(pattern);
+        let rooted = glob.strip_prefix('/');
+        let glob = rooted.unwrap_or(glob);
+        if glob.trim().is_empty() || pattern.contains(['\0', '\n', '\r']) {
+            return Err(SourceError::InvalidPattern(pattern.clone()));
+        }
+        let unanchored;
+        let glob = if rooted.is_none() && !glob.contains('/') {
+            unanchored = format!("**/{glob}");
+            &unanchored
+        } else {
+            glob
+        };
+        let glob = GlobBuilder::new(glob).literal_separator(true).build()?;
+        if directory.is_some() {
+            directories.add(glob);
+        } else {
+            entries.add(glob);
+        }
+    }
+    Ok(Exclusions {
+        entries: entries.build()?,
+        directories: directories.build()?,
+    })
+}
+
+/// Правила одного корня. Маска без `/` в начале и внутри проверяет имя на любой глубине.
+/// Начальный `/` задаёт путь от корня. Конечный `/` ограничивает маску каталогами.
 #[derive(Debug, Clone)]
 pub struct IndexingRules {
     pub(crate) respect_gitignore: bool,
-    exclusions: Arc<GlobSet>,
+    exclusions: Arc<Exclusions>,
 }
 
 impl Default for IndexingRules {
     fn default() -> Self {
         Self {
             respect_gitignore: true,
-            exclusions: Arc::new(GlobSet::empty()),
+            exclusions: Arc::new(Exclusions {
+                entries: GlobSet::empty(),
+                directories: GlobSet::empty(),
+            }),
         }
     }
 }
@@ -131,10 +160,19 @@ impl IndexingRules {
         directory.is_some_and(|dir| dir.ancestors().any(is_artifact_directory))
     }
 
-    pub(crate) fn excludes(&self, path: &Path) -> bool {
-        !self.exclusions.is_empty()
+    pub(crate) fn excludes(&self, path: &Path, is_dir: bool) -> bool {
+        (!self.exclusions.entries.is_empty() || !self.exclusions.directories.is_empty())
             && path
                 .ancestors()
-                .any(|part| !part.as_os_str().is_empty() && self.exclusions.is_match(part))
+                .take_while(|part| !part.as_os_str().is_empty())
+                .enumerate()
+                .any(|(depth, part)| {
+                    self.exclusions.entries.is_match(part)
+                        || (is_dir || depth != 0) && self.excludes_directory(part)
+                })
+    }
+
+    pub(crate) fn excludes_directory(&self, path: &Path) -> bool {
+        self.exclusions.directories.is_match(path)
     }
 }

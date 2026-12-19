@@ -306,11 +306,7 @@ impl SourceTracker {
         relative: &RelativePath,
     ) -> Result<Vec<SourceChange>, SourceError> {
         self.ensure_current(context.scan.generation())?;
-        if scan::is_git_metadata(relative) || self.rules.excludes(Path::new(relative.as_str())) {
-            return Ok(Vec::new());
-        }
-        let absolute = relative.resolve(&self.root);
-        let Some(metadata) = local_metadata(&absolute)? else {
+        let Some((absolute, metadata)) = self.included_metadata(relative)? else {
             return Ok(remove_scope(&mut self.state.lock(), relative));
         };
         let path = Path::new(relative.as_str());
@@ -329,6 +325,25 @@ impl SourceTracker {
             return Ok(apply_directory(&mut self.state.lock(), relative, files));
         }
         self.reconcile_file_locked(context, relative)
+    }
+
+    fn included_metadata(
+        &self,
+        relative: &RelativePath,
+    ) -> Result<Option<(PathBuf, fs::Metadata)>, SourceError> {
+        let path = Path::new(relative.as_str());
+        // Для исключённого предка тип конечного пути не нужен.
+        if scan::is_git_metadata(relative) || self.rules.excludes(path, false) {
+            return Ok(None);
+        }
+        let absolute = relative.resolve(&self.root);
+        let Some(metadata) = local_metadata(&absolute)? else {
+            return Ok(None);
+        };
+        if metadata.is_dir() && self.rules.excludes_directory(path) {
+            return Ok(None);
+        }
+        Ok(Some((absolute, metadata)))
     }
 
     fn reconcile_file_locked(

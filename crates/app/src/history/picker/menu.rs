@@ -9,14 +9,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, App, Context, Div, Entity, ParentElement, SharedString, Styled, WeakEntity, div, rems,
+    Anchor, App, Div, Entity, ParentElement, SharedString, Styled, WeakEntity, div, rems,
 };
 
 use super::{Choice, CodeView, HistoryAction, Kind, Picker, PopoverState};
 
 impl CodeView {
-    pub(crate) fn revision_menu(&self, cx: &Context<'_, Self>) -> Popover {
-        let owner = cx.weak_entity();
+    pub(crate) fn revision_menu(&self, owner: &WeakEntity<Self>) -> Popover {
+        let owner = owner.clone();
         let label = self.history.label();
         let close = owner.clone();
         Popover::new("git-revision-popup")
@@ -27,7 +27,7 @@ impl CodeView {
                     .small()
                     .disabled(self.changes.data.repositories.is_empty())
                     .accessibility_label(format!("Compare: {label}"))
-                    .child(div().max_w(rems(18.)).truncate().child(label))
+                    .child(div().max_w(rems(12.)).truncate().child(label))
                     .icon(IconName::ChevronDown),
             )
             .on_open_change(move |open, window, cx| {

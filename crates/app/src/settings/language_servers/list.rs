@@ -18,23 +18,26 @@ use super::{CodeView, ServerEditor};
 impl ServerEditor {
     pub(super) fn list(&self, owner: &CodeView, cx: &Context<'_, Self>) -> Div {
         let project = self.project(owner);
-        let servers = project.map_or(Some(&owner.servers), |root| owner.servers_for(root));
         let mut list = v_flex()
             .w_full()
             .gap_0()
-            .children(self.project_menu(owner, cx));
-        if let Some(servers) = servers.filter(|servers| !servers.is_empty()) {
-            for (language, state) in servers {
-                let name = language_name(*language);
-                let row = labels((*language, state), &name, cx);
-                let mut item = v_flex()
+            .children(self.project_menu(owner, cx))
+            .children(self.preferences_error.as_ref().map(|error| {
+                text_label("language-server-preferences-error", error.clone())
+                    .text_color(cx.theme().danger)
+            }));
+        for language in crate::app::runtime::LANGUAGES {
+            let name = language_name(language);
+            let server = (project, language);
+            let info = owner.server_info(project, language);
+            let row = labels((language, &info.state), &name, cx);
+            list = list.child(
+                v_flex()
                     .w_full()
                     .py_2()
                     .border_b_1()
-                    .border_color(cx.theme().border);
-                if let Some(root) = project {
-                    let server = (root, *language);
-                    item = item.child(
+                    .border_color(cx.theme().border)
+                    .child(
                         Button::new(format!("language-server-open:{}", language.lsp_id()))
                             .ghost()
                             .w_full()
@@ -49,34 +52,8 @@ impl ServerEditor {
                             .on_click(cx.listener(move |editor, _, window, cx| {
                                 editor.open(server, (window, cx));
                             })),
-                    );
-                } else {
-                    item = item.child(row);
-                    // Состояния без корня используются до загрузки проекта.
-                    if let ServerState::Failed { reason } = state {
-                        let label = if reason.contains(['/', '\\', '\n']) {
-                            "Language server failed".to_owned()
-                        } else {
-                            reason.clone()
-                        };
-                        item = item.child(
-                            text_label(
-                                format!("language-server-failure:{}", language.lsp_id()),
-                                label,
-                            )
-                            .text_color(cx.theme().danger),
-                        );
-                    }
-                }
-                list = list.child(item);
-            }
-        } else {
-            list = list.child(
-                div()
-                    .py_4()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Open a workspace to discover language servers."),
+                    )
+                    .children(failure_label((project, language, &info.state), cx)),
             );
         }
         list
@@ -126,6 +103,27 @@ impl ServerEditor {
                 ),
         )
     }
+}
+
+fn failure_label(
+    (project, language, state): (Option<RootId>, Language, &ServerState),
+    cx: &App,
+) -> Option<impl IntoElement> {
+    let (None, ServerState::Failed { reason }) = (project, state) else {
+        return None;
+    };
+    let label = if reason.contains(['/', '\\', '\n']) {
+        "Language server failed".to_owned()
+    } else {
+        reason.clone()
+    };
+    Some(
+        text_label(
+            format!("language-server-failure:{}", language.lsp_id()),
+            label,
+        )
+        .text_color(cx.theme().danger),
+    )
 }
 
 pub(super) fn project_name(owner: &CodeView, id: RootId) -> String {

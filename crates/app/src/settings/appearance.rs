@@ -18,12 +18,21 @@ use super::{super::shell::CodeView, setting_row};
 mod preview;
 
 const TEXT_SIZES: [u16; 7] = [10, 12, 14, 16, 18, 20, 24];
+const MAXIMUM_CODE_TEXT_SIZES: [u16; 6] = [24, 32, 48, 64, 96, 224];
 const SYSTEM_FONT: &str = "System default";
 
 #[derive(Clone, Copy)]
 enum FontTarget {
     Interface,
     Code,
+}
+
+#[derive(Clone, Copy)]
+struct TextSizeMenu {
+    id: &'static str,
+    current: u16,
+    sizes: &'static [u16],
+    update: fn(&mut Appearance, u16),
 }
 
 impl FontTarget {
@@ -92,7 +101,28 @@ impl CodeView {
             ))
             .child(setting_row(
                 "Code text size",
-                self.text_size_menu(owner),
+                text_size_menu(
+                    owner,
+                    TextSizeMenu {
+                        id: "appearance-text-size",
+                        current: self.preferences.appearance.text_size,
+                        sizes: &TEXT_SIZES,
+                        update: |appearance, size| appearance.text_size = size,
+                    },
+                ),
+                cx,
+            ))
+            .child(setting_row(
+                "Max code text size on canvas",
+                text_size_menu(
+                    owner,
+                    TextSizeMenu {
+                        id: "appearance-maximum-code-text-size",
+                        current: self.preferences.appearance.maximum_code_text_size,
+                        sizes: &MAXIMUM_CODE_TEXT_SIZES,
+                        update: |appearance, size| appearance.maximum_code_text_size = size,
+                    },
+                ),
                 cx,
             ))
             .child(setting_row(
@@ -158,29 +188,6 @@ impl CodeView {
         )
     }
 
-    fn text_size_menu(&self, owner: &Entity<Self>) -> impl IntoElement {
-        let current = self.preferences.appearance.text_size;
-        let owner = owner.clone();
-        appearance_menu(
-            "appearance-text-size",
-            current.to_string(),
-            move |menu, _, _| {
-                TEXT_SIZES.into_iter().fold(menu, |menu, size| {
-                    let owner = owner.downgrade();
-                    menu.item(
-                        PopupMenuItem::new(size.to_string())
-                            .checked(size == current)
-                            .on_click(move |_, window, cx| {
-                                update_appearance(&owner, (window, cx), |appearance| {
-                                    appearance.text_size = size;
-                                });
-                            }),
-                    )
-                })
-            },
-        )
-    }
-
     fn compact_control(&self, owner: &Entity<Self>) -> Switch {
         let owner = owner.downgrade();
         Switch::new("appearance-compact")
@@ -193,6 +200,29 @@ impl CodeView {
                 });
             })
     }
+}
+
+fn text_size_menu(owner: &Entity<CodeView>, control: TextSizeMenu) -> impl IntoElement {
+    let owner = owner.downgrade();
+    appearance_menu(
+        control.id,
+        format!("{} px", control.current),
+        move |menu, _, _| {
+            control.sizes.iter().copied().fold(menu, |menu, size| {
+                let owner = owner.clone();
+                let update = control.update;
+                menu.item(
+                    PopupMenuItem::new(format!("{size} px"))
+                        .checked(size == control.current)
+                        .on_click(move |_, window, cx| {
+                            update_appearance(&owner, (window, cx), |appearance| {
+                                update(appearance, size);
+                            });
+                        }),
+                )
+            })
+        },
+    )
 }
 
 fn appearance_menu(
@@ -219,7 +249,7 @@ fn update_appearance(
     };
     owner.update(cx, |view, cx| {
         update(&mut view.preferences.appearance);
-        super::super::theme::apply(&view.preferences.appearance, window, cx);
+        view.apply_appearance(window, cx);
         view.save_preferences(cx);
     });
 }

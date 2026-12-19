@@ -1,3 +1,4 @@
+use codeview_canvas::CodeSide;
 use codeview_graph::FolderId;
 use codeview_model::FileId;
 use codeview_search::PathId;
@@ -22,15 +23,21 @@ impl CodeView {
             },
             ContextTarget::File(file) => self.file_reason(file, operation),
             ContextTarget::Folder(folder) => self.folder_reason(folder, operation),
-            ContextTarget::Symbol { .. } if operation == Operation::ClearSymbols => self
-                .symbols
-                .state()
-                .selection()
-                .symbols()
-                .is_empty()
-                .then_some("Select a symbol"),
+            ContextTarget::Symbol { .. } | ContextTarget::BaseSymbol { .. }
+                if operation == Operation::ClearSymbols =>
+            {
+                self.symbols
+                    .state()
+                    .selection()
+                    .symbols()
+                    .is_empty()
+                    .then_some("Select a symbol")
+            }
             ContextTarget::Symbol { file, offset } => {
-                self.symbol_reason((file, *offset), (operation, cx))
+                self.symbol_reason((file, *offset, CodeSide::Current), (operation, cx))
+            }
+            ContextTarget::BaseSymbol { file, offset } => {
+                self.symbol_reason((file, *offset, CodeSide::Base), (operation, cx))
             }
             _ => Some("Unsupported canvas command target"),
         }
@@ -106,7 +113,7 @@ impl CodeView {
                 Self::new_note_dialog(body, (window, cx));
             }
             Some(ContextTarget::Symbol { file, offset }) if operation == Operation::NoteSymbol => {
-                if let Some(target) = self.resolve_symbol((file, *offset), cx) {
+                if let Some(target) = self.resolve_symbol((file, *offset, CodeSide::Current), cx) {
                     let name = target.id().path().join(".");
                     let fragment = format!("symbol={name}");
                     let body = crate::app::notes::markdown_link(&name, file, Some(&fragment));
@@ -119,14 +126,16 @@ impl CodeView {
             }
             Some(ContextTarget::Folder(folder)) => self.execute_folder((folder, operation), cx),
             Some(ContextTarget::Background) => self.execute_background(operation, (window, cx)),
-            Some(ContextTarget::Symbol { .. }) if operation == Operation::ClearSymbols => {
+            Some(ContextTarget::Symbol { .. } | ContextTarget::BaseSymbol { .. })
+                if operation == Operation::ClearSymbols =>
+            {
                 self.clear_symbols(cx);
             }
             Some(ContextTarget::Symbol { file, offset }) => {
-                self.execute_symbol((file, *offset, operation), cx);
-                if let Operation::Symbol(kind) = operation {
-                    self.symbols.focus_answer((file, *offset), kind);
-                }
+                self.execute_symbol(((file, *offset, CodeSide::Current), operation), cx);
+            }
+            Some(ContextTarget::BaseSymbol { file, offset }) => {
+                self.execute_symbol(((file, *offset, CodeSide::Base), operation), cx);
             }
             Some(_) => self.error = Some("Unsupported canvas command target".into()),
             None => self.error = Some("Missing command target".into()),

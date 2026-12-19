@@ -43,11 +43,10 @@ impl CanvasDelta {
 pub struct Camera {
     offset: CanvasDelta,
     zoom: f32,
+    maximum_zoom: f32,
 }
 
 impl Camera {
-    pub(crate) const MAX_ZOOM: f32 = 16.0;
-
     /// Возвращает текущее смещение viewport.
     pub const fn offset(&self) -> CanvasDelta {
         self.offset
@@ -56,6 +55,44 @@ impl Camera {
     /// Возвращает текущий масштаб; единица соответствует исходному размеру.
     pub const fn zoom(&self) -> f32 {
         self.zoom
+    }
+
+    pub(super) const fn maximum_zoom(&self) -> f32 {
+        self.maximum_zoom
+    }
+
+    /// Устанавливает положительный конечный предел, сохраняя точку под якорем.
+    pub fn set_maximum_zoom(&mut self, maximum: f32, anchor: CanvasPoint) -> bool {
+        if !maximum.is_finite()
+            || maximum <= 0.0
+            || maximum.to_bits() == self.maximum_zoom.to_bits()
+            || (self.zoom > maximum && !self.zoom_to(anchor, maximum))
+        {
+            return false;
+        }
+        self.maximum_zoom = maximum;
+        true
+    }
+
+    /// Восстанавливает положение, применяя действующий предел вокруг якоря.
+    pub fn restore_pose(
+        &mut self,
+        (offset, zoom): (CanvasDelta, f32),
+        anchor: CanvasPoint,
+    ) -> bool {
+        if !offset.x.is_finite() || !offset.y.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
+            return false;
+        }
+        let mut restored = Self {
+            offset,
+            zoom,
+            maximum_zoom: self.maximum_zoom,
+        };
+        if zoom > self.maximum_zoom && !restored.zoom_to_maximum(anchor) {
+            return false;
+        }
+        *self = restored;
+        true
     }
 
     /// Смещает камеру и сообщает, было ли применено конечное значение.
@@ -70,25 +107,46 @@ impl Camera {
 
     /// Умножает масштаб на положительный конечный коэффициент.
     pub fn zoom_by(&mut self, factor: f32) -> bool {
-        let next = self.zoom * factor;
-        if !factor.is_finite() || factor <= 0.0 || !next.is_finite() || next <= 0.0 {
+        let Some(next) = self.scaled_zoom(factor) else {
             return false;
-        }
+        };
         self.zoom = next;
         true
     }
 
     /// Масштабирует мир вокруг неподвижной точки viewport.
+    /// Возвращает `true` для корректного запроса, даже если масштаб не изменился.
     pub fn zoom_at(&mut self, pointer: CanvasPoint, factor: f32) -> bool {
-        let previous = self.zoom;
-        if !self.zoom_by(factor) {
+        self.scaled_zoom(factor)
+            .is_some_and(|zoom| self.zoom_to(pointer, zoom))
+    }
+
+    pub(super) fn zoom_to_maximum(&mut self, anchor: CanvasPoint) -> bool {
+        self.zoom_to(anchor, self.maximum_zoom)
+    }
+
+    fn scaled_zoom(&self, factor: f32) -> Option<f32> {
+        if !factor.is_finite() || factor <= 0.0 {
+            return None;
+        }
+        let zoom = (self.zoom * factor).min(self.maximum_zoom);
+        (zoom > 0.0).then_some(zoom)
+    }
+
+    fn zoom_to(&mut self, anchor: CanvasPoint, zoom: f32) -> bool {
+        if zoom.to_bits() == self.zoom.to_bits() {
+            return true;
+        }
+        let ratio = zoom / self.zoom;
+        let offset = CanvasDelta::new(
+            (self.offset.x - anchor.x()).mul_add(ratio, anchor.x()),
+            (self.offset.y - anchor.y()).mul_add(ratio, anchor.y()),
+        );
+        if !offset.x.is_finite() || !offset.y.is_finite() {
             return false;
         }
-        let ratio = self.zoom / previous;
-        self.offset = CanvasDelta::new(
-            (self.offset.x - pointer.x()).mul_add(ratio, pointer.x()),
-            (self.offset.y - pointer.y()).mul_add(ratio, pointer.y()),
-        );
+        self.zoom = zoom;
+        self.offset = offset;
         true
     }
 
@@ -106,7 +164,7 @@ impl Camera {
         let available_height = (viewport.height() - 64.0).max(1.0);
         let zoom = (available_width / content.width())
             .min(available_height / content.height())
-            .min(Self::MAX_ZOOM);
+            .min(self.maximum_zoom);
         let center = content.center();
         let offset = CanvasDelta::new(
             center.x().mul_add(-zoom, viewport.width() * 0.5),
@@ -122,7 +180,8 @@ impl Camera {
 
     /// Вмещает содержимое в исходный viewport без изменения graph или layout.
     pub fn fit(&mut self) {
-        *self = Self::default();
+        self.offset = CanvasDelta::default();
+        self.zoom = 1.0_f32.min(self.maximum_zoom);
     }
 }
 
@@ -131,6 +190,7 @@ impl Default for Camera {
         Self {
             offset: CanvasDelta::default(),
             zoom: 1.0,
+            maximum_zoom: 16.0,
         }
     }
 }

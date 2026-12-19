@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use codeview_lsp::{Language, LaunchProfile, LspClient, ServerState};
 use codeview_model::RootId;
@@ -6,13 +6,13 @@ use codeview_persistence::{AppDirectories, ServerPreference, WorkspaceStore};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use super::{ServerAction, Stage};
+use super::{PreferenceChange, ServerAction, Stage};
 use crate::app::{lsp_workspace::LspWorkspace, managed_server};
 
 pub(super) struct Operation {
-    pub(super) dotnet: Option<PathBuf>,
-    pub(super) lsp: Arc<LspWorkspace>,
-    pub(super) project: PathBuf,
+    pub(super) lsp: Option<Arc<LspWorkspace>>,
+    pub(super) project: Option<PathBuf>,
+    pub(super) peers: Vec<(RootId, PathBuf, Arc<LspWorkspace>)>,
     pub(super) directories: AppDirectories,
     pub(super) language: Language,
     pub(super) profile: ServerPreference,
@@ -25,38 +25,55 @@ pub(super) struct Report {
     pub(super) status: Result<(), String>,
     pub(super) profile: ServerPreference,
     pub(super) cancelled: bool,
+    pub(super) updated_peers: BTreeMap<RootId, ServerState>,
 }
 
 impl Operation {
     pub(super) async fn run(mut self, action: ServerAction) -> Report {
+        let change = action.preference_change();
         let result = self.execute(action).await;
         let cancelled = result.is_err() && self.cancel.is_cancelled();
+        let updated_peers =
+            if result.is_ok() && matches!(change, Some(PreferenceChange::Executable)) {
+                self.update_peers().await
+            } else {
+                BTreeMap::new()
+            };
         let state =
-            self.lsp
-                .state(self.language)
-                .await
-                .unwrap_or_else(|error| ServerState::Failed {
-                    reason: error.to_string(),
-                });
+            match &self.lsp {
+                Some(lsp) => {
+                    lsp.state(self.language)
+                        .await
+                        .unwrap_or_else(|error| ServerState::Failed {
+                            reason: error.to_string(),
+                        })
+                }
+                None => self.profile.executable.as_ref().map_or(
+                    ServerState::NotInstalled,
+                    |executable| ServerState::Ready {
+                        executable: executable.clone(),
+                    },
+                ),
+            };
         Report {
             state,
             status: result.map_err(|error| format!("{error:#}")),
             profile: self.profile,
             cancelled,
+            updated_peers,
         }
     }
 
     async fn execute(&mut self, action: ServerAction) -> anyhow::Result<()> {
         let language = self.language;
         match action {
-            ServerAction::Start => self.lsp.start(language).await?,
-            ServerAction::Restart => self.lsp.restart(language).await?,
-            ServerAction::Stop => self.lsp.shutdown(language).await?,
+            ServerAction::Start => self.workspace()?.start(language).await?,
+            ServerAction::Restart => self.workspace()?.restart(language).await?,
+            ServerAction::Stop => self.workspace()?.shutdown(language).await?,
             ServerAction::AutoStart(enabled) => {
-                let mut next = self.profile.clone();
-                next.auto_start = enabled;
-                self.save(&next)?;
-                self.profile = next;
+                WorkspaceStore::open(&self.directories)?
+                    .save_server_auto_start(language.lsp_id(), enabled)?;
+                self.profile.auto_start = enabled;
             }
             ServerAction::Verify(program) => {
                 self.configure(program, None).await?;
@@ -66,10 +83,15 @@ impl Operation {
                     managed_server::Package::choices(language).contains(&package),
                     "Unsupported server package"
                 );
+                let dotnet = if language == Language::CSharp {
+                    self.dotnet_path()?
+                } else {
+                    None
+                };
                 let target = (
                     package,
                     self.directories.application_support_dir().to_owned(),
-                    self.dotnet.as_deref(),
+                    dotnet.as_deref(),
                 );
                 let cancel = self.cancel.clone();
                 let progress = self.progress.clone();
@@ -77,47 +99,118 @@ impl Operation {
                 self.configure(program, Some(package.name().to_owned()))
                     .await?;
             }
+            ServerAction::ResetExecutable => self.reset_executable().await?,
             ServerAction::Cancel => anyhow::bail!("No installation in progress"),
         }
         Ok(())
+    }
+
+    fn workspace(&self) -> anyhow::Result<&LspWorkspace> {
+        self.lsp
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("Open a project to control its server process."))
+    }
+
+    fn dotnet_path(&self) -> anyhow::Result<Option<PathBuf>> {
+        let store = WorkspaceStore::open(&self.directories)?;
+        dotnet_path(&store, self.project.as_deref())
     }
 
     async fn configure(&mut self, program: PathBuf, managed: Option<String>) -> anyhow::Result<()> {
         let executable = LspWorkspace::verify(self.language, program).await?;
         let dotnet = if self.language == Language::CSharp && executable.ends_with("csharp-ls") {
             Some(
-                managed_server::Dotnet::detect(self.dotnet.as_deref())
+                managed_server::Dotnet::detect(self.dotnet_path()?.as_deref())
                     .await?
                     .path,
             )
         } else {
             None
         };
-        let profile =
-            LaunchProfile::local(self.language, executable.clone())?.with_dotnet(dotnet.clone());
-        if self.lsp.state(self.language).await? != ServerState::Running {
+        let profile = LaunchProfile::local(self.language, executable.clone())?.with_dotnet(dotnet);
+        let running = match &self.lsp {
+            Some(lsp) => lsp.state(self.language).await? == ServerState::Running,
+            None => false,
+        };
+        if !running {
             tokio::select! {
                 () = self.cancel.cancelled() => anyhow::bail!("Installation cancelled"),
                 result = probe(profile.clone()) => result?,
             }
         }
         anyhow::ensure!(!self.cancel.is_cancelled(), "Installation cancelled");
-        self.lsp.replace_profile(profile).await?;
-        if let Some(path) = self.dotnet.clone().filter(|_| dotnet.is_some()) {
-            let sdk = ServerPreference::with_executable(path);
-            WorkspaceStore::open(&self.directories)?
-                .save_server(&self.project, (managed_server::Dotnet::PREFERENCE, &sdk))?;
+        if let Some(lsp) = &self.lsp {
+            lsp.replace_profile(profile).await?;
         }
+        let store = WorkspaceStore::open(&self.directories)?;
+        let entry = Some((executable.as_path(), managed.as_deref()));
+        store.save_server_executable(self.language.lsp_id(), entry)?;
         self.profile.executable = Some(executable);
         self.profile.managed = managed;
-        self.save(&self.profile)
-    }
-
-    fn save(&self, profile: &ServerPreference) -> anyhow::Result<()> {
-        let store = WorkspaceStore::open(&self.directories)?;
-        store.save_server(&self.project, (self.language.lsp_id(), profile))?;
         Ok(())
     }
+
+    async fn reset_executable(&mut self) -> anyhow::Result<()> {
+        let store = WorkspaceStore::open(&self.directories)?;
+        let profile = launch_profile(&store, (self.language, None), self.project.as_deref())?;
+        store.save_server_executable(self.language.lsp_id(), None)?;
+        if let Some(lsp) = &self.lsp {
+            lsp.set_next_profile(profile).await?;
+        }
+        self.profile.executable = None;
+        self.profile.managed = None;
+        Ok(())
+    }
+
+    async fn update_peers(&self) -> BTreeMap<RootId, ServerState> {
+        let mut states = BTreeMap::new();
+        for (root, path, lsp) in &self.peers {
+            let result = async {
+                let store = WorkspaceStore::open(&self.directories)?;
+                let executable = self.profile.executable.clone();
+                let profile = launch_profile(&store, (self.language, executable), Some(path))?;
+                drop(store);
+                lsp.set_next_profile(profile).await?;
+                Ok::<_, anyhow::Error>(lsp.state(self.language).await?)
+            }
+            .await;
+            match result {
+                Ok(state) => {
+                    states.insert(*root, state);
+                }
+                Err(error) => tracing::warn!(%error, "Не удалось обновить профиль LSP проекта"),
+            }
+        }
+        states
+    }
+}
+
+fn dotnet_path(
+    store: &WorkspaceStore,
+    project: Option<&std::path::Path>,
+) -> anyhow::Result<Option<PathBuf>> {
+    let mut saved = match project {
+        Some(path) => store.load_servers(path)?,
+        None => store.load_global_servers()?,
+    };
+    Ok(saved
+        .remove(managed_server::Dotnet::PREFERENCE)
+        .and_then(|profile| profile.executable))
+}
+
+fn launch_profile(
+    store: &WorkspaceStore,
+    (language, executable): (Language, Option<PathBuf>),
+    project: Option<&std::path::Path>,
+) -> anyhow::Result<LaunchProfile> {
+    let profile = match executable {
+        Some(program) => LaunchProfile::local(language, program)?,
+        None => LaunchProfile::standard(language),
+    };
+    if language == Language::CSharp {
+        return Ok(profile.with_dotnet(dotnet_path(store, project)?));
+    }
+    Ok(profile)
 }
 
 #[cfg(all(test, unix))]

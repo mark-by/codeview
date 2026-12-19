@@ -67,6 +67,42 @@ async fn navigation_and_hierarchy_methods_map_to_locations() {
 }
 
 #[tokio::test]
+async fn private_location_filter_keeps_workspace_targets_and_hides_scratch_paths() {
+    // Тестовый сервер возвращает URI открытого файла и URI соседнего временного файла.
+    let fixture = Fixture::new("full").await.expect("сервер");
+    let session = fixture
+        .client
+        .connect(fixture.root_id, Language::Rust)
+        .await
+        .unwrap();
+    session
+        .open(OpenDocument::new(
+            fixture.file.clone(),
+            "fn one() {}\n".into(),
+            RootRevision::new(1),
+        ))
+        .await
+        .unwrap();
+    let cancellation = CancellationToken::new();
+
+    // Применяем границу исторической сессии к обычному и иерархическому ответам.
+    let mut definition = session
+        .query(fixture.query(QueryKind::Definition, 1), &cancellation)
+        .await;
+    let mut callers = session
+        .query(fixture.query(QueryKind::Callers, 1), &cancellation)
+        .await;
+    definition.omit_external_files_in(&fixture.cache);
+    callers.omit_external_files_in(&fixture.cache);
+
+    // Путь файла проекта остаётся логическим. Временная цель вызова удалена вместе с группой.
+    let expected = SourceLocation::Workspace(Location::new(fixture.file, name(3).unwrap()));
+    assert_eq!(success_locations(&definition).unwrap(), &[expected]);
+    assert_eq!(success_locations(&callers).unwrap(), []);
+    assert_eq!(callers.call_sites(), &[] as &[Vec<SourceLocation>]);
+}
+
+#[tokio::test]
 async fn incoming_call_sites_use_the_callers_external_document() {
     let fixture = Fixture::new("utf16").await.expect("сервер");
     let external = fixture.external_url.to_file_path().unwrap();

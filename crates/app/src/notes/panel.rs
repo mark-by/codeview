@@ -1,11 +1,9 @@
-use std::rc::Rc;
-
 use codeview_persistence::{Note, NoteId, NoteSource, WorkspaceSettings};
-use gpui_kit::component::{ActiveTheme as _, v_flex, v_virtual_list};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, InteractiveElement, IntoElement, ParentElement, ScrollStrategy, Styled,
-    TestSupportExt, WeakEntity, div, px, size,
+    App, Context, Empty, InteractiveElement, IntoElement, ListOffset, ParentElement, Styled,
+    TestSupportExt, WeakEntity, div, list, px,
 };
 
 use super::{NoteAction, NoteFilter};
@@ -17,26 +15,28 @@ mod chrome;
 mod dialog;
 mod menu;
 
-pub(super) use card::visible_rows;
-
 impl CodeView {
     pub(super) fn open_in_notes(&mut self, id: NoteId, cx: &mut Context<'_, Self>) {
-        let Some(index) = self
+        let mut visible = self
             .settings
             .iter()
             .flat_map(WorkspaceSettings::notes)
-            .filter(|note| note_visible(note, NoteFilter::All))
-            .position(|note| note.id() == id)
-        else {
+            .filter(|note| note_visible(note, NoteFilter::All));
+        let Some(index) = visible.position(|note| note.id() == id) else {
             return;
         };
+        let count = index.saturating_add(1).saturating_add(visible.count());
         self.notes.reset_panel_selection();
         self.notes.open = true;
-        self.notes.filter = NoteFilter::All;
+        self.notes.set_filter(NoteFilter::All);
         self.notes.excerpt = None;
         self.notes.collapsed.remove(&id);
         self.notes.highlighted = Some(id);
-        self.notes.scroll.scroll_to_item(index, ScrollStrategy::Top);
+        self.sync_note_list(count);
+        self.notes.scroll.scroll_to(ListOffset {
+            item_ix: index,
+            offset_in_item: px(0.),
+        });
         cx.notify();
     }
 
@@ -44,24 +44,16 @@ impl CodeView {
         let notes = self
             .settings
             .as_ref()
-            .map(WorkspaceSettings::notes)
-            .unwrap_or_default();
+            .map_or(&[][..], WorkspaceSettings::notes);
         let visible = notes
             .iter()
             .enumerate()
             .filter(|(_, note)| note_visible(note, self.notes.filter))
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
-        let item_sizes = Rc::new(
-            visible
-                .iter()
-                .filter_map(|index| notes.get(*index))
-                .map(|note| size(px(0.), px(self.card_height(note))))
-                .collect::<Vec<_>>(),
-        );
+        self.sync_note_list(visible.len());
         let count = notes.iter().filter(|note| !note.trashed()).count();
         let has_visible = !visible.is_empty();
-        let list_indexes = visible;
 
         v_flex()
             .id("notes-panel")
@@ -91,26 +83,29 @@ impl CodeView {
             .when(has_visible, |panel| {
                 let entity = cx.entity();
                 panel.child(
-                    v_virtual_list(
-                        entity,
-                        "notes-list",
-                        item_sizes,
-                        move |view, range, _, cx| {
-                            range
-                                .filter_map(|index| {
-                                    let note_index = *list_indexes.get(index)?;
-                                    let note = view.settings.as_ref()?.notes().get(note_index)?;
-                                    Some(view.note_card(note, cx))
-                                })
-                                .collect()
-                        },
-                    )
-                    .track_scroll(&self.notes.scroll)
+                    list(self.notes.scroll.clone(), move |index, _, cx| {
+                        entity.update(cx, |view, cx| {
+                            let note = visible
+                                .get(index)
+                                .zip(view.settings.as_ref())
+                                .and_then(|(index, settings)| settings.notes().get(*index));
+                            note.map_or_else(
+                                || Empty.into_any_element(),
+                                |note| view.note_card(note, cx),
+                            )
+                        })
+                    })
                     .flex_1()
                     .min_h_0()
                     .w_full(),
                 )
             })
+    }
+
+    fn sync_note_list(&self, count: usize) {
+        if self.notes.scroll.item_count() != count {
+            self.notes.scroll.reset(count);
+        }
     }
 
     fn run_note_action(&mut self, action: NoteAction, cx: &mut Context<'_, Self>) {

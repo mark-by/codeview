@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use codeview_model::FileId;
 
-use super::{DirtyBatch, SourceTracker, local_metadata, scan};
+use super::{DirtyBatch, SourceTracker, scan};
 use crate::SourceError;
 
 impl SourceTracker {
@@ -50,11 +50,7 @@ impl SourceTracker {
                 scan::check_cancelled(&generation)?;
                 let scope = Path::new(path.as_str());
                 next.retain(|file, _| !Path::new(file.path().as_str()).starts_with(scope));
-                let absolute = path.resolve(&self.root);
-                if scan::is_git_metadata(path) || self.rules.excludes(scope) {
-                    continue;
-                }
-                let Some(meta) = local_metadata(&absolute)? else {
+                let Some((absolute, meta)) = self.included_metadata(path)? else {
                     continue;
                 };
                 let (decision, error) = matcher.matched_with_errors(scope, meta.is_dir());

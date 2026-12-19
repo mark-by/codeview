@@ -1,10 +1,11 @@
 use codeview_canvas::{
-    CanvasDelta, CanvasMode, CanvasStatus, CanvasView, DisplayFilters, ExpansionState,
+    CanvasDelta, CanvasMode, CanvasPoint, CanvasStatus, CanvasView, DiffMode, DiffOptions,
+    DisplayFilters, ExpansionState,
 };
 use codeview_graph::FolderId;
 use codeview_model::{FileId, RelativePath};
 use codeview_persistence::{
-    Panel, PanelStates, WorkspaceFilters, WorkspaceMode, WorkspaceSettings,
+    DiffStyle, Panel, PanelStates, WorkspaceFilters, WorkspaceMode, WorkspaceSettings,
 };
 use gpui_kit::Context;
 
@@ -20,8 +21,35 @@ const SELECTED_PATHS: &str = "only-selected-paths";
 const HIDE_FILE_NAMES: &str = "hide-file-names";
 const NO_HIGHLIGHT: &str = "no-connection-highlight";
 const CODE_ONLY_FILTER: &str = "code-files-only";
+const FOLDED_FILES: &str = "folded-files";
 
 impl CodeView {
+    pub(super) fn restore_file_display(
+        &mut self,
+        filters: &WorkspaceFilters,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let comparison = filters.comparison;
+        self.restore_tree_filters(filters);
+        let has_git = self.changes.has_git();
+        self.changes.only_changed = has_git && comparison.only_changed;
+        self.canvas.update(cx, |canvas, cx| {
+            let mut options = DiffOptions::default();
+            options.mode = match comparison.style {
+                DiffStyle::Plain | DiffStyle::Changes => DiffMode::Changes,
+                DiffStyle::Unified => DiffMode::Unified,
+                DiffStyle::Split => DiffMode::Split,
+                _ => DiffMode::default(),
+            };
+            options.highlight = comparison.style != DiffStyle::Plain;
+            options.collapse = comparison.collapse;
+            options.context = comparison.context.unwrap_or(options.context);
+            canvas.set_diff_options(options, cx);
+            canvas.set_diff_visible(has_git && comparison.visible, cx);
+            canvas.set_folded(filters.layout().is_active(FOLDED_FILES), cx);
+        });
+    }
+
     pub(super) fn restore_panels(&mut self, settings: &WorkspaceSettings) {
         let panels = settings.panels();
         // Пустой набор означает первый запуск. Явно скрытая панель остаётся скрытой.
@@ -72,6 +100,7 @@ impl CodeView {
     pub(super) fn restore_camera(
         target: &mut codeview_canvas::Camera,
         camera: codeview_persistence::Camera,
+        anchor: CanvasPoint,
     ) {
         #[expect(
             clippy::cast_possible_truncation,
@@ -83,10 +112,7 @@ impl CodeView {
             reason = "canvas camera uses f32 while durable settings use f64"
         )]
         let pan = CanvasDelta::new(camera.pan_x() as f32, camera.pan_y() as f32);
-        let mut restored = codeview_canvas::Camera::default();
-        if restored.zoom_by(zoom) && restored.pan_by(pan) {
-            *target = restored;
-        } else {
+        if !target.restore_pose((pan, zoom), anchor) {
             tracing::warn!("saved camera is outside the canvas coordinate range");
         }
     }
@@ -144,8 +170,40 @@ impl CodeView {
         settings.set_camera(camera);
         save_expansion(&mut settings, state.expansion());
         save_filters(settings.filters_mut(), state);
+        self.save_tree_filters(settings.filters_mut());
+        self.save_file_display(settings.filters_mut(), canvas)?;
         save_panels(settings.panels_mut(), self.left_visible);
         Ok(settings)
+    }
+
+    fn save_file_display(
+        &self,
+        filters: &mut WorkspaceFilters,
+        canvas: &CanvasView,
+    ) -> Result<(), String> {
+        if canvas.folded() {
+            filters.layout_mut().activate(FOLDED_FILES);
+        } else {
+            filters.layout_mut().deactivate(FOLDED_FILES);
+        }
+        if !self.changes.has_git() {
+            return Ok(());
+        }
+        let options = canvas.diff_options();
+        let saved = &mut filters.comparison;
+        saved.visible = canvas.diff_visible();
+        saved.only_changed = self.changes.only_changed;
+        saved.style = match options.mode {
+            DiffMode::Changes if !options.highlight => DiffStyle::Plain,
+            DiffMode::Changes => DiffStyle::Changes,
+            DiffMode::Unified => DiffStyle::Unified,
+            DiffMode::Split => DiffStyle::Split,
+            unknown => return Err(format!("Неизвестный режим сравнения: {unknown:?}")),
+        };
+        saved.collapse = options.collapse;
+        saved.context =
+            (options.context != DiffOptions::default().context).then_some(options.context);
+        Ok(())
     }
 }
 

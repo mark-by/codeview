@@ -84,6 +84,11 @@ impl Selection {
         self.file_anchor = Some(file);
     }
 
+    pub(super) fn replace_file_preserving_symbols(&mut self, file: FileId) {
+        self.folders.clear();
+        self.replace_file(file);
+    }
+
     /// Переключает членство файла без изменения остальных выбранных файлов.
     pub fn toggle_file(&mut self, file: FileId) {
         if !self.files.remove(&file) {

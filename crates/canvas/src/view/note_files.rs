@@ -29,7 +29,7 @@ impl CanvasView {
     pub fn set_note_files(&mut self, files: Option<BTreeSet<FileId>>, cx: &mut Context<'_, Self>) {
         let Some(files) = files else {
             if let Some(note) = self.note.take() {
-                self.state = note.original;
+                self.restore_checkpoint(note.original);
                 self.restore_view((note.visibility, note.mode), cx);
             }
             return;

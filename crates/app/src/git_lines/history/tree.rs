@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
 };
 
 use anyhow::{Context, ensure};
@@ -9,7 +10,7 @@ use codeview_persistence::WorkspaceRoot;
 use codeview_workspace::RevisionSnapshot;
 
 use super::{Comparison, Revision, git, git_stdout, object_id, tip};
-use crate::app::git_lines::{BlobReader, FileChange, folders};
+use crate::app::git_lines::{BlobReader, DiffRevision, FileChange, folders};
 
 pub(super) type Tree<'a> = BTreeMap<RelativePath, Content<'a>>;
 
@@ -57,19 +58,24 @@ pub(super) fn read<'a>(
     root: &WorkspaceRoot,
     revision: &Revision,
     live: &'a RevisionSnapshot,
-) -> anyhow::Result<Tree<'a>> {
+) -> anyhow::Result<(Tree<'a>, DiffRevision)> {
     match revision {
-        Revision::Empty => Ok(Tree::new()),
-        Revision::Working => working(root, live),
+        Revision::Empty => Ok((Tree::new(), DiffRevision::Empty)),
+        Revision::Working => {
+            let revision = live
+                .root_revision_for(root.id())
+                .context("В снимке нет рабочего корня")?;
+            Ok((working(root, live)?, DiffRevision::Working(revision)))
+        }
         Revision::Branch(name) => {
             let oid = tip(root, Some(name))?.context("Ветка не содержит коммитов")?;
-            committed(root, &oid)
+            Ok((committed(root, &oid)?, DiffRevision::Commit(Arc::from(oid))))
         }
         Revision::Commit(oid) => {
             let oid = object_id(oid)?;
             let kind = git_stdout(git(root.path()).args(["cat-file", "-t", oid]).output()?)?;
             ensure!(kind == b"commit\n", "Объект Git не является коммитом");
-            committed(root, oid)
+            Ok((committed(root, oid)?, DiffRevision::Commit(Arc::from(oid))))
         }
     }
 }
@@ -157,7 +163,7 @@ fn git_path(name: &str) -> anyhow::Result<RelativePath> {
     Ok(path)
 }
 
-fn committed(root: &WorkspaceRoot, oid: &str) -> anyhow::Result<Tree<'static>> {
+pub(super) fn committed(root: &WorkspaceRoot, oid: &str) -> anyhow::Result<Tree<'static>> {
     let bytes = git_stdout(
         git(root.path())
             .args(["ls-tree", "-rz", oid, "--"])

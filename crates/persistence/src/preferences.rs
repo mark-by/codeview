@@ -44,6 +44,9 @@ pub struct Appearance {
     pub code_font: Option<String>,
     /// Положительный размер текста.
     pub text_size: u16,
+    /// Предельный размер отрисованного текста кода в логических пикселях.
+    #[serde(default = "default_maximum_code_text_size")]
+    pub maximum_code_text_size: u16,
     /// Включает компактное расположение элементов.
     pub compact: bool,
 }
@@ -55,6 +58,7 @@ impl Default for Appearance {
             interface_font: None,
             code_font: None,
             text_size: 14,
+            maximum_code_text_size: default_maximum_code_text_size(),
             compact: true,
         }
     }
@@ -65,6 +69,11 @@ impl AppPreferences {
         let appearance = &self.appearance;
         if appearance.text_size == 0 {
             return Err(PersistenceError::InvalidPreferences("text_size"));
+        }
+        if appearance.maximum_code_text_size == 0 {
+            return Err(PersistenceError::InvalidPreferences(
+                "maximum_code_text_size",
+            ));
         }
         for (field, font) in [
             ("interface_font", &appearance.interface_font),
@@ -81,6 +90,10 @@ impl AppPreferences {
         }
         Ok(())
     }
+}
+
+const fn default_maximum_code_text_size() -> u16 {
+    48
 }
 
 fn invalid_text(value: &str) -> bool {
