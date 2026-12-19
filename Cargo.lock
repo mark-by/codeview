@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-analysis"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "codeview-model",
  "codeview-source",
@@ -1170,7 +1170,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-app"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1212,7 +1212,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-canvas"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "codeview-graph",
  "codeview-layout",
@@ -1230,7 +1230,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-commands"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "codeview-model",
  "serde",
@@ -1239,7 +1239,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-graph"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "codeview-model",
  "thiserror 2.0.21",
@@ -1247,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-layout"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "codeview-graph",
  "codeview-model",
@@ -1256,7 +1256,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-lsp"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "codeview-model",
  "ignore",
@@ -1273,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-model"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "blake3",
  "serde",
@@ -1285,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-persistence"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "codeview-model",
  "codeview-source",
@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-search"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "codeview-model",
  "codeview-source",
@@ -1315,7 +1315,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-source"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "bytes",
  "codeview-model",
@@ -1333,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-symbols"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "codeview-lsp",
  "codeview-model",
@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-workspace"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "blake3",
  "codeview-analysis",
