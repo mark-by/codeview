@@ -33,10 +33,31 @@ struct ProjectWrite {
     filters: Option<String>,
 }
 
+struct ProjectRevision {
+    key: String,
+    hash: [u8; 32],
+    json: String,
+}
+
+impl ProjectRevision {
+    fn changed(key: String, json: String, previous: Option<&[u8]>) -> Option<Self> {
+        let hash = digest(json.as_bytes());
+        (previous != Some(hash.as_slice())).then_some(Self { key, hash, json })
+    }
+}
+
 impl ProjectKeys {
     fn new(root: String) -> Self {
         let filters = format!("filters:{root}");
         Self { root, filters }
+    }
+
+    fn forget_revisions(&self, db: &Connection) -> Result<(), PersistenceError> {
+        db.execute(
+            "DELETE FROM project_revisions WHERE project IN (?1, ?2)",
+            [&self.root, &self.filters],
+        )?;
+        Ok(())
     }
 }
 
@@ -92,10 +113,7 @@ impl WorkspaceStore {
     ) -> Result<(), PersistenceError> {
         self.migrate_trees(db)?;
         let keys = ProjectKeys::new(canonical_key(canonical)?);
-        db.execute(
-            "DELETE FROM project_revisions WHERE project IN (?1, ?2)",
-            [&keys.root, &keys.filters],
-        )?;
+        keys.forget_revisions(db)?;
         match fs::remove_file(self.project_path(&keys.root)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -236,23 +254,19 @@ impl WorkspaceStore {
             filters,
         }: ProjectWrite,
     ) -> Result<(), PersistenceError> {
-        let previous = revision(db, &keys.root)?;
-        let previous_filters = revision(db, &keys.filters)?;
         let file = self.project_path(&keys.root);
-        let exists = file.try_exists()?;
-        let mut pending = Vec::new();
-        for (key, json, old) in [
-            (&keys.root, Some(state), &previous),
-            (&keys.filters, filters, &previous_filters),
-        ] {
-            if let Some(json) = json {
-                let next = digest(json.as_bytes());
-                if !exists || old.as_deref() != Some(next.as_slice()) {
-                    pending.push((key, next, json));
-                }
-            }
-        }
-        if pending.is_empty() {
+        let (previous, previous_filters) = if file.try_exists()? {
+            (revision(db, &keys.root)?, revision(db, &keys.filters)?)
+        } else {
+            // Ссылки на потерянную базу недействительны, даже если изменилось только дерево.
+            keys.forget_revisions(db)?;
+            (None, None)
+        };
+        let state = ProjectRevision::changed(keys.root, state, previous.as_deref());
+        let filters = filters.and_then(|json| {
+            ProjectRevision::changed(keys.filters, json, previous_filters.as_deref())
+        });
+        if state.is_none() && filters.is_none() {
             return Ok(());
         }
         fs::create_dir_all(&self.projects)?;
@@ -264,14 +278,14 @@ impl WorkspaceStore {
             "DELETE FROM file_tree WHERE revision IS NOT ?1 AND revision IS NOT ?2",
             (previous, previous_filters),
         )?;
-        for (key, next, json) in pending {
+        for next in state.into_iter().chain(filters) {
             update.execute(
                 "INSERT INTO file_tree (revision, state) VALUES (?1, ?2)",
-                (next.as_slice(), json),
+                (next.hash.as_slice(), next.json),
             )?;
             db.execute(
                 "INSERT OR REPLACE INTO project_revisions (project, revision) VALUES (?1, ?2)",
-                (key, next.as_slice()),
+                (next.key, next.hash.as_slice()),
             )?;
         }
         update.commit()?;

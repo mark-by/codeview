@@ -187,6 +187,31 @@ fn project_options_and_filters_survive_switching_primary_folders() {
 }
 
 #[test]
+fn recreating_secondary_database_does_not_restore_missing_filters() {
+    // У основной папки были собственные фильтры, но её база стала недоступна.
+    let fixture = Fixture::new();
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    let mut a = with_hidden_file(project(&fixture, "a"));
+    a.filters_mut().set_ordinary_edge_limit(Some(64));
+    store.save(&a).unwrap();
+    let file = only_database(&fixture);
+    fs::rename(&file, file.with_extension("backup")).unwrap();
+
+    // Восстанавливаем базу A из дерева дополнительного корня, без фильтров A.
+    let mut b = WorkspaceSettings::new(project(&fixture, "b"));
+    b.add_root(a.root().clone()).unwrap();
+    b.set_file_tree_for(a.root().id(), a.file_tree().clone());
+    b.filters_mut().set_ordinary_edge_limit(Some(256));
+    store.save(&b).unwrap();
+
+    // Снова открываем A как основную папку. Фильтры B к ней не относятся.
+    let mut reopened = WorkspaceSettings::new(a.root().clone());
+    store.restore_project_trees(&mut reopened).unwrap();
+    assert_eq!(reopened.file_tree(), a.file_tree());
+    assert_eq!(reopened.filters().ordinary_edge_limit(), None);
+}
+
+#[test]
 fn returning_to_a_after_b_restores_tree_by_canonical_path() {
     // У проектов разные состояния дерева.
     let fixture = Fixture::new();
