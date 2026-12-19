@@ -1,4 +1,9 @@
-use std::{ops::Range, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+};
 
 use codeview_canvas::{
     BlockPressed, CanvasMode, CanvasTool, CodeRow, CodeSide, NodeDetail, SourceLine,
@@ -15,7 +20,7 @@ use gpui_kit::{
 
 use super::{
     shell::CodeView,
-    symbol_targets::{LineToken, SymbolTarget, fragment_targets, line_start_offsets, line_tokens},
+    symbol_targets::{FragmentTargets, LineToken, SymbolTarget, line_start_offsets, line_tokens},
 };
 
 impl CodeView {
@@ -109,11 +114,48 @@ impl CodeView {
     }
 }
 
+type TargetElements = Vec<(Range<usize>, AnyElement)>;
+
 pub(super) fn graph_symbol_targets(
-    owner: &WeakEntity<CodeView>,
+    owner: WeakEntity<CodeView>,
+) -> impl Fn(&FileId, CodeRow<'_>, &App) -> TargetElements {
+    let frame = Cell::new(None);
+    let lines = RefCell::new(Default::default());
+    move |file, row, cx| {
+        let current = Some(row.target_frame());
+        let mut lines = lines.borrow_mut();
+        if frame.replace(current) != current {
+            *lines = Default::default();
+        }
+        render_graph_targets((&owner, &mut lines), (file, row), cx)
+    }
+}
+
+#[derive(Default)]
+struct LineTargets {
+    line: Option<(FileId, usize)>,
+    fragments: FragmentTargets<TargetPresentation>,
+}
+
+impl LineTargets {
+    fn for_line(
+        &mut self,
+        file: &FileId,
+        offset: usize,
+    ) -> &mut FragmentTargets<TargetPresentation> {
+        if !matches!(&self.line, Some((id, start)) if id == file && *start == offset) {
+            self.line = Some((file.clone(), offset));
+            self.fragments = FragmentTargets::default();
+        }
+        &mut self.fragments
+    }
+}
+
+fn render_graph_targets(
+    (owner, lines): (&WeakEntity<CodeView>, &mut [LineTargets; 2]),
     (file, row): (&FileId, CodeRow<'_>),
     cx: &App,
-) -> Vec<(Range<usize>, AnyElement)> {
+) -> TargetElements {
     let Some(owner_entity) = owner.upgrade() else {
         return Vec::new();
     };
@@ -139,13 +181,14 @@ pub(super) fn graph_symbol_targets(
     if view.canvas.read(cx).state().tool() != CanvasTool::Select {
         return Vec::new();
     }
-    fragment_targets(file, (line, line_offset), visible)
-        .into_iter()
-        .filter_map(|(range, target)| {
-            let first = line_offset
-                .saturating_add(fragment)
-                .saturating_add(range.start);
-            let part = (first > target.offset().get() as usize).then_some(fragment);
+    let active = match row.side() {
+        CodeSide::Current => &mut lines[0],
+        CodeSide::Base => &mut lines[1],
+        _ => return Vec::new(),
+    };
+    active
+        .for_line(file, line_offset)
+        .visible((file, line, line_offset, visible), |target| {
             let target = excerpt
                 .declaration(target.offset())
                 .and_then(|block| SymbolTarget::declaration((file, document), excerpt, block))
@@ -157,13 +200,18 @@ pub(super) fn graph_symbol_targets(
                 .selection()
                 .symbols()
                 .iter()
-                .any(|s| s.id() == target.id() && s.offset() == target.offset());
-            let mut element = symbol_target((target, Some(document), part), owner, cx).size_full();
+                .any(|s| s.offset() == target.offset() && s.id() == target.id());
+            Some(TargetPresentation::new(target, selected))
+        })
+        .into_iter()
+        .map(|hit| {
+            let selected = hit.target.selected;
+            let mut element =
+                symbol_target((hit.target, Some(document), hit.part), owner, cx).size_full();
             if selected {
                 element = element.bg(cx.theme().foreground.opacity(0.52));
             }
-            let element = element.into_any_element();
-            Some((range, element))
+            (hit.range, element.into_any_element())
         })
         .collect()
 }
@@ -215,16 +263,43 @@ fn render_token(token: LineToken, cx: &Context<'_, CodeView>) -> AnyElement {
     let Some(target) = token.target else {
         return div().flex_none().child(token.text).into_any_element();
     };
+    let target = Rc::new(TargetPresentation::new(target, false));
     symbol_target((target, None, None), &cx.entity().downgrade(), cx)
         .child(token.text)
         .into_any_element()
 }
 
+struct TargetPresentation {
+    target: SymbolTarget,
+    label: SharedString,
+    selected: bool,
+}
+
+impl TargetPresentation {
+    fn new(target: SymbolTarget, selected: bool) -> Self {
+        const LABEL_NAME_CHARS: usize = 96;
+        let name = target.name();
+        // GPUI копирует подпись в каждый узел AccessKit. Подсказка хранит полное имя.
+        let (name, ellipsis) = name
+            .char_indices()
+            .nth(LABEL_NAME_CHARS)
+            .and_then(|(end, _)| name.get(..end))
+            .map_or((name, ""), |prefix| (prefix, "…"));
+        let label = format!("Select symbol {name}{ellipsis}");
+        Self {
+            target,
+            label: label.into(),
+            selected,
+        }
+    }
+}
+
 fn symbol_target(
-    (target, document, part): (SymbolTarget, Option<&Arc<str>>, Option<usize>),
+    (presentation, document, part): (Rc<TargetPresentation>, Option<&Arc<str>>, Option<usize>),
     owner: &WeakEntity<CodeView>,
     cx: &App,
 ) -> Stateful<Div> {
+    let target = &presentation.target;
     let mut id = format!(
         "symbol-target:{}:{}:{}",
         target.id().file().root().as_uuid(),
@@ -241,27 +316,27 @@ fn symbol_target(
     let id = SharedString::from(id);
     let click_document = document.cloned();
     let key_document = click_document.clone();
-    let click_target = target.clone();
-    let hover_name = target.name().to_owned();
-    let key_target = target;
+    let click = Rc::clone(&presentation);
+    let hover = Rc::clone(&presentation);
+    let label = presentation.label.clone();
     let click_owner = owner.clone();
     let key_owner = owner.clone();
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(format!("Select symbol {hover_name}"))
+        .aria_label(label)
         .focusable()
         .tab_stop(true)
         .flex_none()
         .hover(|style| style.bg(cx.theme().selection.opacity(0.25)))
         .focus_visible(|style| style.bg(cx.theme().selection.opacity(0.4)))
-        .tooltip(move |window, cx| Tooltip::new(hover_name.clone()).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(hover.target.name().to_owned()).build(window, cx))
         .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
             // GPUI переносит фокус следующим обработчиком и отменяет выбор фона.
             if click_owner
                 .update(cx, |view, cx| {
-                    if same_document(view, (&click_target, click_document.as_ref()), cx) {
-                        view.select_symbol((click_target.clone(), event.modifiers.shift), cx);
+                    if same_document(view, (&click.target, click_document.as_ref()), cx) {
+                        view.select_symbol((click.target.clone(), event.modifiers.shift), cx);
                     }
                 })
                 .is_err()
@@ -273,9 +348,9 @@ fn symbol_target(
             if event.keystroke.key == "enter"
                 && key_owner
                     .update(cx, |view, cx| {
-                        if same_document(view, (&key_target, key_document.as_ref()), cx) {
+                        if same_document(view, (&presentation.target, key_document.as_ref()), cx) {
                             view.select_symbol(
-                                (key_target.clone(), event.keystroke.modifiers.shift),
+                                (presentation.target.clone(), event.keystroke.modifiers.shift),
                                 cx,
                             );
                         }

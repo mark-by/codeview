@@ -177,9 +177,7 @@ impl CodeView {
                 .with_settings_controls(move |canvas, cx| {
                     Self::toolbar_settings(&tools, canvas, cx)
                 })
-                .with_code_targets(move |file, row, cx| {
-                    super::symbol_overlay::graph_symbol_targets(&owner, (file, row), cx)
-                })
+                .with_code_targets(super::symbol_overlay::graph_symbol_targets(owner))
         });
         let (commands, command_receiver, command_error) = match registry() {
             Ok((commands, receiver)) => (Some(commands), receiver, None),

@@ -1,5 +1,10 @@
 use num_traits::AsPrimitive;
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+};
 
 use codeview_model::{ByteOffset, FileId};
 use gpui_kit::{
@@ -38,6 +43,7 @@ pub(super) type CodeTargets = Rc<CodeTargetLayer>;
 pub(super) struct CodeTargetLayer {
     render: Box<RenderTargets>,
     visible: RefCell<Vec<(Bounds<Pixels>, CodeSide, ByteOffset)>>,
+    frame: Cell<u64>,
 }
 
 impl CodeTargetLayer {
@@ -45,11 +51,13 @@ impl CodeTargetLayer {
         Self {
             render,
             visible: RefCell::new(Vec::new()),
+            frame: Cell::new(0),
         }
     }
 
     pub(crate) fn begin_frame(&self) {
         self.visible.borrow_mut().clear();
+        self.frame.set(self.frame.get().wrapping_add(1));
     }
 
     fn record(
@@ -80,11 +88,12 @@ impl CodeTargetLayer {
 
     pub(super) fn elements<'a>(
         &'a self,
-        (file, row): (&FileId, CodeRow<'a>),
+        (file, mut row): (&FileId, CodeRow<'a>),
         (clip, cx): (Bounds<Pixels>, &App),
     ) -> impl Iterator<Item = (Bounds<Pixels>, AnyElement)> + 'a {
         let (shaped, code, tabs) = (row.shaped, row.code, row.tabs);
         let (side, line, offset) = (row.side, row.line_offset, row.fragment_offset);
+        row.target_frame = self.frame.get();
         (self.render)(file, row, cx)
             .into_iter()
             .filter_map(move |(range, element)| {
@@ -117,6 +126,7 @@ pub struct CodeRow<'a> {
     line_offset: Option<usize>,
     base_line_offset: Option<usize>,
     fragment_offset: usize,
+    target_frame: u64,
     shaped: &'a LineLayout,
     code: Bounds<Pixels>,
     tabs: &'a [(usize, usize)],
@@ -136,6 +146,7 @@ impl<'a> CodeRow<'a> {
             line_offset: excerpt.line_offset(index),
             base_line_offset: None,
             fragment_offset,
+            target_frame: 0,
             shaped,
             code,
             tabs,
@@ -185,6 +196,11 @@ impl<'a> CodeRow<'a> {
     /// Смещение фрагмента от начала исходной строки в байтах UTF-8.
     pub const fn fragment_offset(&self) -> usize {
         self.fragment_offset
+    }
+
+    /// Метка для переиспользования целей только в пределах одного кадра холста.
+    pub const fn target_frame(&self) -> impl Copy + Eq + use<> {
+        self.target_frame
     }
 }
 

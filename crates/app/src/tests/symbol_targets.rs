@@ -1,8 +1,10 @@
-use codeview_canvas::SourceExcerpt;
-use codeview_model::{FileId, RelativePath, RootId};
+use std::{collections::HashSet, time::Instant};
+
+use codeview_canvas::{CodeSide, SourceExcerpt};
+use codeview_model::{FileId, RelativePath, RootId, SymbolSide};
 
 use crate::app::{
-    symbol_targets::{SymbolTarget, line_start_offsets, line_tokens},
+    symbol_targets::{FragmentTargets, SymbolTarget, line_start_offsets, line_tokens},
     symbols::SymbolClass,
 };
 
@@ -63,6 +65,83 @@ fn declaration_context_selects_function_type_and_variable_queries() {
     assert_eq!(class_of(&targets, "Item"), SymbolClass::Type);
     assert_eq!(class_of(&targets, "run"), SymbolClass::Function);
     assert_eq!(class_of(&targets, "item"), SymbolClass::Variable);
+}
+
+#[test]
+fn wrapped_identifier_fragments_share_the_full_selection_name() {
+    let file = FileId::new(RootId::new(), "src/lib.rs".parse().expect("путь"));
+    let name = "é".repeat(32_768);
+    let source = format!("// строка\r\n\t{name}()\r\n");
+    let excerpt = SourceExcerpt::new(&source);
+    let line = excerpt.lines().get(1).expect("строка вызова");
+    let base = excerpt.line_offset(1).expect("смещение строки");
+    let name_start = 1;
+    let fragment_bytes = 128;
+    let mut targets = FragmentTargets::default();
+    let started = Instant::now();
+    let fragments: Vec<_> = (name_start..name_start + name.len())
+        .step_by(fragment_bytes)
+        .map(|start| targets.visible((&file, line, base, start..start + fragment_bytes), Some))
+        .collect();
+    let elapsed = started.elapsed();
+
+    let mut names = HashSet::new();
+    for (index, targets) in fragments.iter().enumerate() {
+        let [hit] = targets.as_slice() else {
+            panic!("Фрагмент должен содержать одну цель");
+        };
+        let target = &hit.target;
+        assert_eq!(hit.range, 0..fragment_bytes);
+        let part = (index != 0).then_some(name_start + index * fragment_bytes);
+        assert_eq!(hit.part, part);
+        assert_eq!(target.id().file(), &file);
+        assert_eq!(target.class(), SymbolClass::Function);
+        assert_eq!(target.offset().get() as usize, base + name_start);
+        names.insert(target.name().as_ptr());
+    }
+    let shared_name_bytes = names.len() * name.len();
+    eprintln!(
+        "Фрагменты: {}. Байт в имени: {}. Байт в сохранённых копиях имени: {}. Время подготовки: {:?}.",
+        fragments.len(),
+        name.len(),
+        shared_name_bytes,
+        elapsed,
+    );
+    let first = fragments
+        .first()
+        .and_then(|targets| targets.first())
+        .expect("первый фрагмент");
+    assert_eq!(first.target.name(), name);
+    assert_eq!(shared_name_bytes, name.len());
+}
+
+#[test]
+fn base_fragment_keeps_the_identifier_start_and_targets_its_suffix() {
+    let file = FileId::new(RootId::new(), "src/lib.rs".parse().expect("путь"));
+    let excerpt = SourceExcerpt::new("// base\r\n\tcallé(Next)");
+    let line = excerpt.lines().get(1).expect("строка вызова");
+    let base = excerpt.line_offset(1).expect("смещение строки");
+    let mut targets = FragmentTargets::default();
+    let on_base = |target: SymbolTarget| target.on_side(CodeSide::Base);
+    let split = "\tcall".len();
+    let head = targets.visible((&file, line, base, 0..split), on_base);
+
+    let tail = targets.visible((&file, line, base, split..line.text().len()), on_base);
+
+    let ([head], [call, next]) = (head.as_slice(), tail.as_slice()) else {
+        panic!("Ожидались вызов и следующий аргумент");
+    };
+    assert_eq!(call.range, 0.."é".len());
+    assert_eq!(call.part, Some(split));
+    assert_eq!(call.target.id().side(), SymbolSide::Base);
+    assert_eq!(call.target.offset().get() as usize, base + "\t".len());
+    assert_eq!(call.target.name(), "callé");
+    assert_eq!(call.target.class(), SymbolClass::Function);
+    assert_eq!(head.target, call.target);
+    assert_eq!(next.range, "é(".len().."é(Next".len());
+    assert_eq!(next.part, None);
+    assert_eq!(next.target.name(), "Next");
+    assert_eq!(next.target.class(), SymbolClass::Type);
 }
 
 fn targets_for_source(file: &FileId, source: &str) -> Vec<SymbolTarget> {

@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use codeview_canvas::{CodeBlock, CodeSide, SourceExcerpt, SourceLine, SyntaxRole};
 use codeview_model::{ByteOffset, FileId, SymbolId, SymbolSide};
@@ -125,62 +125,134 @@ pub(super) fn line_start_offsets(source: &str) -> Vec<usize> {
         .collect()
 }
 
-pub(super) fn fragment_targets(
-    file: &FileId,
-    (line, base): (&SourceLine, usize),
-    visible: Range<usize>,
-) -> Vec<(Range<usize>, SymbolTarget)> {
-    let mut result = Vec::new();
-    let mut span_start = 0_usize;
-    for span in line.spans() {
-        let text = span.text();
-        let start = span_start;
-        span_start = span_start.saturating_add(text.len());
+pub(super) struct VisibleTarget<T> {
+    pub(super) range: Range<usize>,
+    pub(super) target: Rc<T>,
+    pub(super) part: Option<usize>,
+}
+
+struct IdentifierTarget<T> {
+    bytes: Range<usize>,
+    target: Option<Rc<T>>,
+}
+
+impl<T> IdentifierTarget<T> {
+    fn clip(&self, visible: &Range<usize>) -> Option<VisibleTarget<T>> {
+        let left = self.bytes.start.max(visible.start);
+        let right = self.bytes.end.min(visible.end);
+        if left >= right {
+            return None;
+        }
+        Some(VisibleTarget {
+            range: left.saturating_sub(visible.start)..right.saturating_sub(visible.start),
+            target: Rc::clone(self.target.as_ref()?),
+            part: (left > self.bytes.start).then_some(visible.start),
+        })
+    }
+}
+
+pub(super) struct FragmentTargets<T> {
+    continuation: Option<IdentifierTarget<T>>,
+}
+
+impl<T> Default for FragmentTargets<T> {
+    fn default() -> Self {
+        Self { continuation: None }
+    }
+}
+
+impl<T> FragmentTargets<T> {
+    pub(super) fn visible(
+        &mut self,
+        (file, line, base, visible): (&FileId, &SourceLine, usize, Range<usize>),
+        mut prepare: impl FnMut(SymbolTarget) -> Option<T>,
+    ) -> Vec<VisibleTarget<T>> {
+        let mut result = Vec::new();
+        let mut start = visible.start;
+        // Холст передаёт фрагменты каждой стороны по порядку исходника.
+        if let Some(previous) = &self.continuation
+            && previous.bytes.contains(&start)
+        {
+            result.extend(previous.clip(&visible));
+            start = previous.bytes.end;
+        }
         if start >= visible.end {
-            break;
+            return result;
         }
-        if span_start <= visible.start || span.role() != SyntaxRole::Plain {
-            continue;
-        }
-        let inside =
-            visible.start.saturating_sub(start)..visible.end.saturating_sub(start).min(text.len());
-        let Some((offset, fragment)) = identifier_fragment(text, inside) else {
-            continue;
-        };
-        for (index, name) in split_identifiers(fragment) {
-            let at = start.saturating_add(offset).saturating_add(index);
-            let absolute = base.saturating_add(at);
-            let Some(target) = make_target(file, (name, absolute), (line.text(), base)) else {
-                continue;
-            };
-            let left = at.max(visible.start);
-            let right = at.saturating_add(name.len()).min(visible.end);
-            if left < right {
-                let start = left.saturating_sub(visible.start);
-                let end = right.saturating_sub(visible.start);
-                result.push((start..end, target));
+
+        self.continuation = None;
+        for (bytes, name) in fragment_identifiers(line, start..visible.end) {
+            let absolute = base.saturating_add(bytes.start);
+            let target = make_target(file, (name, absolute), (line.text(), base))
+                .and_then(&mut prepare)
+                .map(Rc::new);
+            let identifier = IdentifierTarget { bytes, target };
+            result.extend(identifier.clip(&visible));
+            if identifier.bytes.end > visible.end {
+                self.continuation = Some(identifier);
             }
         }
+        result
     }
-    result
+}
+
+fn fragment_identifiers(
+    line: &SourceLine,
+    visible: Range<usize>,
+) -> impl Iterator<Item = (Range<usize>, &str)> {
+    let mut span_start = 0_usize;
+    line.spans()
+        .map(move |span| {
+            let start = span_start;
+            span_start = span_start.saturating_add(span.text().len());
+            (start..span_start, span)
+        })
+        .take_while({
+            let end = visible.end;
+            move |(bytes, _)| bytes.start < end
+        })
+        .filter_map(move |(bytes, span)| {
+            if bytes.end <= visible.start || span.role() != SyntaxRole::Plain {
+                return None;
+            }
+            let inside = visible.start.saturating_sub(bytes.start)
+                ..visible.end.min(bytes.end).saturating_sub(bytes.start);
+            let (offset, fragment) = identifier_fragment(span.text(), inside)?;
+            Some((bytes.start.saturating_add(offset), fragment))
+        })
+        .flat_map(|(offset, fragment)| {
+            split_identifiers(fragment)
+                .into_iter()
+                .map(move |(start, name)| {
+                    let start = offset.saturating_add(start);
+                    (start..start.saturating_add(name.len()), name)
+                })
+        })
 }
 
 fn identifier_fragment(text: &str, visible: Range<usize>) -> Option<(usize, &str)> {
-    let start = text
-        .get(..visible.start)?
-        .chars()
-        .rev()
-        .take_while(|character| is_continue(*character))
-        .fold(visible.start, |offset, character| {
-            offset.saturating_sub(character.len_utf8())
-        });
-    let end = text
-        .get(visible.end..)?
-        .chars()
-        .take_while(|character| is_continue(*character))
-        .fold(visible.end, |offset, character| {
-            offset.saturating_add(character.len_utf8())
-        });
+    let middle = text.get(visible.clone())?;
+    let start = if middle.starts_with(is_continue) {
+        text.get(..visible.start)?
+            .chars()
+            .rev()
+            .take_while(|character| is_continue(*character))
+            .fold(visible.start, |offset, character| {
+                offset.saturating_sub(character.len_utf8())
+            })
+    } else {
+        visible.start
+    };
+    let end = if middle.ends_with(is_continue) {
+        text.get(visible.end..)?
+            .chars()
+            .take_while(|character| is_continue(*character))
+            .fold(visible.end, |offset, character| {
+                offset.saturating_add(character.len_utf8())
+            })
+    } else {
+        visible.end
+    };
     Some((start, text.get(start..end)?))
 }
 
