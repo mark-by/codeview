@@ -6,10 +6,23 @@ use crate::SourceError;
 
 fn is_artifact_directory(path: &Path) -> bool {
     match path.file_name().and_then(|name| name.to_str()) {
-        Some("debug" | "release") => path.parent().is_some_and(|dir| dir.ends_with("target")),
+        Some("debug" | "release") => path.parent().is_some_and(|dir| {
+            dir.ends_with("target")
+                || dir.parent().is_some_and(|root| root.ends_with("target"))
+                    && dir
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.split('-').count() >= 3)
+        }),
+        Some("cache" | "unplugged") => path.parent().is_some_and(|dir| dir.ends_with(".yarn")),
+        Some("composer") => path.ends_with("vendor/composer"),
+        Some("providers" | "modules") => {
+            path.parent().is_some_and(|dir| dir.ends_with(".terraform"))
+        }
         Some(
             "node_modules" | ".pnpm-store" | "__pycache__" | ".pytest_cache" | ".mypy_cache"
-            | ".ruff_cache" | ".parcel-cache" | ".turbo" | ".next" | ".nuxt" | "CMakeFiles",
+            | ".ruff_cache" | ".parcel-cache" | ".turbo" | ".next" | ".nuxt" | "CMakeFiles"
+            | ".venv" | ".gradle" | ".dart_tool",
         ) => true,
         _ => false,
     }
@@ -20,6 +33,9 @@ fn is_artifact_file(path: &Path) -> bool {
         return false;
     };
     matches!(name, ".DS_Store" | ".rustc_info.json" | "CMakeCache.txt")
+        || path.ends_with("obj/project.assets.json")
+        || (name.ends_with(".AssemblyInfo.cs") || name.ends_with(".GlobalUsings.g.cs"))
+            && path.ancestors().any(|dir| dir.ends_with("obj"))
         || [
             ".min.js",
             ".min.css",
