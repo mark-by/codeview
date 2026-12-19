@@ -75,7 +75,7 @@ impl SourceTracker {
         self.root_id
     }
 
-    /// Меняет правила следующей сверки исходников, но не состав инвентаря.
+    /// Включает учёт .gitignore и пропуск артефактов. Инвентарь не меняется.
     pub const fn set_skip_gitignore(&mut self, enabled: bool) {
         self.rules.respect_gitignore = enabled;
     }
@@ -313,9 +313,11 @@ impl SourceTracker {
         let Some(metadata) = local_metadata(&absolute)? else {
             return Ok(remove_scope(&mut self.state.lock(), relative));
         };
-        let (ignore_match, error) = context
-            .matcher
-            .matched_with_errors(Path::new(relative.as_str()), metadata.is_dir());
+        let path = Path::new(relative.as_str());
+        if self.rules.respect_gitignore && IndexingRules::is_artifact(path, metadata.is_dir()) {
+            return Ok(remove_scope(&mut self.state.lock(), relative));
+        }
+        let (ignore_match, error) = context.matcher.matched_with_errors(path, metadata.is_dir());
         if let Some(error) = error {
             return Err(SourceError::Ignore(error));
         }

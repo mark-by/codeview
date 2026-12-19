@@ -4,6 +4,8 @@ use crate::{SourceChangeKind, SourceError, SourceSnapshot, SourceTracker};
 use codeview_model::{RelativePath, RootId};
 use tempfile::TempDir;
 
+mod defaults;
+
 fn path(value: &str) -> RelativePath {
     RelativePath::new(value).expect("тестовый относительный путь должен быть валидным")
 }

@@ -4,6 +4,53 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
 use crate::SourceError;
 
+fn is_artifact_directory(path: &Path) -> bool {
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some("debug" | "release") => path.parent().is_some_and(|dir| dir.ends_with("target")),
+        Some(
+            "node_modules" | ".pnpm-store" | "__pycache__" | ".pytest_cache" | ".mypy_cache"
+            | ".ruff_cache" | ".parcel-cache" | ".turbo" | ".next" | ".nuxt" | "CMakeFiles",
+        ) => true,
+        _ => false,
+    }
+}
+
+fn is_artifact_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    matches!(name, ".DS_Store" | ".rustc_info.json" | "CMakeCache.txt")
+        || [
+            ".min.js",
+            ".min.css",
+            ".js.map",
+            ".mjs.map",
+            ".cjs.map",
+            ".css.map",
+            ".tsbuildinfo",
+        ]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+        || matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some(
+                "o" | "rlib"
+                    | "rmeta"
+                    | "pyc"
+                    | "pyo"
+                    | "class"
+                    | "jar"
+                    | "exe"
+                    | "dll"
+                    | "dylib"
+                    | "so"
+                    | "wasm"
+                    | "pdb"
+                    | "nupkg"
+            )
+        )
+}
+
 /// Проверяет весь набор масок тем же способом, что и обход корня.
 ///
 /// # Errors
@@ -53,6 +100,19 @@ impl IndexingRules {
             respect_gitignore,
             exclusions: Arc::new(compile(patterns.as_ref())?),
         })
+    }
+
+    /// Проверяет предков и при точечной сверке, когда обход их не посещает.
+    pub(crate) fn is_artifact(path: &Path, is_dir: bool) -> bool {
+        let directory = if is_dir {
+            Some(path)
+        } else {
+            if is_artifact_file(path) {
+                return true;
+            }
+            path.parent()
+        };
+        directory.is_some_and(|dir| dir.ancestors().any(is_artifact_directory))
     }
 
     pub(crate) fn excludes(&self, path: &Path) -> bool {

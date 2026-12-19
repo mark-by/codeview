@@ -10,7 +10,7 @@ pub(super) struct ScanContext<'a> {
     root_id: RootId,
     root: &'a Path,
     generation: &'a ScanGeneration,
-    skip_gitignore: bool,
+    use_defaults: bool,
     rules: &'a crate::IndexingRules,
 }
 
@@ -18,13 +18,13 @@ impl<'a> ScanContext<'a> {
     pub(super) fn new(
         tracker: &'a super::SourceTracker,
         generation: &'a ScanGeneration,
-        skip_gitignore: bool,
+        use_defaults: bool,
     ) -> Self {
         Self {
             root_id: tracker.root_id,
             root: &tracker.root,
             generation,
-            skip_gitignore,
+            use_defaults,
             rules: &tracker.rules,
         }
     }
@@ -65,7 +65,8 @@ pub(super) fn visit(
     start: &Path,
     mut file: impl FnMut(FileId, &Path, &fs::Metadata) -> Result<(), SourceError>,
 ) -> Result<(), SourceError> {
-    let mut walk = walker(context.root, context.skip_gitignore);
+    let use_defaults = context.use_defaults;
+    let mut walk = walker(context.root, use_defaults);
     let scope = start.to_owned();
     let root = context.root.to_owned();
     let rules = context.rules.clone();
@@ -73,9 +74,11 @@ pub(super) fn visit(
         let path = entry.path();
         !is_git_metadata_name(entry.file_name())
             && (path.starts_with(&scope) || scope.starts_with(path))
-            && path
-                .strip_prefix(&root)
-                .is_ok_and(|relative| !rules.excludes(relative))
+            && path.strip_prefix(&root).is_ok_and(|relative| {
+                let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+                !(rules.excludes(relative)
+                    || use_defaults && crate::IndexingRules::is_artifact(relative, is_dir))
+            })
     });
     for entry in walk.build() {
         check_cancelled(context.generation)?;
