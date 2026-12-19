@@ -66,7 +66,7 @@ exec python3 "{}" --mode full --external-uri file:///other.cs"#,
     let root = RootId::new();
     let lsp = LspWorkspace::open(root, project.clone(), dirs.cache_dir()).await?;
     let language = Language::CSharp;
-    Dotnet::select(&dirs, &host).await?;
+    Dotnet::save_selection(&dirs, Some(&host))?;
     let operation = Operation {
         lsp: Some(Arc::new(lsp)),
         project: Some(project.clone()),

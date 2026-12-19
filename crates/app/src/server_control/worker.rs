@@ -25,13 +25,17 @@ pub(super) struct Report {
     pub(super) status: Result<(), String>,
     pub(super) profile: ServerPreference,
     pub(super) cancelled: bool,
-    pub(super) updated_peers: BTreeMap<RootId, ServerState>,
+    pub(super) updated_peers: BTreeMap<RootId, (Arc<LspWorkspace>, ServerState)>,
 }
 
 impl Operation {
     pub(super) async fn run(mut self, action: ServerAction) -> Report {
         let change = action.preference_change();
-        let result = self.execute(action).await;
+        let result = if self.cancel.is_cancelled() {
+            Err(anyhow::anyhow!("Language server operation cancelled"))
+        } else {
+            self.execute(action).await
+        };
         let cancelled = result.is_err() && self.cancel.is_cancelled();
         let updated_peers =
             if result.is_ok() && matches!(change, Some(PreferenceChange::Executable)) {
@@ -162,7 +166,7 @@ impl Operation {
         Ok(())
     }
 
-    async fn update_peers(&self) -> BTreeMap<RootId, ServerState> {
+    async fn update_peers(&self) -> BTreeMap<RootId, (Arc<LspWorkspace>, ServerState)> {
         let mut states = BTreeMap::new();
         for (root, path, lsp) in &self.peers {
             let result = async {
@@ -176,7 +180,7 @@ impl Operation {
             .await;
             match result {
                 Ok(state) => {
-                    states.insert(*root, state);
+                    states.insert(*root, (Arc::clone(lsp), state));
                 }
                 Err(error) => tracing::warn!(%error, "Не удалось обновить профиль LSP проекта"),
             }

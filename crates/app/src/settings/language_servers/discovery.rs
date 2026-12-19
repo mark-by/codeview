@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use codeview_lsp::{Language, LaunchProfile};
-use codeview_persistence::WorkspaceStore;
+use codeview_persistence::{AppDirectories, WorkspaceStore};
 use gpui_kit::{
     Context, Div, ParentElement as _, Styled as _, WeakEntity,
     component::{
@@ -13,12 +13,51 @@ use gpui_kit::{
 };
 
 use super::{CodeView, Detail, Page, ServerEditor, list::text_label};
-use crate::app::managed_server::Dotnet;
+use crate::app::{
+    managed_server::Dotnet,
+    server_control::{SessionTarget, sdk::SdkRequest},
+};
 
 pub(super) enum SdkChoice {
     Restore,
     Select(PathBuf),
     Reset,
+}
+
+enum SdkDiscovery {
+    Restore(Option<PathBuf>),
+    Change {
+        request: SdkRequest,
+        path: Option<PathBuf>,
+        targets: Vec<SessionTarget>,
+    },
+}
+
+impl SdkDiscovery {
+    async fn run(self, directories: &AppDirectories) -> anyhow::Result<SdkDetection> {
+        match self {
+            Self::Restore(project) => restore_sdk(directories, project.as_deref()).await,
+            Self::Change {
+                request,
+                path: Some(path),
+                targets,
+            } => {
+                let sdk = Dotnet::detect(Some(&path)).await?;
+                request
+                    .commit((directories, &targets), Some(&sdk.path))
+                    .await?;
+                Ok((Some(sdk.path.clone()), Ok(sdk)))
+            }
+            Self::Change {
+                request,
+                path: None,
+                targets,
+            } => {
+                request.commit((directories, &targets), None).await?;
+                Ok((None, Dotnet::detect(None).await))
+            }
+        }
+    }
 }
 
 pub(super) fn load_global_preferences(
@@ -65,39 +104,43 @@ pub(super) fn load_global_preferences(
 }
 
 impl ServerEditor {
-    pub(super) fn discover(&mut self, choice: SdkChoice, cx: &Context<'_, Self>) {
+    pub(super) fn discover(&mut self, choice: SdkChoice, cx: &mut Context<'_, Self>) {
         let (Some(detail), Some(owner)) = (&mut self.detail, self.owner.upgrade()) else {
             return;
         };
-        let owner = owner.read(cx);
         let (root, language) = detail.server;
-        let project = root
-            .and_then(|root| owner.coordinator_for(root))
-            .map(|coordinator| coordinator.root().path().to_owned());
-        let dirs = owner.runtime.directories();
-        let targets = if matches!(choice, SdkChoice::Restore) {
-            Vec::new()
-        } else {
-            owner.server_targets()
+        let dirs = owner.read(cx).runtime.directories();
+        let sdk = match (language, choice) {
+            (Language::CSharp, SdkChoice::Restore) => {
+                let project = root
+                    .and_then(|root| owner.read(cx).coordinator_for(root))
+                    .map(|coordinator| coordinator.root().path().to_owned());
+                Some(SdkDiscovery::Restore(project))
+            }
+            (Language::CSharp, choice @ (SdkChoice::Select(_) | SdkChoice::Reset)) => {
+                let path = if let SdkChoice::Select(path) = choice {
+                    Some(path)
+                } else {
+                    None
+                };
+                Some(SdkDiscovery::Change {
+                    request: SdkRequest::begin(&dirs, cx),
+                    path,
+                    targets: owner.read(cx).server_targets(),
+                })
+            }
+            _ => None,
+        };
+        let request = match &sdk {
+            Some(SdkDiscovery::Change { request, .. }) => Some(request.clone()),
+            Some(SdkDiscovery::Restore(_)) | None => None,
         };
         detail.sdk = None;
-        let worker = owner.runtime.spawn(async move {
+        let worker = owner.read(cx).runtime.spawn(async move {
             let detected = LaunchProfile::standard(language).verify().await.ok();
-            let sdk = if language == Language::CSharp {
-                let result = match choice {
-                    SdkChoice::Restore => restore_sdk(&dirs, project.as_deref()).await,
-                    SdkChoice::Select(path) => {
-                        let sdk = Dotnet::select(&dirs, &path).await;
-                        if let Ok(sdk) = &sdk {
-                            update_sdk(&targets, Some(&sdk.path)).await;
-                        }
-                        sdk.map(|sdk| (Some(sdk.path.clone()), Ok(sdk)))
-                    }
-                    SdkChoice::Reset => reset_sdk(&dirs, &targets).await,
-                };
-                Some(result)
-            } else {
-                None
+            let sdk = match sdk {
+                Some(sdk) => Some(sdk.run(&dirs).await),
+                None => None,
             };
             (detected, sdk)
         });
@@ -109,6 +152,11 @@ impl ServerEditor {
             };
             if let Err(error) = editor.update(cx, |editor, cx| {
                 if let Some(detail) = &mut editor.detail {
+                    if request.as_ref().is_some_and(SdkRequest::superseded) {
+                        editor.discover(SdkChoice::Restore, cx);
+                        cx.notify();
+                        return;
+                    }
                     match result {
                         Ok((detected, sdk)) => {
                             detail.detected = detail.detected.take().or(detected);
@@ -198,7 +246,7 @@ impl ServerEditor {
 type SdkDetection = (Option<PathBuf>, anyhow::Result<Dotnet>);
 
 async fn restore_sdk(
-    directories: &codeview_persistence::AppDirectories,
+    directories: &AppDirectories,
     project: Option<&std::path::Path>,
 ) -> anyhow::Result<SdkDetection> {
     let store = WorkspaceStore::open(directories)?;
@@ -211,27 +259,4 @@ async fn restore_sdk(
         .and_then(|profile| profile.executable);
     let sdk = Dotnet::detect(path.as_deref()).await;
     Ok((path, sdk))
-}
-
-async fn reset_sdk(
-    directories: &codeview_persistence::AppDirectories,
-    targets: &[crate::app::server_control::SessionTarget],
-) -> anyhow::Result<SdkDetection> {
-    WorkspaceStore::open(directories)?.save_server_executable(Dotnet::PREFERENCE, None)?;
-    update_sdk(targets, None).await;
-    Ok((None, Dotnet::detect(None).await))
-}
-
-async fn update_sdk(
-    targets: &[crate::app::server_control::SessionTarget],
-    path: Option<&std::path::Path>,
-) {
-    for (root, _, lsp) in targets {
-        if let Err(error) = lsp
-            .set_next_dotnet(path.map(std::path::Path::to_owned))
-            .await
-        {
-            tracing::warn!(%error, ?root, "Не удалось обновить путь dotnet для проекта");
-        }
-    }
 }

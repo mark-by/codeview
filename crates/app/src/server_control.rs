@@ -13,6 +13,9 @@ use crate::app::{
     runtime::RootSession,
 };
 
+pub(super) mod sdk;
+#[cfg(test)]
+mod tests;
 mod worker;
 
 type Key = (Option<RootId>, Language);
@@ -90,7 +93,8 @@ struct Control {
     profile: ServerPreference,
     discovered: Option<PathBuf>,
     generation: u64,
-    pending: Option<CancellationToken>,
+    pending: Option<Arc<CancellationToken>>,
+    publication: Option<watch::Receiver<()>>,
     stage: Option<Stage>,
     error: Option<String>,
     log: Vec<String>,
@@ -106,6 +110,12 @@ impl Drop for Control {
 }
 
 impl Control {
+    fn owns(&self, action: &Arc<CancellationToken>) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, action))
+    }
+
     fn record(&mut self, message: String) {
         if self.log.len() == 100 {
             self.log.remove(0);
@@ -115,6 +125,7 @@ impl Control {
 
     fn finish(&mut self, outcome: Result<(), String>) {
         self.pending = None;
+        self.publication = None;
         let stage = self.stage.take();
         self.error = None;
         match outcome {
@@ -139,12 +150,99 @@ impl Control {
             }
         }
     }
+
+    fn apply_preference(
+        &mut self,
+        (change, profile): (PreferenceChange, &ServerPreference),
+        state: Option<&ServerState>,
+    ) {
+        match change {
+            PreferenceChange::Executable => {
+                self.profile.executable.clone_from(&profile.executable);
+                self.profile.managed.clone_from(&profile.managed);
+                self.discovered = match state {
+                    Some(ServerState::Ready { executable }) => Some(executable.clone()),
+                    _ => None,
+                };
+            }
+            PreferenceChange::AutoStart => self.profile.auto_start = profile.auto_start,
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct ServerControls(BTreeMap<Key, Control>);
 
+struct ServerRun<'a> {
+    control: &'a mut Control,
+    cancel: Arc<CancellationToken>,
+    prerequisite: Option<watch::Receiver<()>>,
+    published: Option<watch::Sender<()>>,
+}
+
 impl ServerControls {
+    fn update_stage(
+        &mut self,
+        (key, cancel): (Key, &Arc<CancellationToken>),
+        stage: Stage,
+    ) -> bool {
+        let Some(control) = self.0.get_mut(&key) else {
+            return false;
+        };
+        if !control.owns(cancel) || control.stage == Some(stage) {
+            return false;
+        }
+        control.stage = Some(stage);
+        control.record(format!("{stage:?}"));
+        true
+    }
+
+    fn begin(&mut self, key: Key, action: &ServerAction) -> Option<ServerRun<'_>> {
+        let change = action.preference_change();
+        let mut prerequisite = None;
+        for (&other, control) in &self.0 {
+            if other == key || other.1 != key.1 || control.pending.is_none() {
+                continue;
+            }
+            if change.is_some() {
+                return None;
+            }
+            if let Some(publication) = &control.publication {
+                prerequisite = Some(publication.clone());
+            }
+        }
+        let control = self.0.entry(key).or_default();
+        if matches!(action, ServerAction::Cancel) {
+            if control.stage.is_some()
+                && let Some(cancel) = &control.pending
+            {
+                cancel.cancel();
+            }
+            return None;
+        }
+        if control.pending.is_some() {
+            return None;
+        }
+        let cancel = Arc::new(CancellationToken::new());
+        control.generation = control.generation.wrapping_add(1);
+        control.pending = Some(Arc::clone(&cancel));
+        control.cancelled = false;
+        control.error = None;
+        control.record(action.label().into());
+        control.stage = matches!(action, ServerAction::Install(_)).then_some(Stage::Download);
+        let published = change.map(|_| {
+            let (sender, receiver) = watch::channel(());
+            control.publication = Some(receiver);
+            sender
+        });
+        Some(ServerRun {
+            control,
+            cancel,
+            prerequisite,
+            published,
+        })
+    }
+
     pub(crate) fn attach(&mut self, session: &mut RootSession) {
         let profiles = std::mem::take(&mut session.profiles);
         self.load(
@@ -299,45 +397,42 @@ impl CodeView {
         } else {
             Vec::new()
         };
-        if change.is_some()
-            && self.roots.controls.0.iter().any(|(other, control)| {
-                *other != key && other.1 == language && control.pending.is_some()
-            })
-        {
+        let Some(ServerRun {
+            control,
+            cancel,
+            prerequisite,
+            published,
+        }) = self.roots.controls.begin(key, &action)
+        else {
             return;
-        }
-        let control = self.roots.controls.0.entry(key).or_default();
-        if let Some(cancel) = &control.pending {
-            if matches!(action, ServerAction::Cancel) && control.stage.is_some() {
-                cancel.cancel();
-            }
-            return;
-        }
-        if matches!(action, ServerAction::Cancel) {
-            return;
-        }
-        let cancel = CancellationToken::new();
-        control.generation = control.generation.wrapping_add(1);
+        };
         let generation = control.generation;
-        control.pending = Some(cancel.clone());
-        control.cancelled = false;
-        control.error = None;
-        control.record(action.label().into());
         let (progress, mut stages) = watch::channel(Stage::Download);
-        let installing = matches!(action, ServerAction::Install(_));
-        control.stage = installing.then_some(Stage::Download);
+        let installing = control.stage.is_some();
+        let directories = self.runtime.directories();
+        let csharp = (language == Language::CSharp).then(|| sdk::profile_writes(&directories, cx));
         let operation = worker::Operation {
             lsp: lsp.clone(),
             project,
             peers,
-            directories: self.runtime.directories(),
+            directories,
             language: key.1,
             profile: control.profile.clone(),
-            cancel,
+            cancel: cancel.as_ref().clone(),
             progress,
         };
         cx.notify();
-        let worker = match self.runtime.spawn(operation.run(action)) {
+        let worker = match self.runtime.spawn(async move {
+            // Локальный запуск ждёт применения глобального профиля и снимка состояний.
+            if let Some(mut prerequisite) = prerequisite {
+                while prerequisite.changed().await.is_ok() {}
+            }
+            let _guard = match &csharp {
+                Some(writes) => Some(writes.lock().await),
+                None => None,
+            };
+            operation.run(action).await
+        }) {
             Ok(worker) => worker,
             Err(error) => return control.finish(Err(error)),
         };
@@ -347,13 +442,7 @@ impl CodeView {
                     let stage = *stages.borrow_and_update();
                     if owner
                         .update(cx, |view, cx| {
-                            if let Some(control) = view.roots.controls.0.get_mut(&key)
-                                && control.generation == generation
-                                && control.pending.is_some()
-                                && control.stage != Some(stage)
-                            {
-                                control.stage = Some(stage);
-                                control.record(format!("{stage:?}"));
+                            if view.roots.controls.update_stage((key, &cancel), stage) {
                                 cx.notify();
                             }
                         })
@@ -365,6 +454,15 @@ impl CodeView {
             }
             let result = worker.await;
             if let Err(error) = owner.update(cx, |view, cx| {
+                if !view
+                    .roots
+                    .controls
+                    .0
+                    .get(&key)
+                    .is_some_and(|control| control.owns(&cancel))
+                {
+                    return;
+                }
                 if let Some(root) = key.0
                     && !view
                         .lsp_for(root)
@@ -379,6 +477,7 @@ impl CodeView {
             }) {
                 tracing::debug!(%error, "Окно закрыто до завершения операции LSP");
             }
+            drop(published);
         })
         .detach();
     }
@@ -401,21 +500,25 @@ impl CodeView {
                 return true;
             }
         };
-        control.profile = report.profile.clone();
-        let saved = report.status.is_ok();
-        if saved && matches!(change, Some(PreferenceChange::Executable)) {
-            control.discovered = match &report.state {
-                ServerState::Ready { executable } => Some(executable.clone()),
-                _ => None,
-            };
+        let change = change.filter(|_| report.status.is_ok());
+        if let Some(change) = change {
+            control.apply_preference((change, &report.profile), Some(&report.state));
         }
         control.cancelled = report.cancelled;
         control.finish(report.status);
         if let Some(servers) = key.0.and_then(|root| self.servers_for_mut(root)) {
             servers.insert(key.1, report.state);
         }
-        if let Some(change) = change.filter(|_| saved) {
-            self.apply_global_server_change((key, change), (&report.profile, report.updated_peers));
+        if let Some(change) = change {
+            let peer_states = report
+                .updated_peers
+                .into_iter()
+                .filter_map(|(root, (lsp, state))| {
+                    let active = self.lsp_for(root)?;
+                    Arc::ptr_eq(&active, &lsp).then_some((root, state))
+                })
+                .collect();
+            self.apply_global_server_change((key, change), (&report.profile, peer_states));
         }
         true
     }
@@ -429,17 +532,10 @@ impl CodeView {
             if (root, language) == key || language != key.1 {
                 continue;
             }
-            match change {
-                PreferenceChange::Executable => {
-                    control.profile.executable.clone_from(&profile.executable);
-                    control.profile.managed.clone_from(&profile.managed);
-                    control.discovered = match root.and_then(|root| peer_states.get(&root)) {
-                        Some(ServerState::Ready { executable }) => Some(executable.clone()),
-                        _ => None,
-                    };
-                }
-                PreferenceChange::AutoStart => control.profile.auto_start = profile.auto_start,
-            }
+            control.apply_preference(
+                (change, profile),
+                root.and_then(|root| peer_states.get(&root)),
+            );
         }
         for (root, state) in peer_states {
             if let Some(servers) = self.servers_for_mut(root) {

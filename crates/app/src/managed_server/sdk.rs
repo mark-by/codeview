@@ -16,11 +16,10 @@ pub(in crate::app) struct Dotnet {
 impl Dotnet {
     pub(crate) const PREFERENCE: &'static str = "csharp:dotnet";
 
-    pub(crate) async fn select(directories: &AppDirectories, path: &Path) -> Result<Self> {
-        let sdk = Self::detect(Some(path)).await?;
+    pub(crate) fn save_selection(directories: &AppDirectories, path: Option<&Path>) -> Result<()> {
         WorkspaceStore::open(directories)?
-            .save_server_executable(Self::PREFERENCE, Some((&sdk.path, None)))?;
-        Ok(sdk)
+            .save_server_executable(Self::PREFERENCE, path.map(|path| (path, None)))?;
+        Ok(())
     }
 
     pub(crate) async fn detect(selected: Option<&Path>) -> Result<Self> {

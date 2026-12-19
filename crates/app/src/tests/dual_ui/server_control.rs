@@ -9,6 +9,103 @@ use crate::app::{
     lsp_workspace::LspWorkspace, server_control::ServerAction, tests::lsp_workflow::fake_client,
 };
 
+#[cfg(unix)]
+#[test]
+fn local_start_overlapping_global_verify_launches_the_new_executable() -> anyhow::Result<()> {
+    overlap_global_verify(ServerAction::Start)
+}
+
+#[cfg(unix)]
+#[test]
+fn local_stop_overlapping_global_verify_leaves_the_new_executable_ready() -> anyhow::Result<()> {
+    overlap_global_verify(ServerAction::Stop)
+}
+
+#[cfg(unix)]
+fn overlap_global_verify(action: ServerAction) -> anyhow::Result<()> {
+    use std::{os::unix::fs::PermissionsExt as _, path::Path};
+
+    use codeview_lsp::{LaunchProfile, LspClient};
+
+    let storage = tempfile::tempdir()?;
+    let home = storage.path();
+    let dirs = AppDirectories::from_roots(&home.join("support"), &home.join("cache"));
+    let project = home.join("project");
+    fs::create_dir(&project)?;
+    fs::write(project.join("main.py"), "x = 1")?;
+    let probe_started = home.join("probe-started");
+    let release_probe = home.join("release-probe");
+    let launched = home.join("launched-new");
+    let fake_server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lsp/tests/fake_server.py");
+    let old = home.join("old-server");
+    let new = home.join("new-server");
+    let exec = format!(
+        "exec python3 '{}' --mode full --external-uri file:///other.py",
+        fake_server.display()
+    );
+    fs::write(&old, format!("#!/bin/sh\n{exec}\n"))?;
+    fs::write(
+        &new,
+        format!(
+            "#!/bin/sh\nif [ \"${{PWD##*/}}\" = workspace ]; then\n\
+             : > '{}'\nwhile [ ! -f '{}' ]; do sleep 0.01; done\n\
+             else\n: > '{}'\nfi\n{exec}\n",
+            probe_started.display(),
+            release_probe.display(),
+            launched.display(),
+        ),
+    )?;
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(&new, fs::Permissions::from_mode(0o700))?;
+    let language = Language::Python;
+    let client = LspClient::new().with_profile(LaunchProfile::local(language, old)?);
+    let mut ui = Ui::start(dirs, Some(&project));
+    ui.wait_for(|view, _| view.documents.len() == 1);
+    let root = ui.frame(|view, _, _| view.settings.as_ref().unwrap().root().id());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let lsp = runtime.block_on(LspWorkspace::with_client(root, project, client))?;
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, _| view.lsp = Some(Arc::new(lsp)));
+    });
+    let run = |ui: &mut Ui, root, action| {
+        ui.cx.update(|cx| {
+            ui.view.update(cx, |view, cx| {
+                view.server_action(((root, language), action), cx);
+            });
+        });
+    };
+    let stop = matches!(action, ServerAction::Stop);
+    if stop {
+        run(&mut ui, Some(root), ServerAction::Start);
+        ui.wait_for(|view, _| view.server_info(root, language).state == ServerState::Running);
+    }
+
+    // Удерживаем Verify на initialize, пока другая сессия отправляет Start или Stop.
+    run(&mut ui, None, ServerAction::Verify(new.clone()));
+    ui.wait_for(|_, _| probe_started.exists());
+    run(&mut ui, Some(root), action);
+    fs::write(release_probe, "")?;
+    ui.wait_for(|view, _| {
+        !view.server_info(None, language).operation.busy
+            && !view.server_info(root, language).operation.busy
+    });
+
+    // Проверяем состояние Stop или исполняемый файл реально поднятого процесса Start.
+    ui.frame(|view, _, _| {
+        let info = view.server_info(root, language);
+        assert_eq!(info.executable.as_ref(), Some(&new));
+        if stop {
+            assert_eq!(info.state, ServerState::Ready { executable: new });
+        } else {
+            assert_eq!(info.state, ServerState::Running);
+            assert!(launched.exists());
+        }
+    });
+    Ok(())
+}
+
 #[test]
 fn retry_keeps_the_selected_project_and_server_after_installation_failure() -> anyhow::Result<()> {
     let storage = tempfile::tempdir()?;
