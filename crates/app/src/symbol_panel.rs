@@ -167,7 +167,10 @@ impl CodeView {
             Ok(location) => {
                 self.navigate_scoped_answer((query, location), cx);
             }
-            Err(location) => cx.open_url(location.url().as_str()),
+            Err(location) => {
+                self.cancel_symbol_navigation();
+                cx.open_url(location.url().as_str());
+            }
         }
     }
 

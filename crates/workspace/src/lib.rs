@@ -22,6 +22,7 @@ mod engine {
     mod pipeline;
     mod snapshot;
 
+    pub use analysis::language as analysis_language;
     pub use coordinator::WorkspaceCoordinator;
     pub use error::WorkspaceError;
     pub use live::LiveWorkspace;

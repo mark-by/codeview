@@ -1,4 +1,4 @@
-use codeview_model::{SourceLocation, SymbolId};
+use codeview_model::{SourceLocation, SymbolId, SymbolSide};
 use codeview_search::SearchIndex;
 use codeview_symbols::SymbolAnswer;
 use gpui_kit::{App, SharedString};
@@ -7,7 +7,10 @@ use crate::app::shell::CodeView;
 
 impl CodeView {
     pub(super) fn symbol_label(&self, symbol: &SymbolId) -> String {
-        let name = symbol.path().join("::");
+        let mut name = symbol.path().join("::");
+        if symbol.side() == SymbolSide::Base {
+            name.push_str(" · Git base");
+        }
         if let Some(index) = self
             .search_index
             .as_ref()
@@ -24,7 +27,7 @@ impl CodeView {
         (prefix, cx): (std::fmt::Arguments<'_>, &App),
     ) -> (SharedString, String) {
         let index = self.search_index.as_deref();
-        if self.symbols.is_base(answer.symbol().id()) {
+        if answer.symbol().id().side() == SymbolSide::Base {
             let line = source.workspace().ok().and_then(|location| {
                 self.canvas
                     .read(cx)

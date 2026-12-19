@@ -17,6 +17,7 @@ use gpui_kit::{App, SharedString};
 
 use super::super::{CodeView, Group};
 use crate::app::symbol_selection::AnswerOrigin;
+use crate::app::symbol_targets::code_side;
 
 pub(super) struct Locations {
     symbol: SelectedSymbol,
@@ -107,7 +108,7 @@ impl Locations {
             Status::Current {
                 queries: answers.iter().map(|answer| answer.query_id()).collect(),
                 pending,
-                side: view.symbols.side(self.symbol.id()),
+                side: code_side(self.symbol.id()),
             }
         } else {
             Status::Stale
@@ -170,7 +171,7 @@ impl Locations {
 
     pub(super) fn can_navigate(&self, row: &Row, (view, cx): (&CodeView, &App)) -> bool {
         self.is_current(view)
-            && row.side == view.symbols.side(self.symbol.id())
+            && row.side == code_side(self.symbol.id())
             && row.snippet(view.canvas.read(cx)).is_some()
             && has_source_range(view, (&row.location, row.side))
             && view.answer_groups(&self.symbol).any(|group| {
@@ -190,7 +191,7 @@ fn collect_rows(view: &CodeView, answers: &[&SymbolAnswer], cx: &App) -> Vec<Row
         .iter()
         .flat_map(|answer| {
             let id = answer.symbol().id();
-            let side = view.symbols.side(id);
+            let side = code_side(id);
             let resolve_external = side == CodeSide::Current
                 && view
                     .symbols
@@ -320,7 +321,7 @@ fn source_target<'a>(
 fn has_source_range(view: &CodeView, (at, side): (&SourceLocation, CodeSide)) -> bool {
     // Индекс проверяет границы UTF-8 по тому же снимку, что и исходник холста.
     side == CodeSide::Base
-        || at.workspace().ok().is_some_and(|at| {
+        || at.workspace().is_ok_and(|at| {
             view.search_index
                 .as_ref()
                 .is_some_and(|index| index.line_number(at).is_some())

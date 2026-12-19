@@ -1,4 +1,4 @@
-use codeview_model::SymbolId;
+use codeview_model::{SymbolId, SymbolSide};
 use codeview_symbols::{AnswerState, SelectedSymbol};
 use gpui_kit::component::{
     ActiveTheme, Sizable as _, StyledExt as _,
@@ -101,8 +101,12 @@ impl CodeView {
 }
 
 fn remove_button_id(id: &SymbolId) -> SharedString {
+    let side = match id.side() {
+        SymbolSide::Base => ":base",
+        _ => "",
+    };
     SharedString::from(format!(
-        "remove-symbol:{}:{}:{}",
+        "remove-symbol:{}:{}:{}{side}",
         id.file().root().as_uuid(),
         id.file().path().as_str(),
         id.path().join("::")

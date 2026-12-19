@@ -4,8 +4,8 @@ use std::{
     sync::Arc,
 };
 
-use codeview_model::{FileId, RelativePath, RootId, SymbolId};
-use serde::{Deserialize, Serialize};
+use codeview_model::{FileId, RelativePath, RootId, SymbolId, SymbolSide};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use super::{WorkspaceMode, WorkspaceSettings, roots::RootDisplay};
@@ -31,7 +31,26 @@ pub struct ViewSelection {
     /// Выбранные папки с путями относительно своих корней.
     pub folders: Vec<(RootId, RelativePath)>,
     /// Выбранные объявления.
+    #[serde(deserialize_with = "read_saved_symbols")]
     pub symbols: Vec<SymbolId>,
+}
+
+fn read_saved_symbols<'de, D: Deserializer<'de>>(reader: D) -> Result<Vec<SymbolId>, D::Error> {
+    Vec::<SymbolId>::deserialize(reader)?
+        .into_iter()
+        .map(|symbol| match symbol.path().split_first() {
+            Some((prefix, path))
+                if symbol.side() == SymbolSide::Current
+                    && prefix == "Git base"
+                    && !path.is_empty() =>
+            {
+                SymbolId::new(symbol.file().clone(), path.to_vec())
+                    .map(|id| id.with_side(SymbolSide::Base))
+                    .map_err(serde::de::Error::custom)
+            }
+            _ => Ok(symbol),
+        })
+        .collect()
 }
 
 impl ViewSelection {

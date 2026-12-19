@@ -20,7 +20,8 @@ const LANGUAGES: &[(&str, Language)] = &[
     ("html", Language::Html),
 ];
 
-pub(super) fn language(path: &str) -> Option<Language> {
+/// Определяет язык статического анализа по относительному пути файла.
+pub fn language(path: &str) -> Option<Language> {
     let name = path.rsplit('/').next()?;
     if codeview_analysis::is_ecma_config_name(name) {
         return Some(Language::EcmaConfig);

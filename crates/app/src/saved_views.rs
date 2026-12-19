@@ -1,8 +1,12 @@
-use codeview_canvas::{CanvasStatus, CanvasView};
+use std::{collections::BTreeMap, sync::Arc};
+
+use codeview_analysis::{AnalysisInput, Analyzer};
+use codeview_canvas::{CanvasStatus, CanvasView, CodeSide, SourceExcerpt};
 use codeview_graph::{FolderId, NodeId};
-use codeview_model::SymbolId;
+use codeview_model::{FileId, SymbolId, SymbolSide};
 use codeview_persistence::{SavedViewId, ViewSelection, WorkspaceSettings};
-use gpui_kit::Context;
+use gpui_kit::{AppContext as _, Context};
+use tokio::sync::oneshot;
 
 use crate::app::{
     CodeView,
@@ -134,10 +138,97 @@ impl CodeView {
             selection.replace_nodes(files.chain(folders));
             canvas.restore_view((visibility, mode), cx);
         });
-        for symbol in selected.symbols {
-            if let Some(target) = self.resolve_saved_symbol(&symbol, self.canvas.read(cx)) {
-                self.select_symbol((target, true), cx);
+        self.restore_saved_symbols(selected.symbols, cx);
+    }
+
+    fn restore_saved_symbols(&mut self, symbols: Vec<SymbolId>, cx: &mut Context<'_, Self>) {
+        if symbols.is_empty() {
+            return;
+        }
+        let projection = self.canvas.read(cx).is_projecting().then(|| {
+            let (send, ready) = oneshot::channel();
+            let mut send = Some(send);
+            let observer = cx.observe(&self.canvas, move |_, canvas, cx| {
+                if !canvas.read(cx).is_projecting()
+                    && let Some(send) = send.take()
+                    && send.send(()).is_err()
+                {
+                    tracing::debug!("Восстановление выбора уже отменено");
+                }
+            });
+            (ready, observer)
+        });
+        self.symbols.saved_restore = Some(cx.spawn(async move |owner, cx| {
+            if let Some((ready, _observer)) = projection
+                && ready.await.is_err()
+            {
+                return;
             }
+            let (base, current): (Vec<_>, Vec<_>) = symbols
+                .into_iter()
+                .partition(|id| id.side() == SymbolSide::Base);
+            let Ok(sources) = owner.update(cx, |view, cx| view.saved_base_sources(base, cx)) else {
+                return;
+            };
+            let base = cx
+                .background_spawn(async move {
+                    sources
+                        .into_iter()
+                        .filter_map(resolve_base_symbols)
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            if let Err(error) = owner.update(cx, |view, cx| {
+                view.apply_restored_symbols((base, current), cx);
+            }) {
+                tracing::debug!(%error, "Окно закрыто до восстановления выбора");
+            }
+        }));
+    }
+
+    fn saved_base_sources(
+        &self,
+        ids: Vec<SymbolId>,
+        cx: &Context<'_, Self>,
+    ) -> BTreeMap<FileId, (SourceExcerpt, Vec<SymbolId>)> {
+        let canvas = self.canvas.read(cx);
+        let mut sources = BTreeMap::<_, (_, Vec<_>)>::new();
+        for id in ids {
+            let file = id.file();
+            if let Some((_, symbols)) = sources.get_mut(file) {
+                symbols.push(id);
+            } else if let Some(source) = canvas.base_source_excerpt(file)
+                && source.document() == self.side_text(file, CodeSide::Base)
+            {
+                sources.insert(file.clone(), (source.clone(), vec![id]));
+            }
+        }
+        sources
+    }
+
+    fn apply_restored_symbols(
+        &mut self,
+        (base, current): (Vec<RestoredBaseSymbols>, Vec<SymbolId>),
+        cx: &mut Context<'_, Self>,
+    ) {
+        let canvas = self.canvas.read(cx);
+        if canvas.status() != CanvasStatus::Ready {
+            return;
+        }
+        let mut targets: Vec<_> = current
+            .iter()
+            .filter_map(|id| self.resolve_saved_symbol(id, canvas))
+            .collect();
+        for (file, document, symbols) in base {
+            let projected = canvas
+                .base_source_excerpt(&file)
+                .and_then(SourceExcerpt::document);
+            if projected == Some(&document) && self.side_text(&file, CodeSide::Base) == projected {
+                targets.extend(symbols);
+            }
+        }
+        for target in targets {
+            self.select_symbol((target, true), cx);
         }
     }
 
@@ -146,6 +237,9 @@ impl CodeView {
         let file = id.file();
         let document = self.documents.get(file)?;
         let source = canvas.source_excerpt(file)?;
+        if source.document() != Some(document) {
+            return None;
+        }
         let blocks = self.snapshot.as_ref()?.symbol_blocks(file);
         let mut matches = blocks.iter().filter_map(|block| {
             let name = block.name_range();
@@ -160,4 +254,51 @@ impl CodeView {
         let target = matches.next()?;
         matches.next().is_none().then_some(target)
     }
+}
+
+type RestoredBaseSymbols = (FileId, Arc<str>, Vec<SymbolTarget>);
+
+fn resolve_base_symbols(
+    (file, (source, symbols)): (FileId, (SourceExcerpt, Vec<SymbolId>)),
+) -> Option<RestoredBaseSymbols> {
+    let document = source.document()?;
+    let language = codeview_workspace::analysis_language(file.path().as_str())?;
+    let input = AnalysisInput::new(file.clone(), language, document.to_string());
+    let delta = Analyzer::new(language).and_then(|mut analyzer| analyzer.analyze(&input));
+    let delta = match delta {
+        Ok(delta) => delta,
+        Err(error) => {
+            tracing::debug!(%error, "Не удалось восстановить объявление Git base");
+            return None;
+        }
+    };
+    let targets = symbols
+        .into_iter()
+        .filter_map(|id| {
+            let mut matches = delta.symbol_blocks().iter().filter_map(|block| {
+                let name = block.name_range();
+                let start = usize::try_from(name.start().get()).ok()?;
+                let end = usize::try_from(name.end().get()).ok()?;
+                if document.get(start..end)? != id.path().last()? {
+                    return None;
+                }
+                if let Some(declaration) = source.declaration(name.start()) {
+                    let target =
+                        SymbolTarget::declaration((&file, document), &source, declaration)?
+                            .on_side(CodeSide::Base)?;
+                    return (target.id() == &id).then_some(target);
+                }
+                (id.path().len() == 1).then(|| {
+                    SymbolTarget::declaration_at(
+                        id.clone(),
+                        name.start(),
+                        block.kind().is_callable(),
+                    )
+                })
+            });
+            let target = matches.next()?;
+            matches.next().is_none().then_some(target)
+        })
+        .collect();
+    Some((file, Arc::clone(document), targets))
 }

@@ -3,12 +3,12 @@ use std::{
     sync::Arc,
 };
 
-use codeview_canvas::CodeSide;
 use codeview_lsp::{QueryKind, QueryOutcome};
 use codeview_model::{QueryId, SymbolId};
 use codeview_symbols::{
     AnswerReceipt, QueryRevisions, SelectedSymbol, SelectionChange, SelectionMode, SymbolsState,
 };
+use gpui_kit::Task;
 use tokio_util::sync::CancellationToken;
 
 use super::symbol_selection::AnswerScope;
@@ -49,7 +49,6 @@ struct ActiveSelection {
     class: SymbolClass,
     generation: u64,
     preparing: bool,
-    side: CodeSide,
     scope: Option<AnswerScope>,
 }
 
@@ -61,6 +60,8 @@ pub(super) struct SymbolController {
     generation: u64,
     card_dismissed: bool,
     focus: Option<(SymbolId, QueryKind)>,
+    pub(super) saved_restore: Option<Task<()>>,
+    pub(super) navigation_task: Option<Task<()>>,
 }
 
 impl SymbolController {
@@ -69,6 +70,7 @@ impl SymbolController {
         (symbol, class): (SelectedSymbol, SymbolClass),
         mode: SelectionMode,
     ) -> SelectionChange {
+        self.saved_restore = None;
         self.card_dismissed = false;
         self.focus = None;
         let change = self.state.select(symbol.clone(), mode);
@@ -85,7 +87,6 @@ impl SymbolController {
                         class,
                         generation: self.generation,
                         preparing: false,
-                        side: CodeSide::Current,
                         scope: None,
                     },
                 );
@@ -96,18 +97,6 @@ impl SymbolController {
         change
     }
 
-    pub(crate) fn set_side(&mut self, id: &SymbolId, side: CodeSide) {
-        if let Some(selection) = self.active.get_mut(id) {
-            selection.side = side;
-        }
-    }
-
-    pub(crate) fn side(&self, id: &SymbolId) -> CodeSide {
-        self.active
-            .get(id)
-            .map_or(CodeSide::Current, |selection| selection.side)
-    }
-
     pub(crate) fn set_scope(&mut self, id: &SymbolId, scope: AnswerScope) {
         if let Some(selection) = self.active.get_mut(id) {
             selection.scope = Some(scope);
@@ -116,10 +105,6 @@ impl SymbolController {
 
     pub(crate) fn scope(&self, id: &SymbolId) -> Option<&AnswerScope> {
         self.active.get(id)?.scope.as_ref()
-    }
-
-    pub(crate) fn is_base(&self, id: &SymbolId) -> bool {
-        self.side(id) == CodeSide::Base
     }
 
     pub(crate) fn begin_queries(
@@ -217,6 +202,8 @@ impl SymbolController {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.navigation_task = None;
+        self.saved_restore = None;
         self.focus = None;
         self.cancel_all();
         self.active.clear();

@@ -1,4 +1,4 @@
-use codeview_model::{FileId, SymbolId};
+use codeview_model::{FileId, SymbolId, SymbolSide};
 
 use super::*;
 use crate::ViewSelection;
@@ -151,6 +151,31 @@ fn old_settings_open_without_saved_views() {
     json.as_object_mut().unwrap().remove("saved_views");
     let settings: WorkspaceSettings = serde_json::from_value(json).unwrap();
     assert_eq!(settings.saved_views(), &[]);
+}
+
+#[test]
+fn saved_view_reads_legacy_base_and_round_trips_both_symbol_sides() {
+    let fixture = Fixture::new();
+    let mut settings = sample_settings(&fixture);
+    let mut selected = selection(settings.root().id());
+    let current = selected.symbols.first().unwrap().clone();
+    let base = current.clone().with_side(SymbolSide::Base);
+    let legacy = SymbolId::new(
+        current.file().clone(),
+        vec!["Git base".into(), "run".into()],
+    )
+    .unwrap();
+    selected.symbols.push(legacy);
+    let view = settings.save_view("Сравнение".into(), selected).unwrap();
+    let mut loaded: WorkspaceSettings =
+        serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+
+    let restored = loaded.restore_view(view).unwrap();
+    assert_eq!(restored.symbols, [current, base]);
+    loaded.update_view(view, restored.clone()).unwrap();
+    let mut reloaded: WorkspaceSettings =
+        serde_json::from_value(serde_json::to_value(loaded).unwrap()).unwrap();
+    assert_eq!(reloaded.restore_view(view).unwrap(), restored);
 }
 
 #[test]

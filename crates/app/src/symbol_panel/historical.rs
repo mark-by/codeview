@@ -11,6 +11,10 @@ use crate::app::{
 };
 
 impl CodeView {
+    pub(in crate::app) fn cancel_symbol_navigation(&mut self) {
+        self.symbols.navigation_task = None;
+    }
+
     fn has_current_location(&self, (query, location): (QueryId, &Location)) -> bool {
         self.symbols
             .state()
@@ -42,9 +46,10 @@ impl CodeView {
         else {
             return;
         };
-        let id = answer.symbol().id();
-        let side = self.symbols.side(id);
-        match self.symbols.scope(id).map(AnswerScope::origin) {
+        let id = answer.symbol().id().clone();
+        self.cancel_symbol_navigation();
+        let side = crate::app::symbol_targets::code_side(&id);
+        match self.symbols.scope(&id).map(AnswerScope::origin) {
             Some(AnswerOrigin::Working(_)) if side == CodeSide::Current => {
                 self.navigate_code(|canvas, cx| canvas.reveal_answer_location(location, cx), cx);
             }
@@ -82,11 +87,27 @@ impl CodeView {
                 return;
             }
         };
-        cx.spawn(async move |owner, cx| {
-            let result = worker
+        let read = async move {
+            worker
                 .await
                 .map_err(anyhow::Error::from)
-                .and_then(|text| text);
+                .and_then(|text| text)
+        };
+        self.await_commit_navigation((query, location, side, read), cx);
+    }
+
+    pub(in crate::app) fn await_commit_navigation(
+        &mut self,
+        (query, location, side, read): (
+            QueryId,
+            Location,
+            CodeSide,
+            impl Future<Output = anyhow::Result<String>> + 'static,
+        ),
+        cx: &Context<'_, Self>,
+    ) {
+        self.symbols.navigation_task = Some(cx.spawn(async move |owner, cx| {
+            let result = read.await;
             if let Err(error) = owner.update(cx, |view, cx| {
                 if view.has_current_location((query, &location)) {
                     match result {
@@ -97,8 +118,7 @@ impl CodeView {
             }) {
                 tracing::debug!(%error, "Окно закрыто до открытия базового файла");
             }
-        })
-        .detach();
+        }));
     }
 
     fn show_scoped_answer(

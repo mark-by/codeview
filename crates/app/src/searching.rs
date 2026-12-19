@@ -108,6 +108,7 @@ impl CodeView {
         ),
         cx: &mut Context<'_, Self>,
     ) {
+        self.cancel_symbol_navigation();
         if self.canvas.read(cx).mode() == codeview_canvas::CanvasMode::TreeMap {
             self.set_mode(codeview_canvas::CanvasMode::Graph, cx);
         }
@@ -117,6 +118,7 @@ impl CodeView {
     }
 
     pub(super) fn navigate_node(&mut self, node: &NodeId, cx: &mut Context<'_, Self>) {
+        self.cancel_symbol_navigation();
         self.canvas.update(cx, |canvas, cx| {
             expand_ancestors(canvas, node);
             canvas.reveal(node, cx);

@@ -48,7 +48,6 @@ impl CodeView {
             cx.notify();
             return;
         }
-        self.symbols.set_side(target.id(), target.side());
         self.canvas.update(cx, |canvas, cx| {
             canvas.update_selection(
                 |selection| {

@@ -42,13 +42,13 @@ impl CodeView {
         };
         for symbol in selected
             .iter()
-            .filter(|symbol| !self.symbols.is_base(symbol.id()))
+            .filter(|symbol| symbol.id().side() != codeview_model::SymbolSide::Base)
         {
             layer.selected(symbol);
         }
         if let Some((file, block)) = hover {
             let active = selected.iter().any(|symbol| {
-                !self.symbols.is_base(symbol.id())
+                symbol.id().side() != codeview_model::SymbolSide::Base
                     && symbol.id().file() == file
                     && symbol.offset() == block.name_range().start()
             });
@@ -200,7 +200,7 @@ impl SymbolLayer<'_> {
             _ => 1,
         });
         for answer in answers {
-            let side = self.owner.symbols.side(answer.symbol().id());
+            let side = super::symbol_targets::code_side(answer.symbol().id());
             let Some(selected) = Endpoint::selected((answer.symbol(), side)) else {
                 continue;
             };

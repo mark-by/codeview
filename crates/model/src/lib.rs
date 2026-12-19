@@ -8,7 +8,7 @@ mod path;
 mod revision;
 
 pub use dependency::{DependencyKind, DependencyRecord, DependencyTarget};
-pub use id::{EmptySymbolPath, FileId, OperationId, QueryId, RootId, SymbolId};
+pub use id::{EmptySymbolPath, FileId, OperationId, QueryId, RootId, SymbolId, SymbolSide};
 pub use location::{
     ByteOffset, ExternalLocation, InvalidTextRange, Location, SourceLocation, TextRange,
 };

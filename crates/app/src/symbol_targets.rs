@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use codeview_canvas::{CodeBlock, CodeSide, SourceExcerpt, SourceLine, SyntaxRole};
-use codeview_model::{ByteOffset, FileId, SymbolId};
+use codeview_model::{ByteOffset, FileId, SymbolId, SymbolSide};
 
 use crate::app::symbols::SymbolClass;
 
@@ -10,7 +10,13 @@ pub(super) struct SymbolTarget {
     id: SymbolId,
     offset: ByteOffset,
     class: SymbolClass,
-    side: CodeSide,
+}
+
+pub(super) const fn code_side(id: &SymbolId) -> CodeSide {
+    match id.side() {
+        SymbolSide::Base => CodeSide::Base,
+        _ => CodeSide::Current,
+    }
 }
 
 impl SymbolTarget {
@@ -29,17 +35,21 @@ impl SymbolTarget {
             })
             .collect::<Option<Vec<_>>>()?;
         path.reverse();
-        let class = if block.is_callable() {
+        let id = SymbolId::new(file.clone(), path).ok()?;
+        Some(Self::declaration_at(
+            id,
+            block.name_range().start(),
+            block.is_callable(),
+        ))
+    }
+
+    pub(super) const fn declaration_at(id: SymbolId, offset: ByteOffset, callable: bool) -> Self {
+        let class = if callable {
             SymbolClass::Function
         } else {
             SymbolClass::Type
         };
-        Some(Self {
-            id: SymbolId::new(file.clone(), path).ok()?,
-            offset: block.name_range().start(),
-            class,
-            side: CodeSide::Current,
-        })
+        Self { id, offset, class }
     }
 
     pub(crate) const fn id(&self) -> &SymbolId {
@@ -55,17 +65,16 @@ impl SymbolTarget {
     }
 
     pub(crate) const fn side(&self) -> CodeSide {
-        self.side
+        code_side(&self.id)
     }
 
     pub(crate) fn on_side(mut self, side: CodeSide) -> Option<Self> {
-        if side == CodeSide::Base {
-            let path = std::iter::once("Git base".to_owned())
-                .chain(self.id.path().iter().cloned())
-                .collect();
-            self.id = SymbolId::new(self.id.file().clone(), path).ok()?;
-        }
-        self.side = side;
+        let identity_side = match side {
+            CodeSide::Current => SymbolSide::Current,
+            CodeSide::Base => SymbolSide::Base,
+            _ => return None,
+        };
+        self.id = self.id.with_side(identity_side);
         Some(self)
     }
 
@@ -220,7 +229,6 @@ fn make_target(
         id,
         offset: ByteOffset::new(u32::try_from(offset).ok()?),
         class,
-        side: CodeSide::Current,
     })
 }
 

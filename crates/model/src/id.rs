@@ -66,25 +66,42 @@ impl FileId {
     }
 }
 
-/// Стабильная identity символа: файл и иерархический путь объявления.
+/// Сторона сравнения, на которой выбран символ.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SymbolSide {
+    /// Текущий исходник.
+    #[default]
+    Current,
+    /// Базовый исходник.
+    Base,
+}
+
+/// Стабильный идентификатор символа: файл, путь объявления и сторона сравнения.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "SymbolIdParts")]
 pub struct SymbolId {
     file: FileId,
     path: Box<[String]>,
+    side: SymbolSide,
 }
 
 #[derive(Deserialize)]
 struct SymbolIdParts {
     file: FileId,
     path: Vec<String>,
+    #[serde(default)]
+    side: SymbolSide,
 }
 
 impl TryFrom<SymbolIdParts> for SymbolId {
     type Error = EmptySymbolPath;
 
     fn try_from(parts: SymbolIdParts) -> Result<Self, Self::Error> {
-        Self::new(parts.file, parts.path)
+        Ok(Self::new(parts.file, parts.path)?.with_side(parts.side))
     }
 }
 
@@ -101,7 +118,20 @@ impl SymbolId {
         Ok(Self {
             file,
             path: path.into_boxed_slice(),
+            side: SymbolSide::Current,
         })
+    }
+
+    /// Задаёт сторону сравнения без изменения пути объявления.
+    #[must_use]
+    pub const fn with_side(mut self, side: SymbolSide) -> Self {
+        self.side = side;
+        self
+    }
+
+    /// Возвращает сторону сравнения, на которой выбран символ.
+    pub const fn side(&self) -> SymbolSide {
+        self.side
     }
 
     /// Возвращает файл, содержащий объявление символа.

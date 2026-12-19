@@ -290,7 +290,7 @@ impl CodeView {
                 .map(|symbol| {
                     let file = symbol.id().file().clone();
                     let offset = symbol.offset();
-                    if self.symbols.is_base(symbol.id()) {
+                    if symbol.id().side() == codeview_model::SymbolSide::Base {
                         ContextTarget::BaseSymbol { file, offset }
                     } else {
                         ContextTarget::Symbol { file, offset }

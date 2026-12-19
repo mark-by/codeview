@@ -1,6 +1,6 @@
 use std::{fs, sync::Arc};
 
-use codeview_canvas::CanvasStatus;
+use codeview_canvas::{CanvasStatus, CodeSide, DiffMode};
 use codeview_lsp::{Language, QueryKind};
 use codeview_model::{ByteOffset, SourceLocation};
 use codeview_persistence::AppDirectories;
@@ -92,6 +92,187 @@ fn open_project(project: &tempfile::TempDir, storage: &tempfile::TempDir) -> Ui 
                 .is_some_and(|s| s.status().is_terminal())
     });
     ui
+}
+
+#[test]
+fn saved_split_view_restores_both_sides_of_a_shifted_declaration() -> anyhow::Result<()> {
+    use crate::app::{
+        git_lines::Repository,
+        saved_views::ViewAction,
+        symbol_targets::{SymbolTarget, line_tokens},
+    };
+
+    let project = tempfile::tempdir()?;
+    let storage = tempfile::tempdir()?;
+    let path = project.path().join("lib.rs");
+    let base = "fn same() {}\n";
+    let working = "// Сдвиг объявления\nfn same() { }\n";
+    fs::write(&path, base)?;
+    Repository::run_fixture_command(project.path(), &["init", "-q", "-b", "main"]);
+    Repository::run_fixture_command(project.path(), &["add", "--all"]);
+    Repository::run_fixture_command(project.path(), &["commit", "-qm", "base"]);
+    fs::write(&path, working)?;
+
+    let mut ui = open_project(&project, &storage);
+    let file = ui.frame(|view, _, _| view.documents.keys().next().unwrap().clone());
+    ui.wait_for(|view, _| view.changes.has_git());
+    ui.cx.update(|cx| {
+        ui.view.read(cx).canvas.clone().update(cx, |canvas, cx| {
+            let mut options = canvas.diff_options().clone();
+            options.mode = DiffMode::Split;
+            canvas.set_diff_options(options, cx);
+            canvas.set_diff_visible(true, cx);
+        });
+    });
+    ui.wait_for(|view, cx| view.canvas.read(cx).base_source_excerpt(&file).is_some());
+
+    let base_offset = ByteOffset::new(u32::try_from(base.find("same").unwrap())?);
+    let current_offset = ByteOffset::new(u32::try_from(working.find("same").unwrap())?);
+    let saved = ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            let canvas = view.canvas.read(cx);
+            let base_source = canvas.base_source_excerpt(&file).unwrap();
+            let line = base_source.lines().first().unwrap();
+            let base_target = line_tokens(&file, line, (line.text(), 0))
+                .into_iter()
+                .filter_map(|token| token.target)
+                .find(|target| target.offset() == base_offset)
+                .unwrap()
+                .on_side(CodeSide::Base)
+                .unwrap();
+            let current = canvas.source_excerpt(&file).unwrap();
+            let block = current.declaration(current_offset).unwrap();
+            let current_target =
+                SymbolTarget::declaration((&file, working), current, block).unwrap();
+            view.select_symbol((base_target, false), cx);
+            view.select_symbol((current_target, true), cx);
+            assert_eq!(view.symbols.state().selection().symbols().len(), 2);
+            view.view_action(ViewAction::Save("Split".into()), cx)
+                .unwrap();
+            view.clear_symbols(cx);
+            view.canvas
+                .update(cx, |canvas, cx| canvas.set_diff_visible(false, cx));
+            view.active_view.unwrap()
+        })
+    });
+    ui.wait_for(|view, cx| view.canvas.read(cx).base_source_excerpt(&file).is_none());
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            view.view_action(ViewAction::Open(saved), cx).unwrap();
+        });
+    });
+    ui.wait_for(|view, cx| {
+        view.canvas.read(cx).base_source_excerpt(&file).is_some()
+            && view.symbols.state().selection().symbols().len() == 2
+    });
+    ui.frame(|view, _, cx| {
+        let selected = view.symbols.state().selection().symbols();
+        let selection = view.canvas.read(cx).state().selection();
+        for (side, offset) in [
+            (CodeSide::Base, base_offset),
+            (CodeSide::Current, current_offset),
+        ] {
+            let symbol = selected
+                .iter()
+                .find(|symbol| crate::app::symbol_targets::code_side(symbol.id()) == side)
+                .unwrap();
+            assert_eq!(symbol.offset(), offset);
+            assert_eq!(symbol.id().path(), ["same"]);
+            assert!(selection.selected_symbols().any(|id| id == symbol.id()));
+        }
+    });
+    Ok(())
+}
+
+#[test]
+fn navigation_keeps_the_new_location_after_a_historical_read_finishes() -> anyhow::Result<()> {
+    use codeview_model::{Location, TextRange};
+    use tokio::sync::oneshot;
+
+    let project = tempfile::tempdir()?;
+    let storage = tempfile::tempdir()?;
+    fs::write(project.path().join("editor.rs"), EDITOR)?;
+    fs::write(project.path().join("later.rs"), "fn later() {}\n")?;
+    let mut ui = open_project(&project, &storage);
+    let (editor, later) = ui.frame(|view, _, _| {
+        let file = |name| {
+            view.documents
+                .keys()
+                .find(|f| f.path().as_str() == name)
+                .unwrap()
+                .clone()
+        };
+        (file("editor.rs"), file("later.rs"))
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let external = storage.path().join("external.rs");
+    fs::write(&external, "fn external() {}\n")?;
+    let lsp = Arc::new(runtime.block_on(LspWorkspace::with_client(
+        editor.root(),
+        project.path().to_owned(),
+        fake_client("nested-calls", &external),
+    ))?);
+    let edit = ByteOffset::new(u32::try_from(EDITOR.find("edit(").unwrap())?);
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            view.lsp = Some(Arc::clone(&lsp));
+            let source = view.canvas.read(cx).source_excerpt(&editor).unwrap();
+            let block = source.declaration(edit).unwrap();
+            let target = crate::app::symbol_targets::SymbolTarget::declaration(
+                (&editor, EDITOR),
+                source,
+                block,
+            )
+            .unwrap();
+            view.select_symbol((target, false), cx);
+        });
+    });
+    ui.wait_for(|view, _| !view.symbols.is_loading());
+
+    let start = ByteOffset::new(3);
+    let latest = Location::new(later.clone(), TextRange::new(start, ByteOffset::new(8))?);
+    let (release, read) = oneshot::channel::<String>();
+    let (read_alive, settled) = oneshot::channel::<()>();
+    let settled = std::cell::RefCell::new(settled);
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            let answer = answer_for(view, QueryKind::Definition);
+            assert!(view.current_answer(answer));
+            let historical = answer
+                .locations()
+                .iter()
+                .filter_map(|entry| entry.location().workspace().ok())
+                .find(|location| location.file() == &editor)
+                .unwrap()
+                .clone();
+            let pending = async move {
+                let result = read.await.map_err(anyhow::Error::from);
+                drop(read_alive);
+                result
+            };
+            view.await_commit_navigation(
+                (answer.query_id(), historical, CodeSide::Current, pending),
+                cx,
+            );
+            view.navigate_code(|canvas, cx| canvas.reveal_answer_location(&latest, cx), cx);
+        });
+    });
+    drop(release.send(EDITOR.to_owned()));
+    ui.wait_for(|_, _| {
+        matches!(
+            settled.borrow_mut().try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        )
+    });
+    ui.frame(|view, _, cx| {
+        let canvas = view.canvas.read(cx);
+        assert!(canvas.has_navigation_highlight());
+        assert!(canvas.state().selection().selected_files().eq([&later]));
+    });
+    runtime.block_on(lsp.shutdown(Language::Rust))?;
+    Ok(())
 }
 
 fn check_unopened_caller(
