@@ -13,12 +13,10 @@ use super::{
 pub(super) fn prepare_live(
     snapshot: &codeview_workspace::RevisionSnapshot,
     branch: Option<&crate::app::git_lines::history::picker::Branch>,
+    cache: Option<&mut super::runtime::SourceCache>,
 ) -> anyhow::Result<PreparedSnapshot> {
-    if branch.is_none() {
-        return crate::app::runtime::prepare_snapshot(snapshot);
-    }
-    let changes = crate::app::git_lines::collect_against(snapshot, branch);
-    crate::app::runtime::prepare_comparison(snapshot, changes)
+    let changes = super::git_lines::collect_against(snapshot, branch);
+    super::runtime::prepare_comparison(snapshot, changes, cache)
 }
 
 impl CodeView {

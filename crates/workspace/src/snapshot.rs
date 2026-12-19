@@ -11,8 +11,10 @@ use crate::{AnalysisSnapshot, OperationProgress, WorkspaceFailure};
 
 mod aggregate;
 mod revision;
+mod tree;
 pub use aggregate::combine_snapshots;
 pub use revision::revision_snapshot;
+pub(super) use tree::SnapshotTree;
 
 /// Терминальное или промежуточное состояние видимого workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,7 +147,7 @@ pub struct RevisionSnapshot {
     inventory: Arc<BTreeMap<codeview_model::FileId, u64>>,
     graph: Arc<GraphSnapshot>,
     code_layout: Arc<LayoutSnapshot>,
-    tree_map: Arc<LayoutSnapshot>,
+    tree_map: Arc<SnapshotTree>,
     status: WorkspaceStatus,
     failures: Arc<[WorkspaceFailure]>,
     cache_report: CacheReport,
@@ -168,7 +170,7 @@ pub(super) struct SnapshotParts {
     pub(crate) inventory: Arc<BTreeMap<codeview_model::FileId, u64>>,
     pub(crate) graph: Arc<GraphSnapshot>,
     pub(crate) code_layout: Arc<LayoutSnapshot>,
-    pub(crate) tree_map: Arc<LayoutSnapshot>,
+    pub(crate) tree_map: Arc<SnapshotTree>,
 }
 
 pub(super) struct SnapshotState<'a> {
@@ -280,9 +282,10 @@ impl RevisionSnapshot {
         &self.code_layout
     }
 
-    /// Возвращает metadata-first size-based tree map.
+    /// Первый вызов строит карту размеров. Вызывайте вне потока отрисовки.
+    /// Снимки одного инвентаря используют общий результат.
     pub fn tree_map(&self) -> &LayoutSnapshot {
-        &self.tree_map
+        self.tree_map.layout(&self.inventory)
     }
 
     /// Возвращает loading, terminal или error state.

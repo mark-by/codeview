@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use codeview_canvas::{CanvasVisibility, WorkspaceVisibility};
 use codeview_model::{FileId, RelativePath, RootId};
@@ -14,8 +11,14 @@ use crate::CodeView;
 mod filters;
 mod focus;
 mod panel;
+#[cfg(test)]
+mod tests;
+mod tree;
 mod visibility;
 mod workspace;
+
+use tree::Node;
+pub(super) use tree::Tree;
 
 #[derive(Default)]
 pub(super) struct FileTree {
@@ -71,11 +74,11 @@ struct TreeRow {
 }
 
 impl FileTree {
-    pub(crate) fn row_count(&self) -> usize {
+    pub(crate) const fn row_count(&self) -> usize {
         self.rows.len()
     }
 
-    pub(crate) fn is_multi_root(&self) -> bool {
+    pub(crate) const fn is_multi_root(&self) -> bool {
         self.roots.len() > 1
     }
 
@@ -94,7 +97,7 @@ impl FileTree {
         roots: impl IntoIterator<Item = (WorkspaceRoot, Arc<Tree>, FileTreeState)>,
     ) -> WorkspaceVisibility {
         self.search = None;
-        self.rows.clear();
+        self.rows = Vec::new();
         self.roots = roots
             .into_iter()
             .map(|(root, tree, state)| {
@@ -122,7 +125,7 @@ impl FileTree {
     pub(crate) fn contains_folder(&self, id: RootId, path: &RelativePath) -> bool {
         self.roots
             .iter()
-            .any(|root| root.id == id && root.tree.folders.contains(path))
+            .any(|root| root.id == id && root.tree.contains_folder(path))
     }
 
     pub(crate) fn install_root_visibility(&mut self, id: RootId, state: FileTreeState) {
@@ -216,7 +219,6 @@ fn build_rows(roots: &[RowSource], filters: filters::Filters, query: &str) -> Ve
             source
                 .tree
                 .rows(&source.disclosure, (filters, query))
-                .into_iter()
                 .map(|node| TreeRow {
                     root: id,
                     node: Some(node),
@@ -343,131 +345,52 @@ impl CodeView {
     }
 }
 
-#[derive(Debug, Default)]
-pub(super) struct Tree {
-    nodes: Vec<Node>,
-    by_path: HashMap<String, usize>,
-    files: usize,
-    folders: BTreeSet<RelativePath>,
-}
-
-#[derive(Debug)]
-struct Node {
-    path: RelativePath,
-    parent: Option<usize>,
-    depth: usize,
-    directory: bool,
-    end: usize,
-    files: usize,
-}
-
 impl Node {
-    fn label(&self) -> &str {
-        self.path.as_str().rsplit('/').next().unwrap_or_default()
-    }
-
-    fn matches_path(&self, pattern: &Regex) -> bool {
+    fn matches_path(&self, pattern: &Regex, with_slash: &mut String) -> bool {
         let path = self.path.as_str();
-        pattern.is_match(path) || (self.directory && pattern.is_match(&format!("{path}/")))
+        if pattern.is_match(path) {
+            return true;
+        }
+        if !self.is_directory() {
+            return false;
+        }
+        with_slash.clear();
+        with_slash.push_str(path);
+        with_slash.push('/');
+        pattern.is_match(with_slash)
     }
-}
-
-#[derive(Default)]
-struct Directory {
-    folders: BTreeMap<String, Self>,
-    files: BTreeMap<String, RelativePath>,
 }
 
 impl Tree {
-    pub(crate) fn new(paths: impl IntoIterator<Item = RelativePath>) -> Self {
-        let mut root = Directory::default();
-        for path in paths {
-            let mut directory = &mut root;
-            let mut components = path.as_str().split('/');
-            let Some(name) = components.next_back() else {
-                continue;
-            };
-            for component in components {
-                directory = directory.folders.entry(component.to_owned()).or_default();
-            }
-            directory.files.insert(name.to_owned(), path);
-        }
-        let mut tree = Self::default();
-        tree.flatten(root, None);
-        tree.by_path = tree
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(id, node)| (node.path.as_str().to_owned(), id))
-            .collect();
-        tree
-    }
-
-    fn flatten(&mut self, directory: Directory, parent: Option<usize>) {
-        let ancestor = parent.and_then(|id| self.nodes.get(id));
-        let depth = ancestor.map_or(0, |node| node.depth.saturating_add(1));
-        let prefix = ancestor.map_or_else(String::new, |node| format!("{}/", node.path.as_str()));
-        for (name, children) in directory.folders {
-            let Ok(path) = RelativePath::new(&format!("{prefix}{name}")) else {
-                continue;
-            };
-            let index = self.nodes.len();
-            self.folders.insert(path.clone());
-            self.nodes.push(Node {
-                path,
-                parent,
-                depth,
-                directory: true,
-                end: index,
-                files: 0,
-            });
-            let before = self.files;
-            self.flatten(children, Some(index));
-            let end = self.nodes.len();
-            if let Some(node) = self.nodes.get_mut(index) {
-                node.end = end;
-                node.files = self.files.saturating_sub(before);
-            }
-        }
-        for path in directory.files.into_values() {
-            self.files = self.files.saturating_add(1);
-            self.nodes.push(Node {
-                path,
-                parent,
-                depth,
-                directory: false,
-                end: self.nodes.len().saturating_add(1),
-                files: 1,
-            });
-        }
-    }
-
     fn rows(
         &self,
         disclosure: &focus::Disclosure,
         (filters, query): (filters::Filters, &str),
-    ) -> Vec<usize> {
+    ) -> impl Iterator<Item = usize> {
         let matches =
             (!query.trim().is_empty() || filters.only_code).then(|| self.matches(query, filters));
         let expand = filters.expand_matches(query);
-        let mut rows = Vec::new();
         let mut index = 0;
-        while let Some(node) = self.nodes.get(index) {
-            let include = matches.as_ref().map_or_else(
-                || filters.accepts(node),
-                |flags| flags.get(index).copied().unwrap_or_default(),
-            );
-            if include {
-                rows.push(index);
+        std::iter::from_fn(move || {
+            while let Some(node) = self.nodes.get(index) {
+                let include = matches.as_ref().map_or_else(
+                    || filters.accepts(node),
+                    |flags| flags.get(index).copied().unwrap_or_default(),
+                );
+                let current = index;
+                index = if !include
+                    || (!expand && node.is_directory() && !disclosure.open(Some(&node.path)))
+                {
+                    node.end(index)
+                } else {
+                    index.saturating_add(1)
+                };
+                if include {
+                    return Some(current);
+                }
             }
-            index = if !include || (!expand && node.directory && !disclosure.open(Some(&node.path)))
-            {
-                node.end
-            } else {
-                index.saturating_add(1)
-            };
-        }
-        rows
+            None
+        })
     }
 
     fn matches(&self, query: &str, filters: filters::Filters) -> Vec<bool> {
@@ -475,6 +398,7 @@ impl Tree {
             return Vec::new();
         };
         let mut included = vec![false; self.nodes.len()];
+        let mut with_slash = String::new();
         let mut end = 0;
         let mut skip = 0;
         for (index, node) in self.nodes.iter().enumerate() {
@@ -482,14 +406,14 @@ impl Tree {
                 continue;
             }
             if !filters.accepts(node) {
-                skip = node.end;
+                skip = node.end(index);
                 continue;
             }
-            if index >= end && !node.matches_path(&pattern) {
+            if index >= end && !node.matches_path(&pattern, &mut with_slash) {
                 continue;
             }
-            end = end.max(node.end);
-            if node.directory && filters.only_code {
+            end = end.max(node.end(index));
+            if node.is_directory() && filters.only_code {
                 continue;
             }
             self.include_branch(index, &mut included);
@@ -507,7 +431,7 @@ impl Tree {
                 break;
             }
             *flag = true;
-            ancestor = self.nodes.get(id).and_then(|n| n.parent);
+            ancestor = self.nodes.get(id).and_then(Node::parent);
         }
     }
 
@@ -530,10 +454,10 @@ impl Tree {
             if open {
                 // Вручную раскрытая ветка должна остаться доступной после смены фокуса.
                 root = false;
-                let mut next = self.by_path.get(path.as_str()).copied();
+                let mut next = self.node_index(path.as_str());
                 while let Some(node) = next.and_then(|id| self.nodes.get(id)) {
                     expanded.insert(node.path.clone());
-                    next = node.parent;
+                    next = node.parent();
                 }
             } else {
                 expanded.remove(&path);
@@ -547,8 +471,13 @@ impl Tree {
 
 impl RootFileTree {
     fn set_visible(&self, path: Option<&str>, show: bool) -> FileTreeState {
+        let path = path.map(|path| {
+            self.tree
+                .node(path)
+                .map_or_else(|| RelativePath::new(path), |node| Ok(node.path.clone()))
+        });
         let mut state = self.state.as_ref().clone();
-        if let Ok(path) = path.map(RelativePath::new).transpose() {
+        if let Ok(path) = path.transpose() {
             state.set_visible(path, show);
         }
         state
@@ -575,7 +504,6 @@ impl Tree {
     pub(crate) fn labels(&self, state: &FileTreeState, query: &str) -> Vec<&str> {
         let disclosure = focus::Disclosure::new(Arc::new(state.clone()), None);
         self.rows(&disclosure, (filters::Filters::default(), query))
-            .into_iter()
             .filter_map(|i| self.nodes.get(i))
             .map(Node::label)
             .collect()
@@ -586,7 +514,7 @@ impl Tree {
         let mut paths: Vec<_> = self
             .nodes
             .iter()
-            .filter(|n| !n.directory && visibility.hides(n.path.as_str()))
+            .filter(|n| !n.is_directory() && visibility.hides(n.path.as_str()))
             .map(|n| n.path.as_str())
             .collect();
         paths.sort_unstable();

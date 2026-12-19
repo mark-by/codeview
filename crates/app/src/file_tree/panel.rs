@@ -144,7 +144,7 @@ impl CodeView {
         (root, node, label, multi_root): (RootId, Option<&Node>, &str, bool),
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        if node.is_some_and(|node| !node.directory) {
+        if node.is_some_and(|node| !node.is_directory()) {
             return div().w_4().flex_shrink_0().into_any_element();
         }
         let filtering = self
@@ -190,7 +190,7 @@ impl CodeView {
             .files
             .check_root_state(root, node.map(|node| node.path.as_str()));
         let hidden = state == CheckboxState::Unchecked;
-        let directory = node.is_none_or(|node| node.directory);
+        let directory = node.is_none_or(Node::is_directory);
         let depth = node.map_or(0, |node| node.depth.saturating_add(1));
         let (label, accessible_label) = self.tree_labels((root, node), snapshot);
         let path = node.map(|node| node.path.clone());
@@ -313,7 +313,7 @@ impl CodeView {
     fn tree_target(root: RootId, node: Option<&Node>) -> CanvasContextTarget {
         match node {
             None => CanvasContextTarget::Background,
-            Some(node) if node.directory => {
+            Some(node) if node.is_directory() => {
                 CanvasContextTarget::Folder(codeview_graph::FolderId::new(root, node.path.clone()))
             }
             Some(node) => CanvasContextTarget::File(FileId::new(root, node.path.clone())),

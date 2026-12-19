@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use codeview_graph::{ByteSize, NodeId, Projection};
+use codeview_model::{FileId, GraphRevision, LayoutRevision};
 
 use crate::{DirtyLayout, Extent, Groups, LayoutError, LayoutSnapshot, Rect, group_nodes};
 
@@ -23,6 +24,36 @@ struct Partition {
 }
 
 impl TreeMap {
+    /// Строит полностью раскрытую карту без индекса рёбер и кэша изменяемых групп.
+    /// Каждый файл должен встретиться один раз.
+    pub fn from_sizes<'a>(
+        files: impl Iterator<Item = (&'a FileId, ByteSize)>,
+        extent: Extent,
+        (graph_revision, revision): (GraphRevision, LayoutRevision),
+    ) -> LayoutSnapshot {
+        let mut groups = Groups::<BTreeMap<NodeId, ByteSize>>::new();
+        for (file, bytes) in files {
+            let mut node = NodeId::File(file.clone());
+            loop {
+                let parent = node.parent();
+                let group = groups.entry(parent.clone()).or_default();
+                let size = group.entry(node).or_default();
+                *size = ByteSize::new(size.get().saturating_add(bytes.get()));
+                let Some(folder) = parent else { break };
+                node = NodeId::Folder(folder);
+            }
+        }
+        let partitions = groups
+            .into_iter()
+            .map(|(id, weights)| (id, Partition::new(weights)))
+            .collect();
+        LayoutSnapshot {
+            graph_revision,
+            revision,
+            rects: place_partitions(&partitions, extent),
+        }
+    }
+
     /// Текущий снимок геометрии.
     pub const fn snapshot(&self) -> &LayoutSnapshot {
         &self.snapshot

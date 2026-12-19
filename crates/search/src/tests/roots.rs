@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, path::Path};
 
-use super::{Fixture, PathId, SearchError, SearchIndex, SearchOutcome, SourceSnapshot, write};
+use super::{
+    FileId, Fixture, PathId, RootId, SearchError, SearchIndex, SearchOutcome, SourceSnapshot,
+    relative, write,
+};
 use crate::CodeQuery;
 
 #[test]
@@ -20,14 +23,41 @@ fn single_root_keeps_relative_labels_and_search_keys() {
 }
 
 #[test]
+fn inventory_keys_share_already_normalized_path_storage() {
+    let root = RootId::new();
+    let files = ["assets/icon.png", "src/αρχείο.txt"].map(|path| FileId::new(root, relative(path)));
+    let inventory = BTreeMap::from(files.clone().map(|id| (id, 1)));
+
+    let index = SearchIndex::default().with_inventory(&inventory);
+    drop(inventory);
+
+    let mut originals = files.iter();
+    for (id, key) in index.paths() {
+        let path = match &id {
+            PathId::File(file) => {
+                let original = originals.next().expect("лишний файл в индексе");
+                assert_eq!(file, original);
+                original.path()
+            }
+            PathId::Folder(folder) => folder.path(),
+        };
+        assert!(
+            std::ptr::eq(key, path.as_str()),
+            "ключ {key} должен использовать буфер RelativePath",
+        );
+    }
+    assert_eq!(originals.next(), None);
+}
+
+#[test]
 fn qualified_paths_distinguish_code_and_inventory_with_the_same_path() {
     // Arrange: один путь есть в коде первого корня и в дереве второго.
-    let path = "src/main.rs";
+    let path = "ΟΣ/İtem.rs";
     let first = Fixture::new(&[(path, "alpha")]);
     let second = Fixture::new(&[]);
     let roots = [
         (first.root, Path::new("/Alpha")),
-        (second.root, Path::new("/Beta")),
+        (second.root, Path::new("/BÉTA")),
     ];
     let inventory = BTreeMap::from([(second.file(path), 10)]);
 
@@ -36,12 +66,21 @@ fn qualified_paths_distinguish_code_and_inventory_with_the_same_path() {
 
     // Assert: префикс ограничивает поиск файлов и родительских папок.
     assert_eq!(
-        index.find_paths("alpha/src/main"),
+        index.find_paths("alpha/ος/i\u{307}tem"),
         SearchOutcome::Matches(vec![PathId::File(first.file(path))])
     );
     assert_eq!(
-        index.find_paths("beta/src"),
-        SearchOutcome::Matches(vec![second.folder("src"), PathId::File(second.file(path))])
+        index.find_paths(r"béta\ος"),
+        SearchOutcome::Matches(vec![second.folder("ΟΣ"), PathId::File(second.file(path))])
+    );
+    assert_eq!(
+        index.paths().collect::<Vec<_>>(),
+        [
+            (PathId::File(first.file(path)), "alpha/ος/i\u{307}tem.rs"),
+            (PathId::File(second.file(path)), "béta/ος/i\u{307}tem.rs"),
+            (first.folder("ΟΣ"), "alpha/ος"),
+            (second.folder("ΟΣ"), "béta/ος"),
+        ]
     );
 }
 

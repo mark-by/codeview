@@ -255,6 +255,7 @@ impl Grid {
                     y,
                     width: self.width.saturating_sub(x).min(TILE),
                     height: self.height.saturating_sub(y).min(TILE),
+                    ink_bounds: Region::EMPTY,
                     jobs: Vec::new(),
                     alpha: Vec::new(),
                 })
@@ -284,6 +285,7 @@ impl Grid {
         for y in region.top / TILE..=region.bottom.saturating_sub(1) / TILE {
             for x in region.left / TILE..=region.right.saturating_sub(1) / TILE {
                 if let Some(tile) = bins.get_mut(y.saturating_mul(columns).saturating_add(x)) {
+                    tile.ink_bounds.include(&region);
                     tile.jobs.push(job.clone());
                 }
             }
@@ -299,6 +301,20 @@ struct Region {
 }
 
 impl Region {
+    const EMPTY: Self = Self {
+        left: usize::MAX,
+        top: usize::MAX,
+        right: 0,
+        bottom: 0,
+    };
+
+    fn include(&mut self, other: &Self) {
+        self.left = self.left.min(other.left);
+        self.top = self.top.min(other.top);
+        self.right = self.right.max(other.right);
+        self.bottom = self.bottom.max(other.bottom);
+    }
+
     fn from_points(points: &[Vertex]) -> Self {
         let (mut l, mut r, mut t, mut b) = (
             f32::INFINITY,
@@ -335,13 +351,34 @@ pub(super) struct Tile {
     pub(super) height: usize,
     pub(super) alpha: Vec<u8>,
     jobs: Vec<Job>,
+    ink_bounds: Region,
 }
 
 impl Tile {
+    // Округляем наружу до блоков по 16 пикселей (64 байта BGRA в строке).
+    // Координаты вершин остаются абсолютными, поэтому выборки на стыках не меняются.
+    fn trim(&mut self) {
+        const BLOCK: usize = 16;
+        let ink = &self.ink_bounds;
+        let right = self
+            .x
+            .saturating_add(self.width)
+            .min(ink.right.next_multiple_of(BLOCK));
+        let bottom = self
+            .y
+            .saturating_add(self.height)
+            .min(ink.bottom.next_multiple_of(BLOCK));
+        self.x = self.x.max(ink.left.saturating_sub(ink.left % BLOCK));
+        self.y = self.y.max(ink.top.saturating_sub(ink.top % BLOCK));
+        self.width = right.saturating_sub(self.x);
+        self.height = bottom.saturating_sub(self.y);
+    }
+
     fn raster(mut self) -> Option<Self> {
         if self.jobs.is_empty() {
             return None;
         }
+        self.trim();
         let mut composite = vec![0_f32; self.width.checked_mul(self.height)?];
         let mut accum = vec![0_f32; composite.len()];
         let mut touched = Vec::new();

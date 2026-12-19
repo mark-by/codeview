@@ -131,6 +131,7 @@ impl CodeView {
         let branch = self.history.live_branch.clone();
         self.snapshot_task = Some(cx.spawn(async move |view, cx| {
             let mut last_terminal = None;
+            let mut cache = super::runtime::SourceCache::new();
             loop {
                 let snapshot = snapshots.borrow_and_update().clone();
                 let prepare = match view.update(cx, |view, cx| {
@@ -146,9 +147,13 @@ impl CodeView {
                 if prepare_snapshot_for_operation(&mut last_terminal, &snapshot) || prepare {
                     let pending = Arc::clone(&snapshot);
                     let base = branch.clone();
-                    let prepared = cx
-                        .background_spawn(async move { prepare_live(&pending, base.as_ref()) })
+                    let (prepared, next_cache) = cx
+                        .background_spawn(async move {
+                            let result = prepare_live(&pending, base.as_ref(), Some(&mut cache));
+                            (result, cache)
+                        })
                         .await;
+                    cache = next_cache;
                     let stale = {
                         let latest = snapshots.borrow();
                         latest.root_revision() != snapshot.root_revision()

@@ -1,12 +1,12 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use codeview_graph::{FileGraph, ProjectionOptions};
-use codeview_layout::{CodeLayout, CodeMeasurements, LayoutSnapshot, TreeMap};
+use codeview_layout::{CodeLayout, CodeMeasurements, LayoutSnapshot};
 use codeview_model::{FileId, GraphRevision, RootRevision};
 use codeview_source::SourceSnapshot;
 
-use super::{CacheReport, GraphSnapshot, Origin, RevisionSnapshot, WorkspaceStatus};
-use crate::{TREE_EXTENT, WorkspaceError};
+use super::{CacheReport, GraphSnapshot, Origin, RevisionSnapshot, SnapshotTree, WorkspaceStatus};
+use crate::WorkspaceError;
 
 /// Строит в фоне общий снимок независимых координаторов. Первый корень основной.
 ///
@@ -107,7 +107,7 @@ fn combined_status(first: &WorkspaceStatus, roots: &[Arc<RevisionSnapshot>]) -> 
 pub(super) struct PreparedGraph {
     pub(super) graph: Arc<GraphSnapshot>,
     pub(super) code_layout: Arc<LayoutSnapshot>,
-    pub(super) tree_map: Arc<LayoutSnapshot>,
+    pub(super) tree_map: Arc<SnapshotTree>,
 }
 
 impl PreparedGraph {
@@ -120,17 +120,13 @@ impl PreparedGraph {
         let options = ProjectionOptions::default();
         let mut code = CodeLayout::default();
         code.update(&indexed.project(&options), &CodeMeasurements::default())?;
-        let mut tree = TreeMap::default();
-        tree.update(
-            &indexed.project_with_inventory(&options, inventory),
-            TREE_EXTENT,
-        )?;
         graph.revision = indexed.revision();
         graph.prepared = Some(indexed);
+        let tree = SnapshotTree::default().next(&graph, inventory)?;
         Ok(Self {
             graph: Arc::new(graph),
             code_layout: Arc::new(code.snapshot().clone()),
-            tree_map: Arc::new(tree.snapshot().clone()),
+            tree_map: Arc::new(tree),
         })
     }
 }

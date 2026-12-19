@@ -1,5 +1,21 @@
-use super::*;
+use super::{test_alpha as alpha, *};
 use crate::CanvasPoint;
+
+#[test]
+fn short_stroke_does_not_allocate_a_full_viewport() {
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(256.), px(256.)));
+    let grid = Grid::new(bounds, 1.).expect("область растеризации");
+    let edge = crate::canvas::edge::tests::edge(
+        [CanvasPoint::new(10., 20.5), CanvasPoint::new(90., 20.5)],
+        1.,
+    );
+
+    let tiles = grid.draw(&[PaintRoute::canonical(&edge)], 1.);
+
+    assert!(alpha(&tiles, 50, 20) > 0);
+    let pixels: usize = tiles.iter().map(|tile| tile.alpha.len()).sum();
+    assert!(pixels <= 256 * 256 / 2, "выделено {pixels} пикселей");
+}
 
 #[test]
 fn subthreshold_alpha_accumulates_before_quantization() {
@@ -20,22 +36,6 @@ fn subthreshold_alpha_accumulates_before_quantization() {
     let expected = 1. - (1. - coverage).powi(16);
     let actual = f32::from(alpha(&tiles, 80, 20)) / 255.;
     assert!((actual - expected).abs() <= 1. / 255.);
-}
-
-fn alpha(tiles: &[Tile], x: usize, y: usize) -> u8 {
-    tiles
-        .iter()
-        .find_map(|tile| {
-            let column = x.checked_sub(tile.x)?;
-            let row = y.checked_sub(tile.y)?;
-            if column >= tile.width || row >= tile.height {
-                return None;
-            }
-            tile.alpha
-                .get(row.checked_mul(tile.width)?.checked_add(column)?)
-        })
-        .copied()
-        .unwrap_or_default()
 }
 
 #[test]

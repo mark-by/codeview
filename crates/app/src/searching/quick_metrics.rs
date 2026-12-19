@@ -7,6 +7,28 @@ use codeview_workspace::WorkspaceCoordinator;
 
 use super::{Catalog, Target};
 
+#[test]
+fn path_search_uses_the_shared_inventory_after_snapshot_release() -> anyhow::Result<()> {
+    use codeview_model::{RootId, RootRevision};
+    use codeview_persistence::WorkspaceRoot;
+
+    let temp = tempfile::tempdir()?;
+    let root = WorkspaceRoot::new(RootId::new(), temp.path().to_owned())?;
+    let files = std::collections::BTreeMap::from([("assets/Icon.png".parse()?, vec![0])]);
+    let snapshot = codeview_workspace::revision_snapshot(root, files, RootRevision::INITIAL)?;
+    let inventory = Arc::downgrade(snapshot.inventory());
+
+    let index = crate::app::searching::prepare_index(&snapshot);
+    drop(snapshot);
+
+    assert!(inventory.upgrade().is_some());
+    assert_eq!(
+        index.paths().next().map(|(_, key)| key),
+        Some("assets/icon.png")
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn quick_symbol_navigation_uses_the_declaring_root() -> anyhow::Result<()> {
     const TIMEOUT: Duration = Duration::from_secs(30);

@@ -79,7 +79,7 @@ impl FileTree {
 
 pub(super) fn row_index(roots: &[RowSource], rows: &[TreeRow], file: &FileId) -> Option<usize> {
     let root = roots.iter().find(|root| root.id == file.root())?;
-    let index = *root.tree.by_path.get(file.path().as_str())?;
+    let index = root.tree.node_index(file.path().as_str())?;
     rows.iter()
         .position(|row| row.root == root.id && row.node == Some(index))
 }

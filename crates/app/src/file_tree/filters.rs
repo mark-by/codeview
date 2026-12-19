@@ -28,7 +28,7 @@ impl Filters {
         if self.hide_dotfiles && node.label().starts_with('.') {
             return false;
         }
-        !self.only_code || node.directory || is_code(node.label())
+        !self.only_code || node.is_directory() || is_code(node.label())
     }
 }
 
@@ -101,11 +101,20 @@ impl CodeView {
                 filters.fold_matches = collapse;
                 for root in &mut self.files.roots {
                     let state = &root.state;
-                    let folders = &root.tree.folders;
                     let expanded = if collapse {
-                        state.expanded().difference(folders).cloned().collect()
+                        state
+                            .expanded()
+                            .iter()
+                            .filter(|path| !root.tree.contains_folder(path))
+                            .cloned()
+                            .collect()
                     } else {
-                        state.expanded().union(folders).cloned().collect()
+                        state
+                            .expanded()
+                            .iter()
+                            .chain(root.tree.folders())
+                            .cloned()
+                            .collect()
                     };
                     root.state = Arc::new(state.with_disclosure(expanded, false));
                 }

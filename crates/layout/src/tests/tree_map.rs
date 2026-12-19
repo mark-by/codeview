@@ -4,6 +4,36 @@ use super::{
 };
 
 #[test]
+fn snapshot_from_sizes_matches_expanded_projection() {
+    // Вложенные папки, пустой файл и сумма больше u64::MAX.
+    let files = [
+        (file("src/sub/large"), u64::MAX),
+        (file("src/sub/small"), 1),
+        (file("src/empty"), 0),
+        (file("root"), 37),
+    ];
+    let mut graph = StaticGraph::default();
+    let mut delta = GraphDelta::default();
+    for (id, bytes) in &files {
+        delta.set_file(id.clone(), content(id, &[], *bytes));
+    }
+    graph.apply(GraphRevision::INITIAL, delta).unwrap();
+    let extent = Extent::new(1200, 800);
+    let mut reference = TreeMap::default();
+    reference
+        .update(&graph.project(&ProjectionOptions::default()), extent)
+        .unwrap();
+
+    let sizes = files
+        .iter()
+        .map(|(id, bytes)| (id, super::ByteSize::new(*bytes)));
+    let revisions = (graph.revision(), reference.snapshot().revision());
+    let snapshot = TreeMap::from_sizes(sizes, extent, revisions);
+
+    assert_eq!(&snapshot, reference.snapshot());
+}
+
+#[test]
 fn tree_map_nests_children_and_assigns_area_in_proportion_to_file_bytes() {
     let a = file("pkg/a.rs");
     let b = file("pkg/b.rs");

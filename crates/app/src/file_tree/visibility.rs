@@ -12,7 +12,7 @@ impl Tree {
     pub(super) fn count_hidden(&self, visibility: &CanvasVisibility) -> HiddenCounts {
         let mut counts = HiddenCounts::default();
         for (path, hidden) in visibility.path_rules() {
-            let Some(node) = self.by_path.get(path).and_then(|id| self.nodes.get(*id)) else {
+            let Some(node) = self.node(path) else {
                 continue;
             };
             let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
@@ -21,10 +21,10 @@ impl Tree {
             }
             // Сначала обрабатываем родителей. До первого исключения вся ветка
             // наследует одно правило, противоположное новому.
-            let mut ancestor = node.parent;
+            let mut ancestor = node.parent();
             loop {
                 let folder = ancestor.and_then(|id| self.nodes.get(id));
-                let total = folder.map_or(self.files, |folder| folder.files);
+                let total = folder.map_or_else(|| self.file_count(), |folder| folder.files);
                 let count = counts
                     .0
                     .entry(ancestor)
@@ -35,7 +35,7 @@ impl Tree {
                     count.saturating_sub(node.files)
                 };
                 let Some(folder) = folder else { break };
-                ancestor = folder.parent;
+                ancestor = folder.parent();
             }
         }
         counts
@@ -44,7 +44,9 @@ impl Tree {
 
 impl RootFileTree {
     fn check_state(&self, path: Option<&str>) -> CheckboxState {
-        let id = path.and_then(|p| self.tree.by_path.get(p).copied());
+        let id = path
+            .filter(|_| !self.counts.0.is_empty())
+            .and_then(|path| self.tree.node_index(path));
         let Some(&hidden) = self
             .counts
             .0
@@ -59,7 +61,7 @@ impl RootFileTree {
         };
         let total = id
             .and_then(|id| self.tree.nodes.get(id))
-            .map_or(self.tree.files, |node| node.files);
+            .map_or_else(|| self.tree.file_count(), |node| node.files);
         match hidden {
             0 => CheckboxState::Checked,
             n if n == total => CheckboxState::Unchecked,
@@ -124,7 +126,7 @@ impl CodeView {
             .iter()
             .find(|root| root.id == id)
             .is_some_and(|root| {
-                root.tree.by_path.contains_key(path) && !self.files.is_root_path_hidden(id, path)
+                root.tree.node_index(path).is_some() && !self.files.is_root_path_hidden(id, path)
             });
         if should_hide {
             let state = self.files.set_root_visible((id, Some(path), false));

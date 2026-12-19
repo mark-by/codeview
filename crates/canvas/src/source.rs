@@ -124,9 +124,9 @@ pub enum LineChange {
 /// Подготовленные строки карточки исходника. Для открытого файла это весь текст.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceExcerpt {
-    lines: Box<[SourceLine]>,
-    visual_rows: Box<[visual_rows::Row]>,
-    line_offsets: Box<[usize]>,
+    lines: Arc<[SourceLine]>,
+    visual_rows: Arc<[visual_rows::Row]>,
+    line_offsets: Arc<[usize]>,
     changes: Box<[(Range<usize>, LineChange)]>,
     change_counts: (usize, usize),
     new_file: bool,
@@ -174,7 +174,22 @@ impl SourceExcerpt {
         Self {
             lines: lines.into(),
             visual_rows: visual_rows.into(),
-            line_offsets: Box::default(),
+            line_offsets: Arc::default(),
+            changes: Box::default(),
+            change_counts: (0, 0),
+            new_file: false,
+            comparison: None,
+            blocks: Box::default(),
+        }
+    }
+
+    /// Использует готовые строки и страницы без аннотаций Git и объявлений.
+    #[must_use]
+    pub fn without_annotations(&self) -> Self {
+        Self {
+            lines: Arc::clone(&self.lines),
+            visual_rows: Arc::clone(&self.visual_rows),
+            line_offsets: Arc::clone(&self.line_offsets),
             changes: Box::default(),
             change_counts: (0, 0),
             new_file: false,
@@ -312,7 +327,7 @@ impl SourceExcerpt {
 
 #[cfg(test)]
 mod tests {
-    use super::{LineChange, SourceExcerpt, SourceSpan, SyntaxClass, SyntaxRole};
+    use super::{LineChange, SourceExcerpt, SourceLine, SourceSpan, SyntaxClass, SyntaxRole};
 
     #[test]
     fn references_use_only_rows_with_known_document_offsets() {
@@ -343,6 +358,98 @@ mod tests {
         assert_eq!(source.page_for_byte(2, 202), Some(1));
         assert_eq!(source.page_for_byte(2, 203), None);
         assert_eq!(source.pages(3).len(), 0);
+    }
+
+    #[test]
+    fn wrapped_fragments_share_document_text_and_keep_native_classes() {
+        let name = "猫".repeat(205);
+        let excerpt = SourceExcerpt::new(&format!("head\r\n{name}()"));
+        let line = excerpt.lines().get(1).expect("строка функции");
+        let pages = excerpt.pages(1);
+        assert_eq!(pages.len(), 3);
+
+        for (page, (offset, fragment)) in pages.iter().enumerate() {
+            let start = page * 100 * '猫'.len_utf8();
+            let end = if page == 2 {
+                line.text().len()
+            } else {
+                start + 300
+            };
+            let expected = line.text().get(start..end).expect("диапазон страницы");
+            assert_eq!(offset, start);
+            assert!(std::ptr::eq(fragment.text(), expected));
+            let classes = fragment.spans().map(super::SpanRef::class_index);
+            assert!(classes.eq(if page == 2 { &[6, 0][..] } else { &[6] }.iter().copied()));
+        }
+    }
+
+    #[test]
+    fn source_line_handle_fits_two_machine_words() {
+        assert!(size_of::<SourceLine>() <= 2 * size_of::<usize>());
+    }
+
+    #[test]
+    fn wrapped_supplied_spans_skip_empty_runs_at_a_page_boundary() {
+        let line = SourceLine::new(vec![
+            SourceSpan::new("x".repeat(100), SyntaxRole::Keyword),
+            SourceSpan::new("", SyntaxRole::String),
+            SourceSpan::new("猫", SyntaxRole::Comment),
+        ]);
+        let excerpt = SourceExcerpt::from_lines(vec![line.clone()]);
+        let pages = excerpt.pages(0);
+
+        assert_eq!(line.spans().len(), 3);
+        assert_eq!(pages.len(), 2);
+        let (_, first) = pages.get(0).expect("первая страница");
+        let (offset, second) = pages.get(1).expect("вторая страница");
+        assert_eq!(offset, 100);
+        assert!(std::ptr::eq(
+            second.text(),
+            line.text().get(offset..).expect("конец строки")
+        ));
+        assert!(
+            first
+                .spans()
+                .map(super::SpanRef::role)
+                .eq([SyntaxRole::Keyword])
+        );
+        assert!(
+            second
+                .spans()
+                .map(super::SpanRef::role)
+                .eq([SyntaxRole::Comment])
+        );
+    }
+
+    #[test]
+    fn without_annotations_shares_prepared_source_and_clears_metadata() {
+        use codeview_model::{ByteOffset, TextRange};
+
+        let text = format!("fn main() {{ {} }}\r\nend", "x".repeat(100));
+        let range =
+            |start, end| TextRange::new(ByteOffset::new(start), ByteOffset::new(end)).unwrap();
+        let prepared = SourceExcerpt::new(&text);
+        let source = prepared
+            .clone()
+            .with_blocks([(range(0, 7), range(3, 7), true)])
+            .with_line_change_runs(vec![(0..1, LineChange::Added)])
+            .with_change_counts((1, 2), true)
+            .with_diff(Some("base".into()), Vec::new());
+        assert_eq!(source.blocks.len(), 1);
+        assert!(source.comparison.is_some());
+
+        let clean = source.without_annotations();
+
+        assert_eq!(clean, prepared);
+        assert!(std::ptr::eq(clean.lines(), source.lines()));
+        assert!(std::ptr::eq(
+            clean.visual_rows.as_ref(),
+            source.visual_rows.as_ref()
+        ));
+        assert!(std::ptr::eq(
+            clean.line_offsets.as_ref(),
+            source.line_offsets.as_ref()
+        ));
     }
 
     #[test]

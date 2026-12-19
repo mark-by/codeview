@@ -32,8 +32,19 @@ impl RootNames {
         Cow::Borrowed(relative)
     }
 
-    pub(super) fn normalized(&self, root: RootId, path: &RelativePath) -> String {
-        normalize_query(&self.qualify(root, path))
+    pub(super) fn normalized<'a>(&self, root: RootId, path: &'a RelativePath) -> Cow<'a, str> {
+        let qualified = self.qualify(root, path);
+        if qualified.chars().any(|ch| {
+            if ch.is_ascii() {
+                ch == '\\' || ch.is_ascii_uppercase()
+            } else {
+                ch.to_lowercase().ne([ch])
+            }
+        }) {
+            Cow::Owned(normalize_query(&qualified))
+        } else {
+            qualified
+        }
     }
 }
 

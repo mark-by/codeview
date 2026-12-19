@@ -6,6 +6,7 @@ use codeview_workspace::WorkspaceCoordinator;
 
 use crate::app::{
     runtime::{PreparedSnapshot, prepare_snapshot},
+    snapshot::prepare_live,
     workspace::prepare_snapshot_for_operation,
 };
 
@@ -213,7 +214,8 @@ async fn rescan_refreshes_line_status_after_commit_without_source_revision_chang
         .expect("finish initial scan");
     let mut last_terminal = None;
     assert!(prepare_snapshot_for_operation(&mut last_terminal, &before));
-    let prepared = prepare_snapshot(&before).expect("prepare initial excerpt");
+    let mut cache = crate::app::runtime::SourceCache::new();
+    let prepared = prepare_live(&before, None, Some(&mut cache)).expect("prepare initial excerpt");
     assert_eq!(
         excerpt(&prepared, "src/file.py").line_change(0),
         Some(Modified)
@@ -236,8 +238,13 @@ async fn rescan_refreshes_line_status_after_commit_without_source_revision_chang
     assert_eq!(after.root_revision(), before.root_revision());
     assert!(prepare_snapshot_for_operation(&mut last_terminal, &after));
     assert!(!prepare_snapshot_for_operation(&mut last_terminal, &after));
-    let prepared = prepare_snapshot(&after).expect("prepare rescanned excerpt");
-    assert_eq!(excerpt(&prepared, "src/file.py").line_change(0), None);
-    assert!(prepared.dirty_folders.is_empty());
+    let updated = prepare_live(&after, None, Some(&mut cache)).expect("prepare rescanned excerpt");
+    let source = excerpt(&updated, "src/file.py");
+    assert_eq!(source.line_change(0), None);
+    assert!(updated.dirty_folders.is_empty());
+    assert!(std::ptr::eq(
+        excerpt(&prepared, "src/file.py").lines(),
+        source.lines()
+    ));
     coordinator.shutdown().await.expect("shutdown coordinator");
 }

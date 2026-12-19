@@ -22,6 +22,15 @@ impl FolderId {
     pub const fn path(&self) -> &RelativePath {
         &self.path
     }
+
+    pub(super) fn from_parent(root: RootId, parent: &str) -> Self {
+        #[expect(
+            clippy::expect_used,
+            reason = "родитель валидного RelativePath сохраняет его инварианты"
+        )]
+        let path = RelativePath::new(parent).expect("родительский путь должен быть валидным");
+        Self::new(root, path)
+    }
 }
 
 /// Типизированная identity результата навигации по файлам и папкам.
@@ -60,8 +69,19 @@ pub(super) enum PathRank {
     PathSubstring,
 }
 
+pub(super) fn parent_paths(path: &RelativePath) -> impl Iterator<Item = &str> {
+    fn parent(path: &str) -> Option<&str> {
+        path.rsplit_once('/').map(|(prefix, _)| prefix)
+    }
+    std::iter::successors(parent(path.as_str()), |path| parent(path))
+}
+
 pub(super) fn normalize_query(query: &str) -> String {
-    query.replace('\\', "/").to_lowercase()
+    if query.contains('\\') {
+        query.replace('\\', "/").to_lowercase()
+    } else {
+        query.to_lowercase()
+    }
 }
 
 pub(super) fn rank_path(path: &str, query: &str) -> Option<PathRank> {

@@ -336,6 +336,38 @@ fn multi_root_fixture() -> (WorkspaceRoot, WorkspaceRoot, Arc<Tree>) {
 }
 
 #[test]
+fn selecting_two_files_releases_the_automatic_tree_focus() -> anyhow::Result<()> {
+    let (_workspace, mut ui) = source_tree()?;
+    ui.click("tree-fold:src");
+    ui.wait_for(|view, _| view.files.row_count() == 2);
+    let [first, second] = ui.frame(|view, _, _| {
+        ["src/lib.rs", "src/main.rs"].map(|path| {
+            view.documents
+                .keys()
+                .find(|file| file.path().as_str() == path)
+                .expect("файл проекта")
+                .clone()
+        })
+    });
+    // Один файл раскрывает папку, два возвращают ручное состояние дерева.
+    for (file, rows) in [(first, 4), (second, 2)] {
+        ui.cx.update(|cx| {
+            ui.view.update(cx, |view, cx| {
+                view.canvas.update(cx, |canvas, _| {
+                    canvas.state_mut().selection_mut().toggle_file(file);
+                });
+                view.sync_tree_focus(cx);
+            });
+        });
+        ui.wait_for(|view, _| view.files.row_count() == rows);
+    }
+    ui.frame(|_, window, _| {
+        assert!(window.try_find("tree-row:src/lib.rs").is_none());
+    });
+    Ok(())
+}
+
+#[test]
 fn canvas_focus_scrolls_to_the_file_and_preserves_manual_branches() -> anyhow::Result<()> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path().join("project");

@@ -1,4 +1,6 @@
-use crate::canvas::{SourceLine, SourceSpan, card_source::column_advance};
+use crate::canvas::{SourceLine, card_source::column_advance};
+
+use super::lines::Fragment;
 
 pub(in crate::canvas) const TEXT_CELLS: usize = 100;
 
@@ -58,38 +60,37 @@ pub(super) fn append(rows: &mut Vec<Row>, line: usize, source: &SourceLine) {
         return;
     }
 
-    let mut spans = Vec::new();
-    let mut first = 0;
+    let source = source.without_empty_spans();
+    let spans = source.spans();
+    let span_count = spans.len();
+    let mut fragments = Vec::new();
+    let mut first_byte = 0;
+    let mut first_span = 0;
     let mut offset = 0_usize;
     let mut col = 0_usize;
-    for span in source.spans() {
-        let mut start = 0;
+    for (index, span) in spans.enumerate() {
         for (byte, ch) in span.text().char_indices() {
             if col.saturating_add(column_advance(ch, col)) > TEXT_CELLS {
-                push_span(&mut spans, span, start..byte);
-                rows.push(fragment(line, first, std::mem::take(&mut spans)));
-                first = offset.saturating_add(byte);
-                start = byte;
+                let end = offset.saturating_add(byte);
+                fragments.push(Fragment {
+                    bytes: first_byte..end,
+                    spans: first_span..index.saturating_add(usize::from(byte != 0)),
+                });
+                first_byte = end;
+                first_span = index;
                 col = 0;
             }
             col = col.saturating_add(column_advance(ch, col));
         }
-        push_span(&mut spans, span, start..span.text().len());
         offset = offset.saturating_add(span.text().len());
     }
-    rows.push(fragment(line, first, spans));
-}
-
-fn fragment(line: usize, offset: usize, spans: Vec<SourceSpan>) -> Row {
-    Row {
+    fragments.push(Fragment {
+        bytes: first_byte..offset,
+        spans: first_span..span_count,
+    });
+    rows.extend(source.wrapped(fragments).map(|(offset, fragment)| Row {
         line,
         offset,
-        fragment: SourceLine::new(spans),
-    }
-}
-
-fn push_span(spans: &mut Vec<SourceSpan>, span: super::SpanRef<'_>, range: std::ops::Range<usize>) {
-    if let Some(text) = span.text().get(range).filter(|text| !text.is_empty()) {
-        spans.push(SourceSpan::from_class(text, span.class()));
-    }
+        fragment,
+    }));
 }

@@ -33,7 +33,7 @@ impl Request {
             *input = Arc::new(revision_snapshot(self.root, files, self.revision)?);
         }
         let snapshot = Arc::new(combine_snapshots(&self.inputs, self.revision)?);
-        let prepared = prepare_comparison(&snapshot, result.changes)?;
+        let prepared = prepare_comparison(&snapshot, result.changes, None)?;
         Ok((snapshot, prepared))
     }
 }

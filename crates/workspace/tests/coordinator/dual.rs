@@ -91,13 +91,11 @@ async fn ignored_text_has_tree_geometry_but_no_document_or_resolved_edge() -> Re
         .await
         .test_expect("metadata watcher timeout")?
         .test_expect("watch")?;
-        assert!(
-            coordinator
-                .snapshot()
-                .source()
-                .get(watched_id.path())
-                .is_none()
-        );
+        let current = coordinator.snapshot();
+        assert!(current.source().get(watched_id.path()).is_none());
+        let node = NodeId::File(watched_id.clone());
+        assert_eq!(current.tree_map().rect(&node).is_some(), present);
+        assert!(snapshot.tree_map().rect(&node).is_none());
     }
     coordinator.shutdown().await.test_expect("shutdown")
 }

@@ -14,7 +14,8 @@ use super::shell::CodeView;
 
 pub(super) fn prepare_index(snapshot: &RevisionSnapshot) -> SearchIndex {
     let roots = snapshot.roots().iter().map(|root| (root.id(), root.path()));
-    SearchIndex::from_roots(snapshot.source(), roots).with_inventory(snapshot.inventory())
+    SearchIndex::from_roots(snapshot.source(), roots)
+        .with_shared_inventory(std::sync::Arc::clone(snapshot.inventory()))
 }
 
 fn result_key<'a>(

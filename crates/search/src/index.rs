@@ -5,6 +5,7 @@ use std::{
 
 mod change;
 mod code;
+mod inventory;
 mod path;
 mod roots;
 mod scan;
@@ -13,13 +14,14 @@ pub use code::{CodeMatch, LineNumber};
 pub use path::{FolderId, PathId};
 pub use scan::{CodeGroup, CodeResults, SearchProgress};
 
-use codeview_model::{DocumentRevision, FileId, Location, RelativePath};
+use codeview_model::{DocumentRevision, FileId, Location};
 use codeview_source::{SourceChange, SourceFile, SourceSnapshot};
 
 use self::{
     change::{PreparedChange, prepare_changes},
     code::IndexedContent,
-    path::{PathRank, normalize_query, rank_path},
+    inventory::{Files, Inventory, merged},
+    path::{PathRank, normalize_query, parent_paths, rank_path},
 };
 use crate::{SearchError, SearchOutcome};
 
@@ -27,8 +29,7 @@ use crate::{SearchError, SearchOutcome};
 #[derive(Debug, Default)]
 pub struct SearchIndex {
     roots: roots::RootNames,
-    tree_files: BTreeMap<FileId, String>,
-    tree_folders: BTreeMap<FolderId, String>,
+    inventory: Inventory,
     files: BTreeMap<FileId, IndexedFile>,
     folders: BTreeMap<FolderId, FolderEntry>,
 }
@@ -57,17 +58,15 @@ impl SearchIndex {
     /// Дополняет поиск по пути без создания индексируемого текста.
     #[must_use]
     pub fn with_inventory(mut self, files: &BTreeMap<FileId, u64>) -> Self {
-        self.tree_files.clear();
-        self.tree_folders.clear();
-        for id in files.keys() {
-            self.tree_files
-                .insert(id.clone(), self.roots.normalized(id.root(), id.path()));
-            for folder in parent_folders(id) {
-                self.tree_folders
-                    .entry(folder.clone())
-                    .or_insert_with(|| self.roots.normalized(folder.root(), folder.path()));
-            }
-        }
+        let ids = files.keys().cloned().collect();
+        self.inventory = Inventory::new(Files::Owned(ids), &self.roots);
+        self
+    }
+
+    /// Готовит ключи поиска без копирования идентификаторов из снимка.
+    #[must_use]
+    pub fn with_shared_inventory(mut self, files: Arc<BTreeMap<FileId, u64>>) -> Self {
+        self.inventory = Inventory::new(Files::Shared(files), &self.roots);
         self
     }
 
@@ -101,36 +100,30 @@ impl SearchIndex {
         Ok(())
     }
 
-    fn file_paths(&self) -> impl Iterator<Item = (&FileId, &String)> {
-        self.files
-            .iter()
-            .map(|(id, file)| (id, &file.normalized_path))
-            .chain(
-                self.tree_files
-                    .iter()
-                    .filter(|(id, _)| !self.files.contains_key(*id)),
-            )
+    fn file_paths(&self) -> impl Iterator<Item = (&FileId, &str)> {
+        merged(
+            &self.files,
+            |file| &file.normalized_path,
+            self.inventory.files(),
+        )
     }
 
-    fn folder_paths(&self) -> impl Iterator<Item = (&FolderId, &String)> {
-        self.folders
-            .iter()
-            .map(|(id, folder)| (id, &folder.normalized_path))
-            .chain(
-                self.tree_folders
-                    .iter()
-                    .filter(|(id, _)| !self.folders.contains_key(*id)),
-            )
+    fn folder_paths(&self) -> impl Iterator<Item = (&FolderId, &str)> {
+        merged(
+            &self.folders,
+            |folder| &folder.normalized_path,
+            self.inventory.folders(),
+        )
     }
 
     /// Перечисляет файлы и папки с нормализованными путями, включая дерево без повторов.
     pub fn paths(&self) -> impl Iterator<Item = (PathId, &str)> + '_ {
         let files = self
             .file_paths()
-            .map(|(id, path)| (PathId::File(id.clone()), path.as_str()));
+            .map(|(id, path)| (PathId::File(id.clone()), path));
         let folders = self
             .folder_paths()
-            .map(|(id, path)| (PathId::Folder(id.clone()), path.as_str()));
+            .map(|(id, path)| (PathId::Folder(id.clone()), path));
         files.chain(folders)
     }
 
@@ -237,7 +230,7 @@ impl SearchIndex {
         }
         let indexed = IndexedFile {
             revision: file.revision(),
-            normalized_path: self.roots.normalized(id.root(), id.path()),
+            normalized_path: self.roots.normalized(id.root(), id.path()).into_owned(),
             content: IndexedContent::from_source(file),
         };
         let previous = self.files.insert(id.clone(), indexed);
@@ -253,7 +246,8 @@ impl SearchIndex {
     }
 
     fn update_folders(&mut self, file: &FileId, update: FolderUpdate) {
-        for folder in parent_folders(file) {
+        for parent in parent_paths(file.path()) {
+            let folder = FolderId::from_parent(file.root(), parent);
             match update {
                 FolderUpdate::Add => {
                     let entry =
@@ -262,7 +256,8 @@ impl SearchIndex {
                             .or_insert_with_key(|folder| FolderEntry {
                                 normalized_path: self
                                     .roots
-                                    .normalized(folder.root(), folder.path()),
+                                    .normalized(folder.root(), folder.path())
+                                    .into_owned(),
                                 file_count: 0,
                             });
                     #[expect(
@@ -327,19 +322,4 @@ struct RankedPath<'a> {
     id: PathId,
     normalized_path: &'a str,
     rank: PathRank,
-}
-
-fn parent_folders(file: &FileId) -> Vec<FolderId> {
-    let mut prefix = file.path().as_str();
-    let mut folders = Vec::new();
-    while let Some((parent, _)) = prefix.rsplit_once('/') {
-        #[expect(
-            clippy::expect_used,
-            reason = "родитель валидного RelativePath сохраняет его инварианты"
-        )]
-        let path = RelativePath::new(parent).expect("родительский путь должен быть валидным");
-        folders.push(FolderId::new(file.root(), path));
-        prefix = parent;
-    }
-    folders
 }

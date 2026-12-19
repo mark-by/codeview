@@ -109,7 +109,7 @@ impl CodeView {
             let prepared = cx
                 .background_spawn(async move {
                     let snapshot = Arc::new(combine_snapshots(&snapshots, revision)?);
-                    let prepared = prepare_live(&snapshot, branch.as_ref())?;
+                    let prepared = prepare_live(&snapshot, branch.as_ref(), None)?;
                     Ok::<_, anyhow::Error>((snapshot, prepared))
                 })
                 .await;

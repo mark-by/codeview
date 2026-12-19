@@ -52,6 +52,7 @@ mod status;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 pub(super) fn collect(snapshot: &RevisionSnapshot) -> WorkingChanges {
     collect_against(snapshot, None)
 }

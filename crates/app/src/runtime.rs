@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{Arc, mpsc},
+    sync::{Arc, Weak, mpsc},
     thread,
 };
 
@@ -9,7 +9,7 @@ use codeview_analysis::SymbolBlock;
 use codeview_canvas::SourceExcerpt;
 use codeview_graph::{FolderId, StaticGraph};
 use codeview_lsp::{Language, ServerState};
-use codeview_model::{FileId, GraphRevision, RootRevision, TextRange};
+use codeview_model::{DocumentRevision, FileId, GraphRevision, RootRevision, TextRange};
 use codeview_persistence::{
     AppDirectories, AppPreferences, ServerPreference, WorkspaceSettings, WorkspaceStore,
 };
@@ -329,8 +329,12 @@ async fn discover_servers(lsp: &LspWorkspace) -> anyhow::Result<BTreeMap<Languag
     Ok(servers)
 }
 
+/// Подписка не продлевает жизнь строк после удаления документа из сцены.
+pub(super) type SourceCache = BTreeMap<FileId, (DocumentRevision, Weak<SourceExcerpt>)>;
+
+#[cfg(test)]
 pub(super) fn prepare_snapshot(snapshot: &RevisionSnapshot) -> anyhow::Result<PreparedSnapshot> {
-    prepare_comparison(snapshot, git_lines::collect(snapshot))
+    super::snapshot::prepare_live(snapshot, None, None)
 }
 
 pub(super) const fn source_declaration(
@@ -347,6 +351,7 @@ pub(super) const fn source_declaration(
 pub(super) fn prepare_comparison(
     snapshot: &RevisionSnapshot,
     mut data: git_lines::WorkingChanges,
+    mut cache: Option<&mut SourceCache>,
 ) -> anyhow::Result<PreparedSnapshot> {
     let graph = snapshot.graph().static_graph()?;
     let dirty_folders = std::mem::take(&mut data.dirty_folders);
@@ -363,6 +368,7 @@ pub(super) fn prepare_comparison(
         .collect();
     let search = crate::app::searching::prepare_index(snapshot);
     let mut documents = BTreeMap::new();
+    let previous = cache.as_deref_mut().map_or_default(std::mem::take);
     let sources = snapshot
         .source()
         .files()
@@ -370,13 +376,25 @@ pub(super) fn prepare_comparison(
             let text = source.text().ok()?;
             let file = source.metadata().id().clone();
             let blocks = snapshot.symbol_blocks(&file).iter().map(source_declaration);
-            let mut source = SourceExcerpt::from_document(Arc::clone(text), file.path().as_str())
+            let revision = source.revision();
+            let mut source = previous
+                .get(&file)
+                .filter(|(old, _)| *old == revision)
+                .and_then(|(_, excerpt)| excerpt.upgrade())
+                .map_or_else(
+                    || SourceExcerpt::from_document(Arc::clone(text), file.path().as_str()),
+                    |excerpt| excerpt.without_annotations(),
+                )
                 .with_bodies(blocks);
             documents.insert(file.clone(), Arc::clone(text));
             if let Some(change) = changes.data.files.get(&file) {
                 source = change.decorate(source);
             }
-            Some((file, Arc::new(source)))
+            let source = Arc::new(source);
+            if let Some(cache) = &mut cache {
+                cache.insert(file.clone(), (revision, Arc::downgrade(&source)));
+            }
+            Some((file, source))
         })
         .collect();
     let inventory = snapshot.inventory();

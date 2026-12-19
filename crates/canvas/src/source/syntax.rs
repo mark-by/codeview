@@ -18,7 +18,8 @@ fn lines(source: Arc<str>, classes: &[SyntaxClass]) -> Vec<SourceLine> {
     for chunk in source.split_inclusive('\n') {
         let text = chunk.strip_suffix('\n').unwrap_or(chunk);
         let text = text.strip_suffix('\r').unwrap_or(text);
-        let first = table.begin(offset);
+        result.push(table.len());
+        table.begin(offset);
         let mut start = 0;
         while start < text.len() {
             let Some(class) = classes.get(offset.saturating_add(start)).copied() else {
@@ -31,7 +32,6 @@ fn lines(source: Arc<str>, classes: &[SyntaxClass]) -> Vec<SourceLine> {
             table.push(offset.saturating_add(end), class);
             start = end;
         }
-        result.push(first..table.len());
         offset = offset.saturating_add(chunk.len());
     }
     table.lines(source, result)

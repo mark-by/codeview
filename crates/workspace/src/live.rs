@@ -2,12 +2,13 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use codeview_analysis::{AnalysisDelta, AnalyzerRegistry, ProjectIndex, ResolutionInputs};
 use codeview_graph::{ProjectionOptions, StaticGraph};
-use codeview_layout::{CodeLayout, CodeMeasurements, Extent, LayoutSnapshot, TreeMap};
+use codeview_layout::{CodeLayout, CodeMeasurements, LayoutSnapshot};
 use codeview_model::{FileId, RootRevision};
 use codeview_persistence::WorkspaceRoot;
 use codeview_source::{SourceChange, SourceSnapshot, SourceTracker};
 
 use super::graph::WorkspaceDelta;
+use super::snapshot::SnapshotTree;
 use super::{
     AnalysisSnapshot, GraphSnapshot, RevisionSnapshot, SnapshotParts, SnapshotState, WorkspaceError,
 };
@@ -30,11 +31,9 @@ pub struct LiveWorkspace {
     pub(crate) graph_snapshot: Arc<GraphSnapshot>,
     pub(crate) code: CodeLayout,
     pub(crate) code_snapshot: Arc<LayoutSnapshot>,
-    pub(crate) tree: TreeMap,
-    pub(crate) tree_snapshot: Arc<LayoutSnapshot>,
+    tree_snapshot: Arc<SnapshotTree>,
     pub(crate) projection: ProjectionOptions,
     pub(crate) measurements: CodeMeasurements,
-    pub(crate) tree_extent: Extent,
 }
 
 impl LiveWorkspace {
@@ -45,7 +44,6 @@ impl LiveWorkspace {
     ) -> Self {
         let graph = StaticGraph::default();
         let code = CodeLayout::default();
-        let tree = TreeMap::default();
         Self {
             root,
             tracker,
@@ -62,11 +60,9 @@ impl LiveWorkspace {
             graph,
             code_snapshot: Arc::new(code.snapshot().clone()),
             code,
-            tree_snapshot: Arc::new(tree.snapshot().clone()),
-            tree,
+            tree_snapshot: Arc::default(),
             projection: ProjectionOptions::default(),
             measurements: CodeMeasurements::default(),
-            tree_extent: crate::TREE_EXTENT,
         }
     }
 
@@ -146,11 +142,8 @@ impl LiveWorkspace {
         inventory: Arc<BTreeMap<FileId, u64>>,
     ) -> Result<(), WorkspaceError> {
         if !Arc::ptr_eq(&self.inventory, &inventory) {
-            let projection = self
-                .graph
-                .project_with_inventory(&self.projection, &inventory);
-            self.tree.update(&projection, self.tree_extent)?;
-            self.tree_snapshot = Arc::new(self.tree.snapshot().clone());
+            self.tree_snapshot =
+                Arc::new(self.tree_snapshot.next(&self.graph_snapshot, &inventory)?);
             self.inventory = inventory;
         }
         Ok(())
