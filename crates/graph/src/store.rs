@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::sync::Arc;
 
 use codeview_model::{DependencyRecord, FileId, GraphRevision};
 use thiserror::Error;
@@ -9,13 +10,16 @@ use crate::{ByteSize, EdgeId};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileGraph {
     size: ByteSize,
-    edges: BTreeMap<u32, DependencyRecord>,
+    edges: Arc<BTreeMap<u32, DependencyRecord>>,
 }
 
 impl FileGraph {
     /// Принимает размер и зависимости по стабильным ключам анализатора внутри файла.
-    pub const fn new(size: ByteSize, edges: BTreeMap<u32, DependencyRecord>) -> Self {
-        Self { size, edges }
+    pub fn new(size: ByteSize, edges: BTreeMap<u32, DependencyRecord>) -> Self {
+        Self {
+            size,
+            edges: Arc::new(edges),
+        }
     }
 
     /// Возвращает размер на диске.
@@ -24,7 +28,7 @@ impl FileGraph {
     }
 
     /// Возвращает зависимости по стабильным локальным ключам.
-    pub const fn edges(&self) -> &BTreeMap<u32, DependencyRecord> {
+    pub fn edges(&self) -> &BTreeMap<u32, DependencyRecord> {
         &self.edges
     }
 }
@@ -127,12 +131,12 @@ impl StaticGraph {
 
     fn replace_file(&mut self, file: FileId, next: Option<FileGraph>) {
         if let Some(old) = self.files.remove(&file) {
-            for (local, record) in old.edges {
-                self.remove_index(&EdgeId::new(file.clone(), local), &record);
+            for (&local, record) in old.edges() {
+                self.remove_index(&EdgeId::new(file.clone(), local), record);
             }
         }
         if let Some(content) = next {
-            for (&local, record) in &content.edges {
+            for (&local, record) in content.edges() {
                 self.insert_index(EdgeId::new(file.clone(), local), record);
             }
             self.files.insert(file, content);
@@ -160,7 +164,7 @@ impl StaticGraph {
 fn validate_sources(delta: &GraphDelta) -> Result<(), GraphError> {
     for (file, content) in &delta.0 {
         if let Some(content) = content {
-            for (&local, record) in &content.edges {
+            for (&local, record) in content.edges() {
                 if record.source() != file {
                     return Err(GraphError::MismatchedSource(EdgeId::new(
                         file.clone(),

@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use codeview_graph::{ByteSize, FileGraph, GraphDelta};
 use codeview_model::{DependencyRecord, FileId};
@@ -8,18 +7,27 @@ use codeview_source::{SourceChange, SourceFile, SourceSnapshot};
 #[derive(Debug, Default)]
 pub(super) struct WorkspaceDelta {
     pub(crate) graph: GraphDelta,
-    pub(crate) files: BTreeMap<FileId, Option<Arc<FileGraph>>>,
+    pub(crate) files: Vec<FileId>,
 }
 
 impl WorkspaceDelta {
+    pub(super) fn set_dependencies(
+        &mut self,
+        source: &SourceFile,
+        dependencies: Vec<DependencyRecord>,
+    ) {
+        let file = source.metadata().id().clone();
+        self.set_file(file, file_graph(source, dependencies));
+    }
+
     fn set_file(&mut self, file: FileId, content: FileGraph) {
-        self.graph.set_file(file.clone(), content.clone());
-        self.files.insert(file, Some(Arc::new(content)));
+        self.graph.set_file(file.clone(), content);
+        self.files.push(file);
     }
 
     fn remove_file(&mut self, file: FileId) {
         self.graph.remove_file(file.clone());
-        self.files.insert(file, None);
+        self.files.push(file);
     }
 }
 
@@ -44,27 +52,14 @@ pub(super) fn metadata_delta(
     delta
 }
 
-pub(super) fn dependency_delta<'a>(
-    snapshot: &SourceSnapshot,
-    documents: impl IntoIterator<Item = (&'a FileId, &'a Vec<DependencyRecord>)>,
-) -> WorkspaceDelta {
-    let mut delta = WorkspaceDelta::default();
-    for (id, dependencies) in documents {
-        if let Some(source) = snapshot.get(id.path()) {
-            delta.set_file(id.clone(), file_graph(source, dependencies));
-        }
-    }
-    delta
-}
-
-pub(super) fn file_graph(source: &SourceFile, dependencies: &[DependencyRecord]) -> FileGraph {
+pub(super) fn file_graph(source: &SourceFile, dependencies: Vec<DependencyRecord>) -> FileGraph {
     let mut edges = BTreeMap::new();
     for dependency in dependencies {
         let mut key = dependency.range().start().get();
         while edges.contains_key(&key) {
             key = key.wrapping_add(1);
         }
-        edges.insert(key, dependency.clone());
+        edges.insert(key, dependency);
     }
     FileGraph::new(ByteSize::new(source.metadata().size()), edges)
 }

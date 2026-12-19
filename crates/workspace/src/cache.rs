@@ -1,15 +1,17 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
+use codeview_graph::FileGraph;
 use codeview_model::{ContentHash, DependencyRecord, FileId};
 use codeview_persistence::{AnalysisFingerprints, CacheKey, DerivedCache, PersistenceError};
 use codeview_source::{SourceFile, SourceSnapshot};
 use serde::{Deserialize, Serialize};
 
+use super::graph::WorkspaceDelta;
 use crate::{CacheReport, WorkspaceFailure, WorkspaceFailureKind};
 
 #[derive(Debug, Serialize, Deserialize)]
-struct CachedDocument {
-    dependencies: Vec<DependencyRecord>,
+struct CachedDocument<T> {
+    dependencies: Vec<T>,
 }
 
 pub(super) struct CacheOutcome<'a> {
@@ -43,8 +45,8 @@ impl<'a> CacheContext<'a> {
         &self,
         changed: &BTreeSet<FileId>,
         outcome: &mut CacheOutcome<'_>,
-    ) -> BTreeMap<FileId, Vec<DependencyRecord>> {
-        let mut loaded = BTreeMap::new();
+    ) -> WorkspaceDelta {
+        let mut loaded = WorkspaceDelta::default();
         for id in changed {
             if self.control.is_cancelled() {
                 break;
@@ -55,7 +57,7 @@ impl<'a> CacheContext<'a> {
             match self.read(id, source) {
                 Ok(Some(dependencies)) => {
                     outcome.report.record_loaded();
-                    loaded.insert(id.clone(), dependencies);
+                    loaded.set_dependencies(source, dependencies);
                 }
                 Ok(None) => {}
                 Err(error) => outcome.failures.push(persistence_failure(Some(id), &error)),
@@ -66,7 +68,7 @@ impl<'a> CacheContext<'a> {
 
     pub(crate) fn store(
         &self,
-        documents: &BTreeMap<FileId, Vec<DependencyRecord>>,
+        documents: impl IntoIterator<Item = (&'a FileId, &'a FileGraph)>,
         outcome: &mut CacheOutcome<'_>,
     ) {
         let writer = match self.cache.begin_writer() {
@@ -76,7 +78,7 @@ impl<'a> CacheContext<'a> {
                 return;
             }
         };
-        for (id, dependencies) in documents {
+        for (id, graph) in documents {
             if self.control.is_cancelled() {
                 break;
             }
@@ -84,7 +86,7 @@ impl<'a> CacheContext<'a> {
                 continue;
             };
             let value = CachedDocument {
-                dependencies: dependencies.clone(),
+                dependencies: graph.edges().values().collect(),
             };
             match writer.write_generation(&self.key(id, source), &value) {
                 Ok(_) => outcome.report.record_stored(),
@@ -100,7 +102,7 @@ impl<'a> CacheContext<'a> {
     ) -> Result<Option<Vec<DependencyRecord>>, PersistenceError> {
         let cached = self
             .cache
-            .load_generation::<CachedDocument>(&self.key(id, source))?;
+            .load_generation::<CachedDocument<DependencyRecord>>(&self.key(id, source))?;
         Ok(cached.and_then(|cached| {
             let dependencies = cached.into_value().dependencies;
             dependencies

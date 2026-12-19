@@ -1,12 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use codeview_analysis::{AnalysisDelta, ProjectUpdate};
-use codeview_model::{DependencyRecord, FileId};
+use codeview_model::FileId;
 use codeview_persistence::DerivedCache;
 use codeview_source::SourceChange;
 
 use super::cache::{CacheContext, CacheOutcome};
-use super::graph::{changed_files, dependency_delta, metadata_delta};
+use super::graph::{WorkspaceDelta, changed_files, metadata_delta};
 use super::{
     CacheReport, LiveWorkspace, OperationControl, OperationProgress, OperationStage, PipelineKind,
     PipelineRequest, ProgressCount, SnapshotState, WorkspaceError, WorkspaceFailure,
@@ -25,7 +25,6 @@ struct PipelineContext {
     request: PipelineRequest,
     failures: Vec<WorkspaceFailure>,
     cache_report: CacheReport,
-    stored: BTreeMap<FileId, Vec<DependencyRecord>>,
 }
 
 impl PipelineContext {
@@ -55,7 +54,6 @@ impl Engine {
             request,
             failures: Vec::new(),
             cache_report: CacheReport::default(),
-            stored: BTreeMap::new(),
         };
         let operation = context.request.control.id();
         let progress = context.progress(OperationStage::Scanning, ProgressCount::new(0, 0));
@@ -104,8 +102,8 @@ impl Engine {
         self.publish(context, progress);
         self.restore_cache(context, &changed_ids);
         let fresh = self.analyze(context, &changes)?;
-        self.resolve(context, AnalysisBatch { changes, fresh })?;
-        self.persist(context);
+        let resolved = self.resolve(context, AnalysisBatch { changes, fresh })?;
+        self.persist(context, &resolved);
         check(&context.request.control)?;
         let progress = |count| {
             self.publish(
@@ -180,11 +178,10 @@ impl Engine {
                 failures: &mut context.failures,
             },
         );
-        if cached.is_empty() || context.request.control.is_cancelled() {
+        if cached.files.is_empty() || context.request.control.is_cancelled() {
             return;
         }
-        let delta = dependency_delta(&self.live.source, cached.iter());
-        if let Err(error) = self.live.commit(delta) {
+        if let Err(error) = self.live.commit(cached) {
             context.failures.push(WorkspaceFailure::new(
                 None,
                 WorkspaceFailureKind::Projection,
@@ -202,7 +199,7 @@ impl Engine {
         for (completed, change) in changes.iter().enumerate() {
             check(&context.request.control)?;
             let id = change.file();
-            self.live.resolutions.remove(id);
+            self.live.resolution_inputs.remove(id);
             if let Some(source) = self.live.source.get(id.path()) {
                 fresh.extend(analysis::analyze_supported(
                     &mut self.live.analyzer,
@@ -221,9 +218,9 @@ impl Engine {
 
     fn resolve(
         &mut self,
-        context: &mut PipelineContext,
+        context: &PipelineContext,
         batch: AnalysisBatch,
-    ) -> Result<(), WorkspaceError> {
+    ) -> Result<Vec<FileId>, WorkspaceError> {
         check(&context.request.control)?;
         let AnalysisBatch { changes, fresh } = batch;
         let affected =
@@ -236,12 +233,12 @@ impl Engine {
             .extend(changes.iter().map(|change| change.file().clone()));
         self.pending_resolutions.extend(
             self.live
-                .resolutions
+                .resolution_inputs
                 .iter()
-                .filter(|(_, resolution)| resolution.is_affected_by(&affected))
+                .filter(|(_, inputs)| inputs.is_affected_by(&affected))
                 .map(|(id, _)| id.clone()),
         );
-        let mut resolved = BTreeMap::new();
+        let mut delta = WorkspaceDelta::default();
         for id in &self.pending_resolutions {
             check(&context.request.control)?;
             let next = self
@@ -249,16 +246,15 @@ impl Engine {
                 .deltas
                 .get(id)
                 .and_then(|delta| self.live.index.resolve(delta));
-            if let Some(resolution) = next {
-                resolved.insert(id.clone(), resolution.dependencies().to_vec());
-                self.live.resolutions.insert(id.clone(), resolution);
+            if let (Some(resolution), Some(source)) = (next, self.live.source.get(id.path())) {
+                let (dependencies, inputs) = resolution.into_parts();
+                delta.set_dependencies(source, dependencies);
+                self.live.resolution_inputs.insert(id.clone(), inputs);
             } else {
-                self.live.resolutions.remove(id);
+                self.live.resolution_inputs.remove(id);
             }
         }
-        self.live
-            .commit(dependency_delta(&self.live.source, resolved.iter()))?;
-        context.stored = resolved;
+        let resolved = self.live.commit(delta)?;
         let progress = context.progress(
             OperationStage::Resolving,
             ProgressCount::new(
@@ -267,14 +263,17 @@ impl Engine {
             ),
         );
         self.publish(context, progress);
-        Ok(())
+        Ok(resolved)
     }
 
-    fn persist(&self, context: &mut PipelineContext) {
-        let total = context.stored.len();
+    fn persist(&self, context: &mut PipelineContext, resolved: &[FileId]) {
+        let total = resolved.len();
         let cache = CacheContext::new(&self.cache, &self.live.source, &context.request.control);
+        let documents = resolved
+            .iter()
+            .filter_map(|id| self.live.graph.files().get_key_value(id));
         cache.store(
-            &context.stored,
+            documents,
             &mut CacheOutcome {
                 report: &mut context.cache_report,
                 failures: &mut context.failures,

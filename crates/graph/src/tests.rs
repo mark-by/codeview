@@ -23,6 +23,23 @@ fn dependency(source: &FileId, target: &FileId) -> DependencyRecord {
 }
 
 #[test]
+fn file_graph_clones_share_edge_storage() {
+    // Arrange: один набор рёбер нужен графу и снимку.
+    let source = file("main.rs");
+    let target = file("dep.rs");
+    let edges = (0..100_000)
+        .map(|key| (key, dependency(&source, &target)))
+        .collect();
+    let graph = FileGraph::new(ByteSize::new(1), edges);
+
+    // Act: снимок получает копию описания файла.
+    let snapshot = graph.clone();
+
+    // Assert: копия не дублирует карту зависимостей.
+    assert!(std::ptr::eq(graph.edges(), snapshot.edges()));
+}
+
+#[test]
 fn projection_keeps_occurrence_locations_independent_of_edge_keys()
 -> Result<(), Box<dyn std::error::Error>> {
     let a = file("README.md");

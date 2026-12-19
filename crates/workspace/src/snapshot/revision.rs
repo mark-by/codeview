@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use codeview_analysis::{AnalyzerRegistry, ProjectIndex, Resolution};
+use codeview_analysis::{AnalyzerRegistry, ProjectIndex};
 use codeview_model::{OperationId, RelativePath, RootRevision};
 use codeview_persistence::WorkspaceRoot;
 use codeview_source::SourceSnapshot;
@@ -37,9 +37,7 @@ pub fn revision_snapshot(
         .map(|file| {
             let id = file.metadata().id();
             let resolution = deltas.get(id).and_then(|delta| index.resolve(delta));
-            let dependencies = resolution
-                .as_ref()
-                .map_or(&[][..], Resolution::dependencies);
+            let dependencies = resolution.map_or_else(Vec::new, |result| result.into_parts().0);
             (id.clone(), Arc::new(file_graph(file, dependencies)))
         })
         .collect();

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use codeview_analysis::{AnalysisDelta, AnalyzerRegistry, ProjectIndex, Resolution};
+use codeview_analysis::{AnalysisDelta, AnalyzerRegistry, ProjectIndex, ResolutionInputs};
 use codeview_graph::{ProjectionOptions, StaticGraph};
 use codeview_layout::{CodeLayout, CodeMeasurements, Extent, LayoutSnapshot, TreeMap};
 use codeview_model::{FileId, RootRevision};
@@ -23,7 +23,7 @@ pub struct LiveWorkspace {
     pub(crate) root_revision: RootRevision,
     pub(crate) pending: BTreeMap<FileId, SourceChange>,
     pub(crate) deltas: AnalysisSnapshot,
-    pub(crate) resolutions: BTreeMap<FileId, Resolution>,
+    pub(crate) resolution_inputs: BTreeMap<FileId, ResolutionInputs>,
     pub(crate) index: ProjectIndex,
     pub(crate) graph: StaticGraph,
     pub(crate) snapshot_files: BTreeMap<FileId, Arc<codeview_graph::FileGraph>>,
@@ -55,7 +55,7 @@ impl LiveWorkspace {
             root_revision: RootRevision::INITIAL,
             pending: BTreeMap::new(),
             deltas: Arc::default(),
-            resolutions: BTreeMap::new(),
+            resolution_inputs: BTreeMap::new(),
             index: ProjectIndex::default(),
             graph_snapshot: Arc::new(GraphSnapshot::new(graph.revision(), BTreeMap::new())),
             snapshot_files: BTreeMap::new(),
@@ -116,16 +116,18 @@ impl LiveWorkspace {
         }
     }
 
-    pub(super) fn commit(&mut self, delta: WorkspaceDelta) -> Result<(), WorkspaceError> {
+    pub(super) fn commit(&mut self, delta: WorkspaceDelta) -> Result<Vec<FileId>, WorkspaceError> {
         let base = self.graph.revision();
         self.graph.apply(base, delta.graph)?;
-        for (file, next) in delta.files {
-            match next {
+        // При совпадении с кэшем граф оставляет прежнюю карту рёбер.
+        for file in &delta.files {
+            match self.graph.files().get(file) {
                 Some(content) => {
-                    self.snapshot_files.insert(file, content);
+                    self.snapshot_files
+                        .insert(file.clone(), Arc::new(content.clone()));
                 }
                 None => {
-                    self.snapshot_files.remove(&file);
+                    self.snapshot_files.remove(file);
                 }
             }
         }
@@ -136,7 +138,7 @@ impl LiveWorkspace {
             self.snapshot_files.clone(),
         ));
         self.code_snapshot = Arc::new(self.code.snapshot().clone());
-        Ok(())
+        Ok(delta.files)
     }
 
     pub(crate) fn apply_inventory(

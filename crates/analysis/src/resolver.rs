@@ -43,6 +43,13 @@ pub struct Resolution {
     source: FileId,
     revision: DocumentRevision,
     dependencies: Vec<DependencyRecord>,
+    inputs: ResolutionInputs,
+}
+
+/// Входы для повторного разрешения без самих записей графа.
+#[derive(Debug)]
+pub struct ResolutionInputs {
+    root: RootId,
     observed: BTreeSet<Key>,
 }
 
@@ -62,11 +69,23 @@ impl Resolution {
         &self.dependencies
     }
 
+    /// Передаёт записи графу, а наблюдаемые ключи оставляет для инвалидации.
+    pub fn into_parts(self) -> (Vec<DependencyRecord>, ResolutionInputs) {
+        (self.dependencies, self.inputs)
+    }
+
     /// Возвращает true, если нужно повторить разрешение или удалить результат.
+    pub fn is_affected_by(&self, changes: &ResolutionChanges) -> bool {
+        self.inputs.is_affected_by(changes)
+    }
+}
+
+impl ResolutionInputs {
+    /// Проверяет изменения наблюдаемых ключей в корне исходного файла.
     pub fn is_affected_by(&self, changes: &ResolutionChanges) -> bool {
         changes
             .0
-            .get(&self.source.root())
+            .get(&self.root)
             .is_some_and(|changed| !changed.is_disjoint(&self.observed))
     }
 }
@@ -110,7 +129,10 @@ impl ProjectIndex {
             source: source.clone(),
             revision: delta.revision(),
             dependencies,
-            observed: lookup.observed,
+            inputs: ResolutionInputs {
+                root: source.root(),
+                observed: lookup.observed,
+            },
         })
     }
 }
