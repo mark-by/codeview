@@ -18,6 +18,8 @@ fn default_scan_keeps_sources_and_records_artifacts_only_in_inventory() {
         "obj/model.cs",
         "src/target/debug.rs",
         "target/Cargo.toml",
+        "target/examples/debug/main.rs",
+        "tools/my-build-tool/release/main.rs",
         "vendor/module.go",
     ];
     let artifacts = [

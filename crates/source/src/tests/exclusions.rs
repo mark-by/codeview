@@ -3,6 +3,22 @@ use std::sync::Arc;
 use super::*;
 
 #[test]
+fn single_star_matches_only_files_in_the_named_directory() {
+    // Одинаковые имена находятся на разной глубине.
+    let temp = TempDir::new().expect("временный каталог");
+    let nested = "src/deep/item.go";
+    for name in ["src/item.go", nested] {
+        write(temp.path(), name, b"package example");
+    }
+    let mut tracker = open(temp.path());
+    tracker.set_indexing(crate::IndexingRules::new(true, ["src/*.go".into()]).expect("маска"));
+
+    scan(&tracker);
+
+    assert_eq!(paths(&tracker.snapshot()), [nested]);
+}
+
+#[test]
 fn directory_pattern_removes_file_replaced_by_excluded_directory() {
     // Arrange: маска каталога не исключает одноимённый файл.
     let temp = TempDir::new().expect("временный каталог");
