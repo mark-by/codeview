@@ -16,6 +16,7 @@ mod lockfile_metrics;
 mod lsp_real;
 mod lsp_sync;
 mod lsp_workflow;
+mod memory_metrics;
 mod overview;
 mod restart;
 mod symbol_targets;
@@ -114,6 +115,42 @@ async fn open_root_renders_graph_and_tree_map_snapshots() {
     drop(snapshot);
     let coordinator = Arc::try_unwrap(opened.coordinator).expect("test owns the only coordinator");
     coordinator.shutdown().await.expect("shutdown coordinator");
+}
+
+#[tokio::test]
+async fn search_snippet_borrows_prepared_document_text() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use codeview_search::SearchOutcome;
+    use codeview_workspace::WorkspaceCoordinator;
+
+    // Arrange: совпадение занимает часть первой строки UTF-8.
+    let root = tempfile::tempdir()?;
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    fs::write(root.path().join("example.py"), "# пример\npass\n")?;
+    let workspace = WorkspaceCoordinator::open(root.path(), &dirs).await?;
+    let snapshot = workspace.wait_for_idle().await?;
+    workspace.shutdown().await?;
+
+    // Act: берём строку из индекса той же ревизии.
+    let prepared = prepare_snapshot(&snapshot)?;
+    let (file, document) = prepared
+        .documents
+        .first_key_value()
+        .context("нет документа")?;
+    let SearchOutcome::Matches(hits) = prepared.search.find_in_file("пример", file)? else {
+        anyhow::bail!("нет совпадения");
+    };
+    let hit = hits.first().context("пустой результат поиска")?;
+    let snippet = prepared.search.snippet(hit).context("нет строки")?;
+
+    // Assert: поиск не хранит вторую копию текста.
+    assert_eq!(snippet, "# пример");
+    assert_eq!(snippet.as_ptr(), document.as_ptr());
+    Ok(())
 }
 
 #[tokio::test]

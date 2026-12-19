@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 mod change;
 mod code;
@@ -209,6 +212,12 @@ impl SearchIndex {
             .content
             .search(file, query)
             .map(SearchOutcome::from_matches)
+    }
+
+    /// Возвращает общий буфер текущей ревизии, если текст файла входит в индекс.
+    pub fn document(&self, file: &FileId) -> Option<Arc<str>> {
+        let text = self.files.get(file)?.content.text()?;
+        Some(Arc::clone(&text.text))
     }
 
     /// Возвращает номер строки для диапазона в актуальном snapshot файла.

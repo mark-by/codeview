@@ -1,4 +1,4 @@
-use std::{fmt, path::PathBuf, str::FromStr};
+use std::{fmt, path::PathBuf, str::FromStr, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -6,7 +6,7 @@ use thiserror::Error;
 /// Нормализованный относительный путь файла внутри корня workspace.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct RelativePath(String);
+pub struct RelativePath(Arc<str>);
 
 impl RelativePath {
     /// Нормализует разделители и удаляет лишние текущие каталоги.
@@ -34,7 +34,7 @@ impl RelativePath {
         if segments.is_empty() {
             return Err(RelativePathError::Empty);
         }
-        Ok(Self(segments.join("/")))
+        Ok(Self(segments.join("/").into()))
     }
 
     /// Возвращает путь с разделителями `/`.
@@ -72,7 +72,7 @@ impl FromStr for RelativePath {
 
 impl From<RelativePath> for String {
     fn from(path: RelativePath) -> Self {
-        path.0
+        path.as_str().to_owned()
     }
 }
 

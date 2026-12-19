@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use codeview_model::{ByteOffset, DocumentRevision, FileId, Location, TextRange};
 use codeview_source::SourceFile;
@@ -15,7 +15,7 @@ pub(super) enum IndexedContent {
 #[derive(Debug)]
 pub(super) struct IndexedText {
     revision: DocumentRevision,
-    text: Box<str>,
+    pub(super) text: Arc<str>,
     line_starts: Box<[u32]>,
 }
 
@@ -92,7 +92,7 @@ impl IndexedContent {
         }
         Self::Text(IndexedText {
             revision: file.revision(),
-            text: Box::from(text),
+            text: Arc::from(text),
             line_starts: line_starts.into_boxed_slice(),
         })
     }

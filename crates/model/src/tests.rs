@@ -19,6 +19,16 @@ fn file_id_normalizes_portable_relative_path() {
 }
 
 #[test]
+fn cloned_file_ids_share_normalized_path_storage() {
+    let id = file(RootId::new(), "src/./nested/main.rs");
+
+    let copy = id.clone();
+
+    assert!(std::ptr::eq(id.path().as_str(), copy.path().as_str()));
+    assert_eq!(String::from(copy.path().clone()), "src/nested/main.rs");
+}
+
+#[test]
 fn relative_path_rejects_absolute_and_parent_paths() {
     assert_eq!(
         RelativePath::new("/tmp/main.rs"),
