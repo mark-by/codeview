@@ -101,9 +101,8 @@ impl SourceExcerpt {
         let lines = self.lines().get(rows.clone())?;
         let indent = lines
             .first()?
-            .spans()
-            .iter()
-            .flat_map(|span| span.text().chars())
+            .text()
+            .chars()
             .take_while(|ch| ch.is_whitespace())
             .fold(0usize, |col, ch| {
                 col.saturating_add(column_advance(ch, col))
@@ -111,9 +110,8 @@ impl SourceExcerpt {
         let end_column = lines
             .iter()
             .map(|line| {
-                line.spans()
-                    .iter()
-                    .flat_map(|span| span.text().chars())
+                line.text()
+                    .chars()
                     .take(TEXT_CELLS)
                     .fold(0usize, |col, ch| {
                         col.saturating_add(column_advance(ch, col))
@@ -238,7 +236,7 @@ impl<'a> CodeCard<'a> {
             ))
         } else {
             let line = self.source.lines().get(index)?;
-            let chars = line.spans().iter().flat_map(|span| span.text().chars());
+            let chars = line.text().chars();
             Some((self.line(index), token_columns(chars, bytes)?))
         }
     }

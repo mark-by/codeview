@@ -496,8 +496,7 @@ impl<'a> ColumnPainter<'a> {
             } else {
                 0
             };
-            let (_, offset, line) = source.visual_row(pages.start.checked_add(page)?)?;
-            (offset, line)
+            pages.get(page)?
         } else {
             (0, source.lines().get(index)?)
         };

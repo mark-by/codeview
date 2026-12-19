@@ -45,7 +45,7 @@ pub use scene::{CanvasContent, CanvasMode, CanvasScene, CanvasSceneError, Canvas
 pub use selection::Selection;
 use snapshot::Prepare;
 pub use snapshot::RenderSnapshot;
-pub use source::{LineChange, SourceExcerpt, SourceLine, SourceSpan, SyntaxRole};
+pub use source::{LineChange, SourceExcerpt, SourceLine, SourceSpan, SpanRef, Spans, SyntaxRole};
 pub use state::{CanvasState, CanvasTool};
 pub use symbol_blocks::{BlockPressed, CodeBlock, CodeCard};
 pub use view::{CanvasStatus, CanvasView, OpenQuickSettings, bind_keys};

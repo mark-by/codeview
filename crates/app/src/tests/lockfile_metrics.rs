@@ -121,7 +121,7 @@ fn check_documents(
             assert_eq!(
                 line.spans()
                     .iter()
-                    .map(codeview_canvas::SourceSpan::text)
+                    .map(codeview_canvas::SpanRef::text)
                     .collect::<String>(),
                 expected
             );

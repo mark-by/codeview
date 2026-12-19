@@ -77,7 +77,7 @@ fn targets_for_source(file: &FileId, source: &str) -> Vec<SymbolTarget> {
             let text = spans
                 .spans()
                 .iter()
-                .map(codeview_canvas::SourceSpan::text)
+                .map(codeview_canvas::SpanRef::text)
                 .collect::<String>();
             line_tokens(file, spans, (&text, offset))
         })

@@ -42,7 +42,15 @@ fn signature_prefix(
 ) -> Option<(usize, Vec<SourceSpan>)> {
     if len == 0 {
         let row = first.checked_sub(1)?;
-        Some((row, source.lines().get(row)?.spans().to_vec()))
+        Some((
+            row,
+            source
+                .lines()
+                .get(row)?
+                .spans()
+                .map(crate::SpanRef::owned)
+                .collect(),
+        ))
     } else {
         Some((first, prefix_spans(source.lines().get(first)?, len)?))
     }
@@ -61,7 +69,7 @@ fn prefix_spans(line: &SourceLine, mut left: usize) -> Option<Vec<SourceSpan>> {
             ));
             break;
         }
-        spans.push(span.clone());
+        spans.push(span.owned());
         left = left.saturating_sub(span.text().len());
     }
     Some(spans)

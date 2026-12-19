@@ -472,7 +472,7 @@ fn graph_keeps_source_at_zoom_levels_below_the_old_card_threshold() {
                 .lines()
                 .get(1)
                 .and_then(|line| line.spans().first())
-                .map(crate::SourceSpan::text),
+                .map(crate::SpanRef::text),
             Some("    ")
         );
     }

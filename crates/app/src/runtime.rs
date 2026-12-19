@@ -367,15 +367,12 @@ pub(super) fn prepare_comparison(
         .source()
         .files()
         .filter_map(|source| {
+            let text = source.text().ok()?;
             let file = source.metadata().id().clone();
-            // Документ может превышать диапазон байтовых смещений поиска.
-            let text = search
-                .document(&file)
-                .or_else(|| std::str::from_utf8(source.content()).ok().map(Arc::from))?;
             let blocks = snapshot.symbol_blocks(&file).iter().map(source_declaration);
-            let mut source =
-                SourceExcerpt::for_path(&text, file.path().as_str()).with_bodies(blocks);
-            documents.insert(file.clone(), text);
+            let mut source = SourceExcerpt::from_document(Arc::clone(text), file.path().as_str())
+                .with_bodies(blocks);
+            documents.insert(file.clone(), Arc::clone(text));
             if let Some(change) = changes.data.files.get(&file) {
                 source = change.decorate(source);
             }

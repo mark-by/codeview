@@ -137,8 +137,7 @@ impl LineParts {
                             let Some(full) = source.lines().get(line) else {
                                 return;
                             };
-                            let text: String =
-                                full.spans().iter().map(crate::SourceSpan::text).collect();
+                            let text = full.text().to_owned();
                             // Однострочный Input удаляет табуляцию при нормализации.
                             let input = cx.new(|cx| {
                                 TextareaState::new(window, cx)

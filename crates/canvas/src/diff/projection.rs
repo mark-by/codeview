@@ -219,8 +219,8 @@ fn fragments(
     source: &SourceExcerpt,
     line: usize,
 ) -> impl Iterator<Item = (usize, std::sync::Arc<str>)> {
-    source.pages(line).filter_map(move |page| {
-        let (_, offset, row) = source.visual_row(page)?;
-        Some((offset, row.fragment_text()))
-    })
+    source
+        .pages(line)
+        .iter()
+        .map(|(offset, row)| (offset, row.fragment_text()))
 }

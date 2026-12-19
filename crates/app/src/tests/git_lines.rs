@@ -181,7 +181,7 @@ async fn package_lock_keeps_full_text_and_marks_changes_near_eof() {
         assert_eq!(
             line.spans()
                 .iter()
-                .map(codeview_canvas::SourceSpan::text)
+                .map(codeview_canvas::SpanRef::text)
                 .collect::<String>(),
             expected
         );

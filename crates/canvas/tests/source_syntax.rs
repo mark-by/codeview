@@ -1,12 +1,66 @@
 //! Регрессии нативных лексических классов на границе `SourceExcerpt`.
 
-use codeview_canvas::{SourceExcerpt, SourceLine, SourceSpan, SyntaxRole};
+use codeview_canvas::{SourceExcerpt, SourceLine, SpanRef, SyntaxRole};
+
+#[test]
+#[ignore = "Укажите каталог исходников в CODEVIEW_MEMORY_FIXTURE"]
+fn measure_source_lines() -> std::io::Result<()> {
+    let mut pending = vec![std::path::PathBuf::from(
+        std::env::var_os("CODEVIEW_MEMORY_FIXTURE").expect("нет каталога"),
+    )];
+    let mut sources = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for item in std::fs::read_dir(dir)? {
+            let item = item?;
+            if item.file_type()?.is_dir() {
+                if item.file_name() != "target" && item.file_name() != ".git" {
+                    pending.push(item.path());
+                }
+            } else if item.file_type()?.is_file()
+                && item.path().extension().is_some_and(|ext| ext == "rs")
+            {
+                let text = std::fs::read_to_string(item.path())?;
+                sources.push(SourceExcerpt::for_path(&text, "file.rs"));
+            }
+        }
+    }
+    let lines = sources.iter().flat_map(SourceExcerpt::lines);
+    let count = lines.clone().count();
+    let tokens = lines.clone().map(|line| line.spans().len()).sum::<usize>();
+    let start = std::time::Instant::now();
+    let bytes = lines
+        .flat_map(|line| line.spans().iter())
+        .map(|s| s.text().len())
+        .sum::<usize>();
+    println!(
+        "files={} lines={count} tokens={tokens} bytes={bytes} scan={:?}",
+        sources.len(),
+        start.elapsed()
+    );
+    assert!(bytes > 0);
+    Ok(())
+}
 
 fn spans(line: &SourceLine) -> Vec<(&str, u8)> {
     line.spans()
         .iter()
         .map(|span| (span.text(), span.class_index()))
         .collect()
+}
+
+#[test]
+fn highlighted_tokens_share_the_document_across_lines() {
+    let source = SourceExcerpt::new("fn имя()\r\n// пример");
+    let [first, second] = source.lines() else {
+        panic!("ожидались две строки");
+    };
+    let token = first.spans().first().expect("ключевое слово");
+    let comment = second.spans().first().expect("комментарий");
+    assert_eq!(comment.text(), "// пример");
+    assert_eq!(
+        token.text().as_ptr().wrapping_add("fn имя()\r\n".len()),
+        comment.text().as_ptr()
+    );
 }
 
 #[test]
@@ -100,10 +154,7 @@ fn unicode_identifiers_and_text_survive_lexing_without_byte_boundary_changes() {
 
     for (expected, line) in text.lines().zip(source.lines()) {
         assert_eq!(
-            line.spans()
-                .iter()
-                .map(SourceSpan::text)
-                .collect::<String>(),
+            line.spans().iter().map(SpanRef::text).collect::<String>(),
             expected
         );
     }

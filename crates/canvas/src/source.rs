@@ -4,11 +4,13 @@ use codeview_model::FileId;
 
 use crate::canvas::diff::{Comparison, DiffHunk, DiffOptions, DiffRows};
 
+mod lines;
 mod palette;
 mod syntax;
 mod visual_rows;
 
 pub(super) use crate::canvas::palette::code_paper;
+pub use lines::{SourceLine, SpanRef, Spans};
 pub(super) use visual_rows::TEXT_CELLS;
 
 /// Класс лексера с индексом цвета в палитре.
@@ -109,37 +111,6 @@ impl SourceSpan {
     }
 }
 
-/// Строка, разбитая на синтаксические фрагменты.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceLine {
-    spans: Box<[SourceSpan]>,
-}
-
-impl SourceLine {
-    /// Создаёт строку из классифицированных фрагментов.
-    pub fn new(spans: Vec<SourceSpan>) -> Self {
-        Self {
-            spans: spans.into_boxed_slice(),
-        }
-    }
-
-    /// Фрагменты в исходном порядке.
-    pub fn spans(&self) -> &[SourceSpan] {
-        &self.spans
-    }
-
-    pub(crate) fn fragment_text(&self) -> Arc<str> {
-        match self.spans() {
-            [span] => Arc::clone(&span.text),
-            spans => spans
-                .iter()
-                .map(SourceSpan::text)
-                .collect::<String>()
-                .into(),
-        }
-    }
-}
-
 /// Изменение существующей строки исходника относительно Git HEAD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -166,31 +137,37 @@ pub struct SourceExcerpt {
 impl SourceExcerpt {
     /// Выполняет лексическую подсветку в общем режиме без учёта имени файла.
     pub fn new(source: &str) -> Self {
-        Self::highlighted(source, None)
+        Self::highlighted(Arc::from(source), None)
     }
 
     /// Выполняет лексическую подсветку с профилем, выбранным по расширению файла.
     pub fn for_path(source: &str, path: &str) -> Self {
+        Self::from_document(Arc::from(source), path)
+    }
+
+    /// Использует общий текст документа для всех строк подсветки.
+    pub fn from_document(source: Arc<str>, path: &str) -> Self {
         Self::highlighted(source, Some(path))
     }
 
-    fn highlighted(source: &str, path: Option<&str>) -> Self {
-        let mut excerpt = Self::from_lines(syntax::highlight(source, path));
-        excerpt.line_offsets = std::iter::once(0)
+    fn highlighted(source: Arc<str>, path: Option<&str>) -> Self {
+        let line_offsets = std::iter::once(0)
             .chain(
                 source
                     .match_indices('\n')
                     .map(|(index, _)| index.saturating_add(1)),
             )
-            .take(excerpt.lines.len())
+            .take_while(|&offset| offset < source.len())
             .chain(std::iter::once(source.len()))
             .collect();
+        let mut excerpt = Self::from_lines(syntax::highlight(source, path));
+        excerpt.line_offsets = line_offsets;
         excerpt
     }
 
     /// Принимает уже классифицированные строки из анализатора.
     pub fn from_lines(lines: Vec<SourceLine>) -> Self {
-        let mut visual_rows = Vec::with_capacity(lines.len());
+        let mut visual_rows = Vec::new();
         for (line, source) in lines.iter().enumerate() {
             visual_rows::append(&mut visual_rows, line, source);
         }
@@ -224,19 +201,14 @@ impl SourceExcerpt {
         DiffRows::project(self, self.comparison.as_deref(), (file, options))
     }
 
-    pub(crate) fn pages(&self, logical: usize) -> Range<usize> {
+    pub(super) fn pages(&self, logical: usize) -> visual_rows::Pages<'_> {
         let start = self.visual_rows.partition_point(|row| row.line < logical);
-        let end = self.visual_rows.partition_point(|row| row.line <= logical);
-        start..end
-    }
-
-    pub(crate) fn visual_row(&self, index: usize) -> Option<(usize, usize, &SourceLine)> {
-        let entry = self.visual_rows.get(index)?;
-        let (offset, line) = entry.continuation.as_ref().map_or_else(
-            || self.lines.get(entry.line).map(|line| (0, line)),
-            |(offset, line)| Some((*offset, line)),
-        )?;
-        Some((entry.line, offset, line))
+        let tail = self.visual_rows.get(start..).unwrap_or_default();
+        let count = tail.partition_point(|row| row.line == logical);
+        visual_rows::Pages::new(
+            self.lines.get(logical),
+            tail.get(..count).unwrap_or_default(),
+        )
     }
 
     /// Смещение начала логической строки в байтах UTF-8. Индекс строки начинается с нуля.
@@ -250,26 +222,12 @@ impl SourceExcerpt {
     pub(crate) fn page_for_byte(&self, row: usize, byte: usize) -> Option<usize> {
         let relative = byte.checked_sub(self.line_offset(row)?)?;
         let pages = self.pages(row);
-        let page = self
-            .visual_rows
-            .get(pages.clone())?
-            .partition_point(|entry| {
-                entry
-                    .continuation
-                    .as_ref()
-                    .is_none_or(|(offset, _)| *offset <= relative)
-            })
-            .checked_sub(1)?;
-        let (_, offset, line) = self.visual_row(pages.start.checked_add(page)?)?;
-        let mut local = relative.checked_sub(offset)?;
-        for span in line.spans() {
-            if local <= span.text().len() {
-                return span.text().is_char_boundary(local).then_some(page);
-            }
-            local = local.saturating_sub(span.text().len());
-        }
+        let page = pages.page(relative);
+        let (offset, line) = pages.get(page)?;
+        let local = relative.checked_sub(offset)?;
+        let text = line.text();
         // CR и LF не входят в отрисованный текст.
-        Some(page)
+        (local > text.len() || text.is_char_boundary(local)).then_some(page)
     }
 
     /// Возвращает индекс первой строки диапазона с нуля, если диапазон входит в исходник.
@@ -372,17 +330,33 @@ mod tests {
     }
 
     #[test]
+    fn boundary_and_empty_lines_keep_the_original_page() {
+        let text = format!("\n{}\n{}猫", "x".repeat(100), "x".repeat(100));
+        let source = SourceExcerpt::new(&text);
+        let empty = source.pages(0).get(0).expect("пустая строка").1;
+        assert!(empty.spans().is_empty());
+        assert_eq!(empty.spans().len(), 0);
+        let full = source.pages(1).get(0).expect("полная строка").1;
+        assert!(std::ptr::eq(full, source.lines().get(1).unwrap()));
+        assert_eq!(full.spans().len(), 1);
+        assert!(source.pages(1).get(1).is_none());
+        assert_eq!(source.page_for_byte(2, 202), Some(1));
+        assert_eq!(source.page_for_byte(2, 203), None);
+        assert_eq!(source.pages(3).len(), 0);
+    }
+
+    #[test]
     fn wrapped_rows_keep_utf8_offsets_tab_stops_and_change_ranges() {
         let line = format!("{}\t猫 value {}", " ".repeat(97), "z".repeat(98));
         let text = format!("head\r\n{line}\r\nend");
         let source =
             SourceExcerpt::new(&text).with_line_change_runs(vec![(1..2, LineChange::Modified)]);
         let rows: Vec<_> = (0..source.lines().len())
-            .flat_map(|line| source.pages(line))
-            .map(|index| {
-                let (logical, offset, row) = source.visual_row(index).expect("prepared row");
-                let text: String = row.spans().iter().map(SourceSpan::text).collect();
-                (logical, offset, text)
+            .flat_map(|logical| {
+                source.pages(logical).iter().map(move |(offset, row)| {
+                    let text: String = row.spans().map(super::SpanRef::text).collect();
+                    (logical, offset, text)
+                })
             })
             .collect();
         assert_eq!(

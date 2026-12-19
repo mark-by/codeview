@@ -69,7 +69,7 @@ pub(in crate::canvas) fn match_span(
     cx: &App,
 ) -> Option<Range<f32>> {
     let pages = source.pages(hit.row);
-    let (_, offset, line) = source.visual_row(pages.start.checked_add(hit.page)?)?;
+    let (offset, line) = pages.get(hit.page)?;
     let base = source.line_offset(hit.row)?.checked_add(offset)?;
     let system = WindowTextSystem::new(Arc::clone(cx.text_system()));
     let font = font(cx.theme().mono_font_family.clone());

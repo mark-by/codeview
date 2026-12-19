@@ -123,12 +123,7 @@ pub(super) fn graph_symbol_targets(
         return Vec::new();
     };
     let fragment = row.fragment_offset();
-    let byte_len = row
-        .source()
-        .spans()
-        .iter()
-        .map(|span| span.text().len())
-        .sum();
+    let byte_len = row.source().text().len();
     let Some(end) = fragment.checked_add(byte_len) else {
         return Vec::new();
     };
@@ -218,13 +213,9 @@ fn render_node_targets(
                 .text_size(cx.theme().mono_font_size)
                 .text_color(cx.theme().foreground.opacity(0.0))
                 .children(lines.iter().take(8).enumerate().map(|(line_ix, line)| {
-                    let text = line
-                        .spans()
-                        .iter()
-                        .map(codeview_canvas::SourceSpan::text)
-                        .collect::<String>();
+                    let text = line.text();
                     let offset = offsets.get(line_ix).copied().unwrap_or_default();
-                    let tokens = line_tokens(file, line, (&text, offset));
+                    let tokens = line_tokens(file, line, (text, offset));
                     h_flex()
                         .h_4()
                         .flex_none()
