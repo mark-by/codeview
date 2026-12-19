@@ -116,6 +116,9 @@ impl CodeView {
 
 type TargetElements = Vec<(Range<usize>, AnyElement)>;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) fn graph_symbol_targets(
     owner: WeakEntity<CodeView>,
 ) -> impl Fn(&FileId, CodeRow<'_>, &App) -> TargetElements {

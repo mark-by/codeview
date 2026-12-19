@@ -150,10 +150,7 @@ fn changes_dispatches_clicks_when_another_gap_is_collapsed() {
     check_diff_click(mode, true);
 }
 
-fn check_diff_click(mode: crate::DiffMode, collapse: bool) {
-    use crate::{CodeSide, DiffMode};
-
-    let file = file("main.rs");
+fn wrapped_diff_scene(file: &codeview_model::FileId) -> (CanvasScene, usize, usize) {
     let prefix = format!("{}\t", " ".repeat(96));
     let base = format!("// строка\r\n{prefix}value;\r\n// a\r\n// b\r\n// c\r\n");
     let expected_base = base.find("value").expect("базовое смещение");
@@ -176,10 +173,20 @@ fn check_diff_click(mode: crate::DiffMode, collapse: bool) {
         Viewport::new(1024., 768.),
     )
     .unwrap();
+    (scene, expected, expected_base)
+}
+
+fn check_diff_click(mode: crate::DiffMode, collapse: bool) {
+    use crate::{CodeSide, DiffMode};
+
+    let file = file("main.rs");
+    let (scene, expected, expected_base) = wrapped_diff_scene(&file);
     let measured = Rc::new(Cell::new(None));
     let glyph = Rc::clone(&measured);
     let previous = Rc::new(Cell::new(None));
     let base_glyph = Rc::clone(&previous);
+    let frame = Rc::new(RefCell::new(Vec::new()));
+    let rendered = Rc::clone(&frame);
     let (mut app, handle, view) = open_sized_canvas(
         (scene, CanvasState::default(), 3000.),
         None,
@@ -188,6 +195,7 @@ fn check_diff_click(mode: crate::DiffMode, collapse: bool) {
                 if row.source().text() != "value;" {
                     return Vec::new();
                 }
+                rendered.borrow_mut().push(row.target_frame());
                 let line = row.line_offset().unwrap();
                 let offset = line.saturating_add(row.fragment_offset());
                 let center = row.glyph_bounds(0..5).map(|bounds| bounds.center());
@@ -221,7 +229,17 @@ fn check_diff_click(mode: crate::DiffMode, collapse: bool) {
         .update_window(handle, |_, window, cx| {
             glyph.set(None);
             base_glyph.set(None);
-            window.render_frame(cx);
+            let mut draw = || {
+                frame.borrow_mut().clear();
+                window.render_frame(cx);
+                let frames = frame.borrow();
+                let first = *frames.first().expect("кадр с целями выбора");
+                assert!(frames.iter().all(|other| *other == first));
+                first
+            };
+            let first = draw();
+            let second = draw();
+            assert!(first != second, "Новый кадр должен сбросить цели выбора");
             let scene = view.read(cx).scene.as_ref().unwrap();
             let rows = scene.diff_rows(&file).unwrap();
             assert_eq!(rows.expanded_gap(3).is_some(), collapse);
