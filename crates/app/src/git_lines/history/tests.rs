@@ -111,7 +111,32 @@ async fn comparison_preserves_working_left_and_committed_right() {
     );
     assert_eq!(
         result.changes.source_revision(root.id(), CodeSide::Current),
-        Some(&DiffRevision::Commit(Arc::from(expected_commit)))
+        Some(&DiffRevision::Commit(expected_commit.parse().unwrap()))
+    );
+}
+
+#[tokio::test]
+async fn historical_diff_keeps_one_identity_for_both_oid_spellings() {
+    // Arrange: ветка и явный OID с прописными буквами указывают на один коммит.
+    let repo = tempfile::tempdir().unwrap();
+    let path = repo.path();
+    Repository::run_fixture_command(path, &["init", "-q", "-b", "main"]);
+    commit(path, "base");
+    let live = snapshot(path).await;
+    let root = live.root();
+    let oid = page(root, None, 0).unwrap().commits.remove(0).oid;
+    let explicit = Revision::Commit(oid.to_ascii_uppercase());
+    let branch = Revision::Branch("main".into());
+
+    // Act: сравниваем две записи одного коммита.
+    let result = compare(root, (&explicit, &branch), &live).unwrap();
+
+    // Assert: обе стороны хранят один идентификатор исторического проекта.
+    let base = result.changes.source_revision(root.id(), CodeSide::Base);
+    assert!(matches!(base, Some(DiffRevision::Commit(_))));
+    assert_eq!(
+        base,
+        result.changes.source_revision(root.id(), CodeSide::Current)
     );
 }
 

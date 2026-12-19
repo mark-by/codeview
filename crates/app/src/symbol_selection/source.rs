@@ -10,14 +10,17 @@ use codeview_workspace::RevisionSnapshot;
 use gpui_kit::Context;
 
 use super::{CodeView, LspWorkspace, PreparedDocument, SymbolTarget};
-use crate::app::{git_lines::DiffRevision, lsp_workspace::HistoricalProject};
+use crate::app::{
+    git_lines::{DiffRevision, GitOid},
+    lsp_workspace::HistoricalProject,
+};
 
 enum Request {
     Working {
         snapshot: Arc<RevisionSnapshot>,
         graph: Option<Arc<StaticGraph>>,
     },
-    Commit(WorkspaceRoot, Arc<str>),
+    Commit(WorkspaceRoot, GitOid),
 }
 
 pub(super) struct SelectionInput {
@@ -114,7 +117,7 @@ impl AnswerScope {
                     && view.working_snapshot(root, *expected).is_some()
             }
             AnswerOrigin::Commit(project) => {
-                matches!(revision, Some(DiffRevision::Commit(oid)) if oid.as_ref() == project.commit())
+                matches!(revision, Some(DiffRevision::Commit(oid)) if &oid == project.commit())
             }
         }
     }

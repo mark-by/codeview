@@ -40,13 +40,19 @@ impl PreparedDocument {
 
 type Documents = BTreeMap<FileId, PreparedDocument>;
 
+#[derive(Debug, Default)]
+struct LanguageBindings {
+    open: Documents,
+    historical: history::HistoricalServers,
+}
+
 /// Связывает live workspace revisions с ленивыми per-root LSP-сессиями.
 #[derive(Debug)]
 pub(super) struct LspWorkspace {
     root: RootId,
     client: LspClient,
-    // Одна блокировка на язык охватывает запуск, привязку файла и его импортёров.
-    documents: BTreeMap<Language, Mutex<Documents>>,
+    // Одна блокировка на язык охватывает запуск, привязку документов и остановку.
+    languages: BTreeMap<Language, Mutex<LanguageBindings>>,
     history: Mutex<VecDeque<Arc<HistoricalProject>>>,
 }
 
@@ -54,12 +60,12 @@ impl LspWorkspace {
     async fn bindings(
         &self,
         language: Language,
-    ) -> Result<MutexGuard<'_, Documents>, codeview_lsp::LspError> {
-        let documents = self
-            .documents
+    ) -> Result<MutexGuard<'_, LanguageBindings>, codeview_lsp::LspError> {
+        let bindings = self
+            .languages
             .get(&language)
             .ok_or(codeview_lsp::LspError::NotInstalled(language))?;
-        Ok(documents.lock().await)
+        Ok(bindings.lock().await)
     }
 
     pub(crate) fn update_revision(&self, revision: RootRevision) -> anyhow::Result<()> {
@@ -79,7 +85,7 @@ impl LspWorkspace {
         (snapshot, graph): (&RevisionSnapshot, Option<&StaticGraph>),
     ) -> anyhow::Result<(PreparedDocument, RootRevision)> {
         let revision = self.revision_for(snapshot)?;
-        let (prepared, mut documents) = self.prepare((file, &text), revision).await?;
+        let (prepared, mut bindings) = self.prepare((file, &text), revision).await?;
         if matches!(
             prepared.session.language(),
             Language::Python | Language::JavaScript | Language::TypeScript
@@ -92,7 +98,7 @@ impl LspWorkspace {
                 &owned_graph
             };
             Self::open_importers(
-                &mut documents,
+                &mut bindings.open,
                 (&prepared.session, file),
                 (snapshot, graph, revision),
             )
@@ -144,11 +150,11 @@ impl LspWorkspace {
         &self,
         (file, text): (&FileId, &str),
         root_revision: RootRevision,
-    ) -> anyhow::Result<(PreparedDocument, MutexGuard<'_, Documents>)> {
+    ) -> anyhow::Result<(PreparedDocument, MutexGuard<'_, LanguageBindings>)> {
         anyhow::ensure!(file.root() == self.root, "Файл принадлежит другому корню");
         let language = language_for(file)
             .ok_or_else(|| anyhow::anyhow!("No language server for {}", file.path().as_str()))?;
-        let mut documents = self.bindings(language).await?;
+        let mut bindings = self.bindings(language).await?;
         self.update_revision(root_revision)?;
         let session = self.client.connect(self.root, language).await?;
         let revision = DocumentRevision::from_content(text.as_bytes());
@@ -158,8 +164,8 @@ impl LspWorkspace {
             revision,
             root: root_revision,
         };
-        Self::bind(&mut documents, &session, input).await?;
-        Ok((PreparedDocument { session, revision }, documents))
+        Self::bind(&mut bindings.open, &session, input).await?;
+        Ok((PreparedDocument { session, revision }, bindings))
     }
 
     async fn bind(
@@ -201,9 +207,10 @@ impl LspWorkspace {
     pub(crate) async fn synchronize(&self, snapshot: &RevisionSnapshot) -> anyhow::Result<()> {
         let revision = self.revision_for(snapshot)?;
         self.update_revision(revision)?;
-        for bindings in self.documents.values() {
-            let mut documents = bindings.lock().await;
-            Self::sync_documents(&mut documents, snapshot, revision).await?;
+        for bindings in self.languages.values() {
+            let mut bindings = bindings.lock().await;
+            Self::sync_documents(&mut bindings.open, snapshot, revision).await?;
+            drop(bindings);
         }
         Ok(())
     }

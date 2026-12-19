@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use codeview_graph::FolderId;
 use codeview_model::{FileId, RootId};
 use codeview_persistence::WorkspaceRoot;
 
-use super::{Repository, git, git_stdout};
+use super::{GitOid, Repository, git, git_stdout};
 
 pub(super) struct Status {
     pub repository: Repository,
@@ -68,7 +68,7 @@ impl Status {
         for paths in conflicts.chunks(64) {
             let tree = git_stdout(
                 git(folder.path())
-                    .args(["--literal-pathspecs", "ls-tree", "-z", head, "--"])
+                    .args(["--literal-pathspecs", "ls-tree", "-z", head.as_str(), "--"])
                     .args(paths)
                     .output()?,
             )?;
@@ -109,7 +109,8 @@ fn parse<'a>(
         if let Some(name) = record.strip_prefix(b"# branch.head ") {
             branch = Some(String::from_utf8_lossy(name).into_owned());
         } else if let Some(oid) = record.strip_prefix(b"# branch.oid ") {
-            head = Some((oid != b"(initial)").then(|| object_id(oid)).transpose()?);
+            let oid = std::str::from_utf8(oid)?;
+            head = Some((oid != "(initial)").then(|| oid.parse()).transpose()?);
         } else if !record.starts_with(b"# ") {
             let (path, entry) = file_entry(record)?;
             let path = path
@@ -149,11 +150,7 @@ fn parse<'a>(
 }
 
 fn object_id(bytes: &[u8]) -> anyhow::Result<String> {
-    ensure!(
-        matches!(bytes.len(), 40 | 64) && bytes.iter().all(u8::is_ascii_hexdigit),
-        "Git вернул неверный идентификатор объекта"
-    );
-    Ok(std::str::from_utf8(bytes)?.to_owned())
+    Ok(GitOid::checked_text(std::str::from_utf8(bytes)?)?.to_owned())
 }
 
 fn file_entry(record: &[u8]) -> anyhow::Result<(&[u8], Option<Entry>)> {

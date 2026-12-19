@@ -1,7 +1,6 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
 };
 
 use anyhow::{Context, ensure};
@@ -9,7 +8,7 @@ use codeview_model::{FileId, RelativePath, RootId};
 use codeview_persistence::WorkspaceRoot;
 use codeview_workspace::RevisionSnapshot;
 
-use super::{Comparison, Revision, git, git_stdout, object_id, tip};
+use super::{Comparison, GitOid, Revision, git, git_stdout, tip};
 use crate::app::git_lines::{BlobReader, DiffRevision, FileChange, folders};
 
 pub(super) type Tree<'a> = BTreeMap<RelativePath, Content<'a>>;
@@ -69,13 +68,17 @@ pub(super) fn read<'a>(
         }
         Revision::Branch(name) => {
             let oid = tip(root, Some(name))?.context("Ветка не содержит коммитов")?;
-            Ok((committed(root, &oid)?, DiffRevision::Commit(Arc::from(oid))))
+            Ok((committed(root, &oid)?, DiffRevision::Commit(oid)))
         }
         Revision::Commit(oid) => {
-            let oid = object_id(oid)?;
-            let kind = git_stdout(git(root.path()).args(["cat-file", "-t", oid]).output()?)?;
+            let oid: GitOid = oid.parse()?;
+            let kind = git_stdout(
+                git(root.path())
+                    .args(["cat-file", "-t", oid.as_str()])
+                    .output()?,
+            )?;
             ensure!(kind == b"commit\n", "Объект Git не является коммитом");
-            Ok((committed(root, oid)?, DiffRevision::Commit(Arc::from(oid))))
+            Ok((committed(root, &oid)?, DiffRevision::Commit(oid)))
         }
     }
 }
@@ -151,7 +154,7 @@ fn indexed_blob(record: &str) -> anyhow::Result<Option<(&str, &str, &str)>> {
     if stage != "0" || !matches!(mode, "100644" | "100755") {
         return Ok(None);
     }
-    Ok(Some((tag, name, object_id(oid)?)))
+    Ok(Some((tag, name, GitOid::checked_text(oid)?)))
 }
 
 fn git_path(name: &str) -> anyhow::Result<RelativePath> {
@@ -163,10 +166,10 @@ fn git_path(name: &str) -> anyhow::Result<RelativePath> {
     Ok(path)
 }
 
-pub(super) fn committed(root: &WorkspaceRoot, oid: &str) -> anyhow::Result<Tree<'static>> {
+pub(super) fn committed(root: &WorkspaceRoot, oid: &GitOid) -> anyhow::Result<Tree<'static>> {
     let bytes = git_stdout(
         git(root.path())
-            .args(["ls-tree", "-rz", oid, "--"])
+            .args(["ls-tree", "-rz", oid.as_str(), "--"])
             .output()?,
     )?;
     let mut files = Tree::new();
@@ -177,7 +180,7 @@ pub(super) fn committed(root: &WorkspaceRoot, oid: &str) -> anyhow::Result<Tree<
         let (mode, oid) = header
             .rsplit_once(' ')
             .context("Нет идентификатора объекта Git")?;
-        let oid = object_id(oid)?;
+        let oid = GitOid::checked_text(oid)?;
         match mode {
             "100644 blob" | "100755 blob" => {}
             "120000 blob" | "160000 commit" => continue,

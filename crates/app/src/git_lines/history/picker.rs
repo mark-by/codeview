@@ -6,7 +6,7 @@ use codeview_model::RootId;
 use codeview_persistence::WorkspaceRoot;
 
 use super::{
-    Commit, PAGE_SIZE, Revision, git, git_stdout, log, log_command, object_id, parse_commit, tip,
+    Commit, GitOid, PAGE_SIZE, Revision, git, git_stdout, log, log_command, parse_commit, tip,
 };
 
 pub(in crate::app) fn commits(
@@ -22,7 +22,7 @@ pub(in crate::app) fn commits(
     }
     let mut child = log_command(root)
         .arg("--format=%H%x09%P%x09%cI%x09%s%n%B")
-        .args([&head, "--"])
+        .args([head.as_str(), "--"])
         .stdout(Stdio::piped())
         .spawn()?;
     let result = child
@@ -85,7 +85,7 @@ impl Branch {
             .args(["show-ref", "--verify", "--hash", &self.reference])
             .output()?;
         let bytes = git_stdout(output)?;
-        let oid = object_id(std::str::from_utf8(&bytes)?.trim_end())?;
+        let oid = GitOid::checked_text(std::str::from_utf8(&bytes)?.trim_end())?;
         Ok(Revision::Commit(oid.to_owned()))
     }
 }

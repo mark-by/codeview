@@ -5,7 +5,7 @@ use codeview_model::RelativePath;
 use codeview_persistence::WorkspaceRoot;
 use codeview_workspace::RevisionSnapshot;
 
-use super::{WorkingChanges, git, git_stdout};
+use super::{GitOid, WorkingChanges, git, git_stdout};
 
 pub(in crate::app) const PAGE_SIZE: usize = 50;
 
@@ -86,7 +86,7 @@ pub(in crate::app) fn page(
     })
 }
 
-fn tip(root: &WorkspaceRoot, branch: Option<&str>) -> anyhow::Result<Option<String>> {
+fn tip(root: &WorkspaceRoot, branch: Option<&str>) -> anyhow::Result<Option<GitOid>> {
     let mut command = git(root.path());
     if let Some(name) = branch {
         command.args(["show-ref", "--verify", "--hash"]);
@@ -100,15 +100,7 @@ fn tip(root: &WorkspaceRoot, branch: Option<&str>) -> anyhow::Result<Option<Stri
     }
     let bytes = git_stdout(output)?;
     let oid = std::str::from_utf8(&bytes)?.trim_end();
-    Ok(Some(object_id(oid)?.to_owned()))
-}
-
-fn object_id(oid: &str) -> anyhow::Result<&str> {
-    ensure!(
-        matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()),
-        "Git вернул неверный идентификатор объекта"
-    );
-    Ok(oid)
+    Ok(Some(oid.parse()?))
 }
 
 fn log_command(root: &WorkspaceRoot) -> std::process::Command {
@@ -125,13 +117,13 @@ fn log_command(root: &WorkspaceRoot) -> std::process::Command {
     command
 }
 
-fn log(root: &WorkspaceRoot, oid: &str, skip: usize) -> anyhow::Result<Vec<Commit>> {
+fn log(root: &WorkspaceRoot, oid: &GitOid, skip: usize) -> anyhow::Result<Vec<Commit>> {
     let bytes = git_stdout(
         log_command(root)
             .arg("--format=%H%x09%P%x09%cI%x09%s")
             .arg(format!("--max-count={}", PAGE_SIZE + 1))
             .arg(format!("--skip={skip}"))
-            .args([oid, "--"])
+            .args([oid.as_str(), "--"])
             .output()?,
     )?;
     String::from_utf8_lossy(&bytes)
@@ -142,12 +134,12 @@ fn log(root: &WorkspaceRoot, oid: &str, skip: usize) -> anyhow::Result<Vec<Commi
 
 fn parse_commit(record: &str) -> anyhow::Result<Commit> {
     let mut fields = record.splitn(4, '\t');
-    let oid = object_id(fields.next().context("Нет идентификатора коммита")?)?;
+    let oid = GitOid::checked_text(fields.next().context("Нет идентификатора коммита")?)?;
     let parents = fields.next().context("Нет поля родительских коммитов")?;
     let parent = parents
         .split_ascii_whitespace()
         .next()
-        .map(object_id)
+        .map(GitOid::checked_text)
         .transpose()?;
     let timestamp = fields.next().context("Нет даты коммита")?;
     let (day, clock) = timestamp.split_once('T').context("Неверная дата коммита")?;
@@ -193,10 +185,10 @@ pub(in crate::app) fn compare(
 
 pub(in crate::app) fn materialize_commit(
     root: &WorkspaceRoot,
-    oid: &str,
+    oid: &GitOid,
     destination: &Path,
 ) -> anyhow::Result<()> {
-    let tree = tree::committed(root, object_id(oid)?)?;
+    let tree = tree::committed(root, oid)?;
     super::with_blob_reader(root.path(), |reader| {
         let mut bytes = Vec::new();
         for (path, content) in tree {

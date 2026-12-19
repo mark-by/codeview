@@ -254,8 +254,8 @@ impl CodeView {
                 row.children(repo.map(|repo| {
                     let branch = if repo.branch == "(detached)" {
                         repo.head
-                            .as_deref()
-                            .and_then(|oid| oid.get(..8))
+                            .as_ref()
+                            .and_then(|oid| oid.as_str().get(..8))
                             .unwrap_or("HEAD")
                     } else {
                         &repo.branch

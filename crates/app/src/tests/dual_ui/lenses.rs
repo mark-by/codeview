@@ -181,7 +181,7 @@ fn recent_changes_uses_added_and_removed_lines_only_for_roots_with_head() -> any
                 file.root(),
                 Repository {
                     branch: "main".into(),
-                    head: Some("a".repeat(40)),
+                    head: Some("a".repeat(40).parse().unwrap()),
                 },
             );
             data.files.insert(

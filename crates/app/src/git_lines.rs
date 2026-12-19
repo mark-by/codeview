@@ -4,6 +4,7 @@ use std::{
     ops::Range,
     path::Path,
     process::{ChildStdin, ChildStdout, Command, Output, Stdio},
+    str::FromStr,
     sync::Arc,
 };
 
@@ -29,7 +30,38 @@ pub(super) struct WorkingChanges {
 pub(super) enum DiffRevision {
     Empty,
     Working(RootRevision),
-    Commit(Arc<str>),
+    Commit(GitOid),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GitOid(Arc<str>);
+
+impl GitOid {
+    fn checked_text(oid: &str) -> anyhow::Result<&str> {
+        ensure!(
+            matches!(oid.len(), 40 | 64) && oid.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "Git вернул неверный идентификатор объекта"
+        );
+        Ok(oid)
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for GitOid {
+    type Err = anyhow::Error;
+
+    fn from_str(oid: &str) -> anyhow::Result<Self> {
+        let oid = Self::checked_text(oid)?;
+        let canonical = if oid.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            Arc::from(oid.to_ascii_lowercase())
+        } else {
+            Arc::from(oid)
+        };
+        Ok(Self(canonical))
+    }
 }
 
 impl WorkingChanges {
@@ -50,7 +82,7 @@ impl WorkingChanges {
 #[derive(Debug, Clone)]
 pub(super) struct Repository {
     pub(crate) branch: String,
-    pub(crate) head: Option<String>,
+    pub(crate) head: Option<GitOid>,
 }
 
 #[derive(Debug)]
@@ -109,10 +141,11 @@ fn collect_worktree(
     if branch.is_none()
         && let Some(revision) = snapshot.root_revision_for(folder.id())
     {
-        let base = status.repository.head.as_deref().map_or_else(
-            || DiffRevision::Empty,
-            |head| DiffRevision::Commit(Arc::from(head)),
-        );
+        let base = status
+            .repository
+            .head
+            .clone()
+            .map_or(DiffRevision::Empty, DiffRevision::Commit);
         changes
             .revisions
             .insert(folder.id(), (base, DiffRevision::Working(revision)));

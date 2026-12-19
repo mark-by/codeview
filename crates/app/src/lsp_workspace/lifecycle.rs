@@ -7,7 +7,7 @@ use codeview_lsp::{Language, LaunchProfile, LspClient, LspError, ServerState};
 use codeview_model::RootId;
 use tokio::sync::{Mutex, MutexGuard};
 
-use super::{Documents, LspWorkspace};
+use super::{Documents, LanguageBindings, LspWorkspace};
 
 impl LspWorkspace {
     #[cfg(test)]
@@ -56,14 +56,14 @@ impl LspWorkspace {
         client: LspClient,
     ) -> anyhow::Result<Self> {
         client.register_root(root, path).await?;
-        let documents = client
+        let languages = client
             .languages()
             .map(|language| (language, Mutex::default()))
             .collect();
         Ok(Self {
             root,
             client,
-            documents,
+            languages,
             history: Mutex::default(),
         })
     }
@@ -109,10 +109,10 @@ impl LspWorkspace {
     }
 
     pub(crate) async fn replace_profile(&self, profile: LaunchProfile) -> anyhow::Result<()> {
-        let mut documents = self.bindings(profile.language()).await?;
+        let mut bindings = self.bindings(profile.language()).await?;
         self.client.replace_profile(self.root, profile).await?;
-        documents.clear();
-        drop(documents);
+        bindings.open.clear();
+        drop(bindings);
         Ok(())
     }
 
@@ -130,10 +130,20 @@ impl LspWorkspace {
     }
 
     // При перезапуске не отдаём блокировку до завершения нового initialize.
-    async fn stop(&self, language: Language) -> Result<MutexGuard<'_, Documents>, LspError> {
-        let mut documents = self.bindings(language).await?;
+    async fn stop(&self, language: Language) -> Result<MutexGuard<'_, LanguageBindings>, LspError> {
+        let mut bindings = self.bindings(language).await?;
+        let live = self.stop_client(language, &mut bindings.open).await;
+        let historical = bindings.historical.stop().await;
+        live.and(historical)?;
+        Ok(bindings)
+    }
+
+    pub(super) async fn stop_client(
+        &self,
+        language: Language,
+        documents: &mut Documents,
+    ) -> Result<(), LspError> {
         documents.clear();
-        self.client.shutdown(self.root, language).await?;
-        Ok(documents)
+        self.client.shutdown(self.root, language).await
     }
 }

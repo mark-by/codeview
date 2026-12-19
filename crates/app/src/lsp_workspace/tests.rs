@@ -6,6 +6,8 @@ use codeview_lsp::{LaunchProfile, ServerState};
 
 use super::*;
 
+mod history;
+
 const LANGUAGE: Language = Language::Python;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -59,7 +61,7 @@ async fn historical_server_resolves_a_deleted_variable_in_another_old_file() -> 
     let outcome = tokio::time::timeout(TIMEOUT, async {
         let historical = lsp
             .prepare_historical(
-                (root, Arc::from(oid.trim_end())),
+                (root, oid.trim_end().parse()?),
                 (query.target().file(), reference),
             )
             .await?;

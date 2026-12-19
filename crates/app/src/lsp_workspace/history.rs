@@ -1,21 +1,25 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Weak},
+};
 
 use anyhow::{Context as _, ensure};
-use codeview_lsp::{Language, LaunchProfile, LspClient, QueryOutcome};
+use codeview_lsp::{Language, LaunchProfile, LspClient, LspError, QueryOutcome};
 use codeview_model::{FileId, RootId, RootRevision};
 use codeview_persistence::WorkspaceRoot;
 use tokio::sync::Mutex;
 
 use super::{LspWorkspace, PreparedDocument, language_for};
-use crate::app::git_lines::history::materialize_commit;
+use crate::app::git_lines::{GitOid, history::materialize_commit};
 
 const DIFF_SIDES: usize = 2;
 
 #[derive(Debug)]
 pub(in crate::app) struct HistoricalProject {
     root: RootId,
-    commit: Arc<str>,
-    servers: Mutex<BTreeMap<Language, HistoricalServer>>,
+    commit: GitOid,
+    servers: Mutex<BTreeMap<Language, Arc<HistoricalServer>>>,
     scratch: Scratch,
 }
 
@@ -23,6 +27,35 @@ pub(in crate::app) struct HistoricalProject {
 struct HistoricalServer {
     profile: LaunchProfile,
     workspace: LspWorkspace,
+}
+
+// Ответ LSP может удерживать сервер после вытеснения проекта из кэша снимков.
+#[derive(Debug, Default)]
+pub(super) struct HistoricalServers(Vec<Weak<HistoricalServer>>);
+
+impl HistoricalServers {
+    fn track(&mut self, server: &Arc<HistoricalServer>) {
+        self.0.retain(|server| server.strong_count() != 0);
+        self.0.push(Arc::downgrade(server));
+    }
+
+    pub(super) async fn stop(&self) -> Result<(), LspError> {
+        let mut result = Ok(());
+        for server in self.0.iter().filter_map(Weak::upgrade) {
+            result = result.and(server.stop().await);
+        }
+        result
+    }
+}
+
+impl HistoricalServer {
+    async fn stop(&self) -> Result<(), LspError> {
+        let language = self.profile.language();
+        let mut bindings = self.workspace.bindings(language).await?;
+        self.workspace
+            .stop_client(language, &mut bindings.open)
+            .await
+    }
 }
 
 #[derive(Debug)]
@@ -62,7 +95,7 @@ pub(in crate::app) struct HistoricalDocument {
 impl LspWorkspace {
     pub(in crate::app) async fn prepare_historical(
         &self,
-        (root, commit): (WorkspaceRoot, Arc<str>),
+        (root, commit): (WorkspaceRoot, GitOid),
         (file, expected_text): (&FileId, &str),
     ) -> anyhow::Result<HistoricalDocument> {
         ensure!(
@@ -70,18 +103,24 @@ impl LspWorkspace {
             "Файл принадлежит другому корню"
         );
         let language = language_for(file).context("Для файла нет языкового сервера")?;
+        let mut bindings = self.bindings(language).await?;
         let profile = self.client.launch_profile(self.root, language).await?;
         let project = self.historical_project(root, commit).await?;
         let text = project.read(file).await?;
         ensure!(text == expected_text, "Текст diff не совпадает с коммитом");
-        let document = project.prepare((file, &text), profile).await?;
+        let server = project.server(profile, &mut bindings.historical).await?;
+        let (document, _) = server
+            .workspace
+            .prepare((file, &text), RootRevision::INITIAL)
+            .await?;
+        drop(bindings);
         Ok(HistoricalDocument { document, project })
     }
 
     async fn historical_project(
         &self,
         root: WorkspaceRoot,
-        commit: Arc<str>,
+        commit: GitOid,
     ) -> anyhow::Result<Arc<HistoricalProject>> {
         let mut history = self.history.lock().await;
         if let Some(index) = history.iter().position(|project| project.commit == commit)
@@ -103,11 +142,11 @@ impl LspWorkspace {
 }
 
 impl HistoricalProject {
-    pub(in crate::app) fn commit(&self) -> &str {
+    pub(in crate::app) const fn commit(&self) -> &GitOid {
         &self.commit
     }
 
-    fn load(root: &WorkspaceRoot, commit: Arc<str>) -> anyhow::Result<Self> {
+    fn load(root: &WorkspaceRoot, commit: GitOid) -> anyhow::Result<Self> {
         let temporary_root = std::env::temp_dir();
         let temporary = temporary_root.canonicalize()?;
         ensure!(
@@ -151,29 +190,28 @@ impl HistoricalProject {
         }
     }
 
-    async fn prepare(
+    async fn server(
         &self,
-        (file, text): (&FileId, &str),
         profile: LaunchProfile,
-    ) -> anyhow::Result<PreparedDocument> {
+        historical: &mut HistoricalServers,
+    ) -> anyhow::Result<Arc<HistoricalServer>> {
         let language = profile.language();
         let mut servers = self.servers.lock().await;
-        let replace = servers
-            .get(&language)
-            .is_none_or(|server| server.profile != profile);
-        if replace {
-            let client = LspClient::new()
-                .with_cache_dir(self.scratch.path.clone())
-                .with_profile(profile.clone());
-            let workspace = LspWorkspace::with_client(self.root, self.tree(), client).await?;
-            servers.insert(language, HistoricalServer { profile, workspace });
+        let previous = servers.get(&language);
+        if let Some(server) = previous.filter(|server| server.profile == profile) {
+            return Ok(Arc::clone(server));
         }
-        let server = servers.get(&language).context("Нет сессии коммита")?;
-        let (document, _) = server
-            .workspace
-            .prepare((file, text), RootRevision::INITIAL)
-            .await?;
+        let client = LspClient::new()
+            .with_cache_dir(self.scratch.path.clone())
+            .with_profile(profile.clone());
+        let workspace = LspWorkspace::with_client(self.root, self.tree(), client).await?;
+        if let Some(previous) = previous {
+            previous.stop().await?;
+        }
+        let server = Arc::new(HistoricalServer { profile, workspace });
+        historical.track(&server);
+        servers.insert(language, Arc::clone(&server));
         drop(servers);
-        Ok(document)
+        Ok(server)
     }
 }
