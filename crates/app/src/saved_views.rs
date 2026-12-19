@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use codeview_analysis::{AnalysisInput, Analyzer};
+use codeview_analysis::{AnalysisInput, Analyzer, SymbolBlock};
 use codeview_canvas::{CanvasStatus, CanvasView, CodeSide, SourceExcerpt};
 use codeview_graph::{FolderId, NodeId};
 use codeview_model::{FileId, SymbolId, SymbolSide};
@@ -10,7 +10,7 @@ use tokio::sync::oneshot;
 
 use crate::app::{
     CodeView,
-    symbol_targets::SymbolTarget,
+    symbol_targets::{SymbolTarget, code_side},
     view_state::{SnapshotExpansion, apply_snapshot_expansion},
 };
 
@@ -241,19 +241,43 @@ impl CodeView {
             return None;
         }
         let blocks = self.snapshot.as_ref()?.symbol_blocks(file);
-        let mut matches = blocks.iter().filter_map(|block| {
-            let name = block.name_range();
-            let text = document.get(name.start().get() as usize..name.end().get() as usize)?;
-            if id.path().last()? != text {
-                return None;
-            }
-            let declaration = source.declaration(name.start())?;
-            let target = SymbolTarget::declaration((file, document), source, declaration)?;
-            (target.id() == id).then_some(target)
-        });
-        let target = matches.next()?;
-        matches.next().is_none().then_some(target)
+        unique_declaration(id, source, blocks)
     }
+}
+
+fn unique_declaration(
+    id: &SymbolId,
+    source: &SourceExcerpt,
+    blocks: &[SymbolBlock],
+) -> Option<SymbolTarget> {
+    let document = source.document()?;
+    let expected = id.path().last()?;
+    let mut matches = blocks.iter().filter_map(|block| {
+        let name = block.name_range();
+        let range = name.start().get() as usize..name.end().get() as usize;
+        if document.get(range)? != expected {
+            return None;
+        }
+        resolve_declaration(id, (source, document), block)
+    });
+    let target = matches.next()?;
+    matches.next().is_none().then_some(target)
+}
+
+fn resolve_declaration(
+    id: &SymbolId,
+    (source, document): (&SourceExcerpt, &str),
+    block: &SymbolBlock,
+) -> Option<SymbolTarget> {
+    let offset = block.name_range().start();
+    if let Some(declaration) = source.declaration(offset) {
+        let target = SymbolTarget::declaration((id.file(), document), source, declaration)?
+            .on_side(code_side(id))?;
+        return (target.id() == id).then_some(target);
+    }
+    // У базовой версии без разметки блоков клик сохраняет только имя объявления.
+    (id.side() == SymbolSide::Base && id.path().len() == 1)
+        .then(|| SymbolTarget::declaration_at(id.clone(), offset, block.kind().is_callable()))
 }
 
 type RestoredBaseSymbols = (FileId, Arc<str>, Vec<SymbolTarget>);
@@ -274,31 +298,7 @@ fn resolve_base_symbols(
     };
     let targets = symbols
         .into_iter()
-        .filter_map(|id| {
-            let mut matches = delta.symbol_blocks().iter().filter_map(|block| {
-                let name = block.name_range();
-                let start = usize::try_from(name.start().get()).ok()?;
-                let end = usize::try_from(name.end().get()).ok()?;
-                if document.get(start..end)? != id.path().last()? {
-                    return None;
-                }
-                if let Some(declaration) = source.declaration(name.start()) {
-                    let target =
-                        SymbolTarget::declaration((&file, document), &source, declaration)?
-                            .on_side(CodeSide::Base)?;
-                    return (target.id() == &id).then_some(target);
-                }
-                (id.path().len() == 1).then(|| {
-                    SymbolTarget::declaration_at(
-                        id.clone(),
-                        name.start(),
-                        block.kind().is_callable(),
-                    )
-                })
-            });
-            let target = matches.next()?;
-            matches.next().is_none().then_some(target)
-        })
+        .filter_map(|id| unique_declaration(&id, &source, delta.symbol_blocks()))
         .collect();
     Some((file, Arc::clone(document), targets))
 }
