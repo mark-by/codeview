@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::super::shell::CodeView;
-use super::{DisplayFilterControl, update_display_filters};
+use super::{DisplayFilterControl, control_row, update_display_filters};
 
 impl CodeView {
     pub(crate) fn quick_controls(owner: &Entity<Self>, cx: &mut App) -> gpui_kit::AnyView {
@@ -212,12 +212,5 @@ fn section_heading(id: &'static str, title: &'static str, cx: &App) -> impl Into
 }
 
 fn quick_row(label: &'static str, control: impl IntoElement) -> Div {
-    h_flex()
-        .w_full()
-        .min_h_9()
-        .justify_between()
-        .gap_3()
-        .text_sm()
-        .child(div().flex_1().min_w_0().child(label))
-        .child(div().flex_shrink_0().child(control))
+    control_row(label, control).min_h_9().text_sm()
 }

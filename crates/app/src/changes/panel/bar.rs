@@ -15,6 +15,7 @@ use gpui_kit::{
 use super::ChangeAction;
 use crate::CodeView;
 use crate::app::history::HistoryAction;
+use crate::app::settings::control_row as row;
 
 mod options;
 
@@ -223,13 +224,4 @@ fn section_title(label: &'static str, cx: &App) -> Div {
         .font_medium()
         .text_color(cx.theme().muted_foreground)
         .child(label)
-}
-
-fn row(label: &'static str, control: impl IntoElement) -> Div {
-    h_flex()
-        .min_w_0()
-        .justify_between()
-        .gap_3()
-        .child(div().flex_shrink_0().child(label))
-        .child(control)
 }

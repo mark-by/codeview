@@ -37,17 +37,20 @@ fn update_display_filters(
     });
 }
 
-fn setting_row(label: &'static str, control: impl IntoElement, cx: &App) -> Div {
+pub(super) fn control_row(label: &'static str, control: impl IntoElement) -> Div {
     h_flex()
         .w_full()
-        .items_center()
         .justify_between()
         .gap_3()
+        .child(div().flex_1().min_w_0().text_sm().child(label))
+        .child(div().flex_shrink_0().child(control))
+}
+
+fn setting_row(label: &'static str, control: impl IntoElement, cx: &App) -> Div {
+    control_row(label, control)
         .py_4()
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(div().flex_1().min_w_0().text_sm().child(label))
-        .child(div().flex_shrink_0().child(control))
 }
 
 #[derive(Clone, Copy)]
