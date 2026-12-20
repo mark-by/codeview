@@ -26,6 +26,7 @@ use crate::{
 mod context;
 mod navigation;
 mod note_files;
+mod pan;
 
 #[test]
 fn changes_toggle_preserves_camera_and_wrapped_fragment_geometry() {

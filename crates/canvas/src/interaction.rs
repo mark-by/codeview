@@ -14,11 +14,24 @@ pub(super) enum DragState {
     },
     Pan {
         last: CanvasPoint,
+        middle_button: bool,
     },
     Box {
         start: CanvasPoint,
         current: CanvasPoint,
     },
+}
+
+impl DragState {
+    pub(super) const fn pans_with_middle_button(self) -> bool {
+        matches!(
+            self,
+            Self::Pan {
+                middle_button: true,
+                ..
+            }
+        )
+    }
 }
 
 pub(super) enum NodePress {
@@ -91,13 +104,24 @@ impl CanvasView {
             });
             return;
         }
-        if self.state.tool() == CanvasTool::Move {
-            self.drag = Some(DragState::Pan { last: point });
+        let middle_button = event.button == MouseButton::Middle;
+        if middle_button || self.state.tool() == CanvasTool::Move {
+            self.drag = Some(DragState::Pan {
+                last: point,
+                middle_button,
+            });
             return;
         }
-        if event.button != MouseButton::Left {
-            return;
+        if event.button == MouseButton::Left {
+            self.select_at((point, event, window), cx);
         }
+    }
+
+    fn select_at(
+        &mut self,
+        (point, event, window): (CanvasPoint, &MouseDownEvent, &Window),
+        cx: &mut Context<'_, Self>,
+    ) {
         if event.click_count == 1
             && !event.modifiers.secondary(cx)
             && let Some((file, block)) = self.block_at(point, self.block_metrics(window, cx))
@@ -157,8 +181,17 @@ impl CanvasView {
         };
         match drag {
             DragState::Context { .. } => return true,
-            DragState::Pan { last } => {
-                self.drag = Some(DragState::Pan { last: point });
+            DragState::Pan {
+                last,
+                middle_button,
+            } => {
+                if middle_button && pressed != Some(MouseButton::Middle) {
+                    return false;
+                }
+                self.drag = Some(DragState::Pan {
+                    last: point,
+                    middle_button,
+                });
                 self.state
                     .camera_mut()
                     .pan_by(CanvasDelta::new(point.x() - last.x(), point.y() - last.y()));
@@ -183,6 +216,10 @@ impl CanvasView {
         (event, window): (&MouseUpEvent, &Window),
         cx: &mut Context<'_, Self>,
     ) -> bool {
+        let middle_button = event.button == MouseButton::Middle;
+        if self.drag.is_some_and(DragState::pans_with_middle_button) != middle_button {
+            return false;
+        }
         let Some(drag) = self.drag.take() else {
             return false;
         };

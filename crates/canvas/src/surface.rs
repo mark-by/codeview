@@ -142,7 +142,9 @@ fn register_events(
         let view = view.clone();
         let hitbox = hitbox.clone();
         move |event: &MouseDownEvent, phase, window, cx| {
-            if !phase.bubble() || !hitbox.is_hovered(window) {
+            let middle_button = event.button == MouseButton::Middle;
+            // Средняя кнопка начинает перемещение до обработчиков внутри карточек.
+            if phase.capture() != middle_button || !hitbox.is_hovered(window) {
                 return;
             }
             focus.focus(window, cx);
@@ -160,43 +162,48 @@ fn register_events(
             }
         }
     });
+    register_pointer_motion(view.clone(), (bounds, hitbox.clone()), window);
+    register_pointer_end(view.clone(), window);
     register_camera_events(view, (bounds, hitbox), window);
 }
 
-fn register_camera_events(
+fn register_pointer_motion(
     view: WeakEntity<CanvasView>,
     (bounds, hitbox): (Bounds<Pixels>, Hitbox),
     window: &mut Window,
 ) {
-    window.on_mouse_event({
-        let view = view.clone();
-        let hitbox = hitbox.clone();
-        move |event: &MouseMoveEvent, phase, window, cx| {
-            let point = local(event.position, bounds);
-            let inside = hitbox.is_hovered(window);
-            let handled = view.update(cx, |canvas, cx| {
-                if phase.capture() {
-                    // Дочерний элемент может остановить всплытие после смещения мыши.
-                    if let Some(DragState::Context { start, position }) = canvas.drag
-                        && event.position != position
-                    {
-                        canvas.drag = Some(DragState::Pan { last: start });
-                    }
-                    if event.pressed_button.is_none() || canvas.drag.is_none() {
-                        canvas.hover_pointer((inside.then_some(point), window), cx);
-                    } else {
-                        canvas.pointer = inside.then_some(point);
-                    }
-                    false
-                } else {
-                    canvas.pointer_move((point, event.pressed_button), cx)
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+        let point = local(event.position, bounds);
+        let inside = hitbox.is_hovered(window);
+        let handled = view.update(cx, |canvas, cx| {
+            if phase.capture() {
+                // Дочерний элемент может остановить всплытие после смещения мыши.
+                if let Some(DragState::Context { start, position }) = canvas.drag
+                    && event.position != position
+                {
+                    canvas.drag = Some(DragState::Pan {
+                        last: start,
+                        middle_button: false,
+                    });
                 }
-            });
-            if handled.is_ok_and(|handled| handled) {
-                cx.stop_propagation();
+                if event.pressed_button.is_none() || canvas.drag.is_none() {
+                    canvas.hover_pointer((inside.then_some(point), window), cx);
+                } else {
+                    canvas.pointer = inside.then_some(point);
+                }
+                canvas.drag.is_some_and(DragState::pans_with_middle_button)
+                    && canvas.pointer_move((point, event.pressed_button), cx)
+            } else {
+                canvas.pointer_move((point, event.pressed_button), cx)
             }
+        });
+        if handled.is_ok_and(|handled| handled) {
+            cx.stop_propagation();
         }
     });
+}
+
+fn register_pointer_end(view: WeakEntity<CanvasView>, window: &mut Window) {
     window.on_mouse_event({
         let view = view.clone();
         move |_: &MouseExitEvent, phase, window, cx| {
@@ -209,20 +216,25 @@ fn register_camera_events(
             }
         }
     });
-    window.on_mouse_event({
-        let view = view.clone();
-        move |event: &MouseUpEvent, phase, window, cx| {
-            if !phase.bubble() {
-                return;
-            }
-            if view
-                .update(cx, |canvas, cx| canvas.pointer_up((event, window), cx))
-                .is_ok_and(|handled| handled)
-            {
-                cx.stop_propagation();
-            }
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+        let middle_button = event.button == MouseButton::Middle;
+        if phase.capture() != middle_button {
+            return;
+        }
+        if view
+            .update(cx, |canvas, cx| canvas.pointer_up((event, window), cx))
+            .is_ok_and(|handled| handled)
+        {
+            cx.stop_propagation();
         }
     });
+}
+
+fn register_camera_events(
+    view: WeakEntity<CanvasView>,
+    (bounds, hitbox): (Bounds<Pixels>, Hitbox),
+    window: &mut Window,
+) {
     window.on_mouse_event({
         let view = view.clone();
         let hitbox = hitbox.clone();

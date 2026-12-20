@@ -271,9 +271,11 @@ fn check_diff_click(mode: crate::DiffMode, collapse: bool) {
 
 #[test]
 fn pan_returning_to_origin_never_opens_a_menu() {
-    for (tool, button) in [
-        (CanvasTool::Select, MouseButton::Right),
-        (CanvasTool::Move, MouseButton::Left),
+    for (tool, button, move_button) in [
+        (CanvasTool::Select, MouseButton::Right, MouseButton::Right),
+        // На macOS Ctrl+левая даёт правую кнопку при нажатии и отпускании.
+        (CanvasTool::Select, MouseButton::Right, MouseButton::Left),
+        (CanvasTool::Move, MouseButton::Left, MouseButton::Left),
     ] {
         // Arrange: перенос начинается на фоне.
         let Fixture {
@@ -288,9 +290,9 @@ fn pan_returning_to_origin_never_opens_a_menu() {
             let before = view.read(cx).state().camera().offset();
             // Act: возвращаемся в исходную точку до отпускания кнопки.
             window.pointer_down(start, button, cx);
-            window.pointer_move(point(px(980.), px(40.)), Some(button), cx);
+            window.pointer_move(point(px(980.), px(40.)), Some(move_button), cx);
             assert_ne!(view.read(cx).state().camera().offset(), before);
-            window.pointer_move(start, Some(button), cx);
+            window.pointer_move(start, Some(move_button), cx);
             window.pointer_up(start, button, cx);
         })
         .expect("перенос холста");
