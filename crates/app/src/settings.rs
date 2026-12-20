@@ -120,8 +120,10 @@ impl CodeView {
             self.focus_handle.focus(window, cx);
         }
         let owner = cx.entity();
+        let maximum_code_zoom = self.preferences.appearance.maximum_code_zoom;
         let settings = cx.new(|cx| {
-            let mut view = view::SettingsView::new(&owner, &self.canvas, cx);
+            let mut view =
+                view::SettingsView::new((&owner, &self.canvas), maximum_code_zoom, (window, cx));
             match target {
                 Some(SettingsTarget::Servers) => view.show_servers(),
                 Some(SettingsTarget::Indexing) => view.show_indexing(None),

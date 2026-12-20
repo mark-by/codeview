@@ -29,7 +29,7 @@ pub use camera::Camera;
 pub use directories::AppDirectories;
 pub use error::{CameraError, PersistenceError, RootPathError};
 pub use generation::{CacheVerification, CachedGeneration, Generation};
-pub use preferences::{AppPreferences, Appearance};
+pub use preferences::{AppPreferences, Appearance, CodeZoomLimit};
 pub use recent::RecentWorkspace;
 pub use server_preferences::ServerPreference;
 pub use settings::{

@@ -390,10 +390,14 @@ impl CodeView {
     }
 
     pub(super) fn apply_appearance(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let appearance = &self.preferences.appearance;
-        super::theme::apply(appearance, window, cx);
+        super::theme::apply(&self.preferences.appearance, window, cx);
+        self.apply_maximum_code_zoom(cx);
+    }
+
+    pub(super) fn apply_maximum_code_zoom(&self, cx: &mut Context<'_, Self>) {
+        let maximum = self.preferences.appearance.maximum_code_zoom.factor();
         self.canvas.update(cx, |canvas, cx| {
-            canvas.set_maximum_code_text_size(appearance.maximum_code_text_size, cx);
+            canvas.set_maximum_code_zoom(maximum, cx);
         });
     }
 

@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use rusqlite::Connection;
+use serde_json::{Map, Value};
 
 use super::{Fixture, sample_settings};
-use crate::{AppPreferences, Appearance, PersistenceError, WorkspaceStore};
+use crate::{AppPreferences, Appearance, CodeZoomLimit, PersistenceError, WorkspaceStore};
 
 fn custom_preferences() -> AppPreferences {
     AppPreferences {
@@ -18,7 +19,7 @@ fn custom_preferences() -> AppPreferences {
             interface_font: Some("SF Pro".into()),
             code_font: Some("JetBrains Mono".into()),
             text_size: 16,
-            maximum_code_text_size: 96,
+            maximum_code_zoom: CodeZoomLimit::from_tenths(25).unwrap(),
             compact: false,
         },
         shortcuts: BTreeMap::from([
@@ -26,6 +27,13 @@ fn custom_preferences() -> AppPreferences {
             ("canvas.fit".into(), String::new()),
         ]),
     }
+}
+
+fn appearance_fields(preferences: &mut Value) -> &mut Map<String, Value> {
+    preferences
+        .get_mut("appearance")
+        .and_then(Value::as_object_mut)
+        .expect("настройки содержат объект appearance")
 }
 
 #[test]
@@ -67,7 +75,7 @@ fn legacy_database_keeps_workspace_and_starts_with_default_preferences() {
                 interface_font: None,
                 code_font: None,
                 text_size: 14,
-                maximum_code_text_size: 48,
+                maximum_code_zoom: CodeZoomLimit::MAX,
                 compact: true,
             },
             shortcuts: BTreeMap::new(),
@@ -97,16 +105,15 @@ fn preferences_survive_restart_and_workspace_changes() {
 }
 
 #[test]
-fn preferences_without_a_maximum_code_text_size_use_48_pixels() {
+fn legacy_preferences_without_a_maximum_code_zoom_use_the_old_default_size() {
     let fixture = Fixture::new();
     let store = WorkspaceStore::open(&fixture.directories).unwrap();
     let connection = Connection::open(fixture.directories.workspace_database_path()).unwrap();
     let mut legacy = serde_json::to_value(custom_preferences()).unwrap();
-    legacy
-        .get_mut("appearance")
-        .and_then(serde_json::Value::as_object_mut)
-        .expect("настройки содержат объект appearance")
-        .remove("maximum_code_text_size");
+    let text_size = 24_u16;
+    let appearance = appearance_fields(&mut legacy);
+    appearance.remove("maximum_code_zoom_tenths");
+    appearance.insert("text_size".into(), serde_json::json!(text_size));
     connection
         .execute(
             "INSERT INTO preferences (singleton, settings) VALUES (1, ?1)",
@@ -116,8 +123,92 @@ fn preferences_without_a_maximum_code_text_size_use_48_pixels() {
 
     let loaded = store.load_preferences().unwrap();
 
-    assert_eq!(loaded.appearance.maximum_code_text_size, 48);
-    assert_eq!(loaded.appearance.text_size, 16);
+    assert_eq!(
+        Some(loaded.appearance.maximum_code_zoom),
+        CodeZoomLimit::from_tenths(20)
+    );
+    assert_eq!(loaded.appearance.text_size, text_size);
+}
+
+#[test]
+fn legacy_maximum_code_zoom_is_rounded_and_clamped() {
+    let fixture = Fixture::new();
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    let connection = Connection::open(fixture.directories.workspace_database_path()).unwrap();
+
+    for (legacy_px, expected_tenths) in [(1, 1), (32, 23), (224, 30)] {
+        let mut legacy = serde_json::to_value(custom_preferences()).unwrap();
+        let appearance = appearance_fields(&mut legacy);
+        appearance.remove("maximum_code_zoom_tenths");
+        appearance.insert("text_size".into(), serde_json::json!(14));
+        appearance.insert(
+            "maximum_code_text_size".into(),
+            serde_json::json!(legacy_px),
+        );
+        connection
+            .execute(
+                "INSERT OR REPLACE INTO preferences (singleton, settings) VALUES (1, ?1)",
+                [legacy.to_string()],
+            )
+            .unwrap();
+
+        let loaded = store.load_preferences().unwrap();
+        store.save_preferences(&loaded).unwrap();
+
+        let json = serde_json::to_value(store.load_preferences().unwrap()).unwrap();
+        assert_eq!(
+            json.pointer("/appearance/maximum_code_zoom_tenths"),
+            Some(&serde_json::json!(expected_tenths)),
+            "старый предел {legacy_px} px"
+        );
+        assert!(json.pointer("/appearance/maximum_code_text_size").is_none());
+    }
+}
+
+#[test]
+fn current_maximum_code_zoom_takes_precedence_over_the_legacy_field() {
+    let fixture = Fixture::new();
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    let connection = Connection::open(fixture.directories.workspace_database_path()).unwrap();
+    let preferences = custom_preferences();
+    let mut json = serde_json::to_value(&preferences).unwrap();
+    appearance_fields(&mut json).insert("maximum_code_text_size".into(), serde_json::json!(224));
+    connection
+        .execute(
+            "INSERT INTO preferences (singleton, settings) VALUES (1, ?1)",
+            [json.to_string()],
+        )
+        .unwrap();
+
+    assert_eq!(store.load_preferences().unwrap(), preferences);
+}
+
+#[test]
+fn invalid_maximum_code_zoom_does_not_reset_preferences() {
+    let fixture = Fixture::new();
+    let store = WorkspaceStore::open(&fixture.directories).unwrap();
+    let connection = Connection::open(fixture.directories.workspace_database_path()).unwrap();
+    for (field, value) in [
+        ("maximum_code_zoom_tenths", 0),
+        ("maximum_code_zoom_tenths", 31),
+        ("maximum_code_text_size", 0),
+    ] {
+        let mut json = serde_json::to_value(custom_preferences()).unwrap();
+        let appearance = appearance_fields(&mut json);
+        appearance.remove("maximum_code_zoom_tenths");
+        appearance.insert(field.into(), serde_json::json!(value));
+        connection
+            .execute(
+                "INSERT OR REPLACE INTO preferences (singleton, settings) VALUES (1, ?1)",
+                [json.to_string()],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            store.load_preferences(),
+            Err(PersistenceError::DecodePreferences(_))
+        ));
+    }
 }
 
 #[test]
@@ -141,7 +232,6 @@ fn load_rejects_invalid_preferences_instead_of_resetting_them() {
     let connection = Connection::open(fixture.directories.workspace_database_path()).unwrap();
     for (section, field, value) in [
         ("appearance", "text_size", serde_json::json!(0)),
-        ("appearance", "maximum_code_text_size", serde_json::json!(0)),
         ("appearance", "interface_font", serde_json::json!(" ")),
         ("appearance", "code_font", serde_json::json!("Mono\n")),
         ("shortcuts", "", serde_json::json!("cmd-k")),

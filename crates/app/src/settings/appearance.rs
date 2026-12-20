@@ -16,23 +16,15 @@ use gpui_kit::assets::IconName as AssetIconName;
 use super::{super::shell::CodeView, setting_row};
 
 mod preview;
+pub(super) mod zoom;
 
 const TEXT_SIZES: [u16; 7] = [10, 12, 14, 16, 18, 20, 24];
-const MAXIMUM_CODE_TEXT_SIZES: [u16; 6] = [24, 32, 48, 64, 96, 224];
 const SYSTEM_FONT: &str = "System default";
 
 #[derive(Clone, Copy)]
 enum FontTarget {
     Interface,
     Code,
-}
-
-#[derive(Clone, Copy)]
-struct TextSizeMenu {
-    id: &'static str,
-    current: u16,
-    sizes: &'static [u16],
-    update: fn(&mut Appearance, u16),
 }
 
 impl FontTarget {
@@ -59,7 +51,11 @@ impl FontTarget {
 }
 
 impl CodeView {
-    pub(super) fn appearance_controls(&self, owner: &Entity<Self>, cx: &App) -> Div {
+    pub(super) fn appearance_controls(
+        &self,
+        (owner, zoom): (&Entity<Self>, &zoom::ZoomLimitSlider),
+        cx: &App,
+    ) -> Div {
         let current_light = self.preferences.appearance.light;
         let theme_owner = owner.clone();
         v_flex()
@@ -101,30 +97,10 @@ impl CodeView {
             ))
             .child(setting_row(
                 "Code text size",
-                text_size_menu(
-                    owner,
-                    TextSizeMenu {
-                        id: "appearance-text-size",
-                        current: self.preferences.appearance.text_size,
-                        sizes: &TEXT_SIZES,
-                        update: |appearance, size| appearance.text_size = size,
-                    },
-                ),
+                text_size_menu(owner, self.preferences.appearance.text_size),
                 cx,
             ))
-            .child(setting_row(
-                "Max code text size on canvas",
-                text_size_menu(
-                    owner,
-                    TextSizeMenu {
-                        id: "appearance-maximum-code-text-size",
-                        current: self.preferences.appearance.maximum_code_text_size,
-                        sizes: &MAXIMUM_CODE_TEXT_SIZES,
-                        update: |appearance, size| appearance.maximum_code_text_size = size,
-                    },
-                ),
-                cx,
-            ))
+            .child(zoom.row(self.preferences.appearance.maximum_code_zoom, cx))
             .child(setting_row(
                 "Compact density",
                 self.compact_control(owner),
@@ -202,21 +178,20 @@ impl CodeView {
     }
 }
 
-fn text_size_menu(owner: &Entity<CodeView>, control: TextSizeMenu) -> impl IntoElement {
+fn text_size_menu(owner: &Entity<CodeView>, current: u16) -> impl IntoElement {
     let owner = owner.downgrade();
     appearance_menu(
-        control.id,
-        format!("{} px", control.current),
+        "appearance-text-size",
+        format!("{current} px"),
         move |menu, _, _| {
-            control.sizes.iter().copied().fold(menu, |menu, size| {
+            TEXT_SIZES.into_iter().fold(menu, |menu, size| {
                 let owner = owner.clone();
-                let update = control.update;
                 menu.item(
                     PopupMenuItem::new(format!("{size} px"))
-                        .checked(size == control.current)
+                        .checked(size == current)
                         .on_click(move |_, window, cx| {
                             update_appearance(&owner, (window, cx), |appearance| {
-                                update(appearance, size);
+                                appearance.text_size = size;
                             });
                         }),
                 )

@@ -1,5 +1,5 @@
 use codeview_canvas::CanvasView;
-use codeview_persistence::{AppDirectories, Appearance};
+use codeview_persistence::{AppDirectories, Appearance, CodeZoomLimit};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{MouseButton, px};
@@ -46,7 +46,7 @@ fn restore_defaults_control_resets_only_appearance() {
                 appearance.interface_font = Some("Custom Interface".into());
                 appearance.code_font = Some("Custom Code".into());
                 appearance.text_size = 20;
-                appearance.maximum_code_text_size = 96;
+                appearance.maximum_code_zoom = CodeZoomLimit::MIN;
                 appearance.compact = false;
                 view.preferences
                     .shortcuts
@@ -85,7 +85,7 @@ fn restore_defaults_control_resets_only_appearance() {
 }
 
 #[test]
-fn maximum_code_text_size_selected_without_a_project_applies_after_restart() -> anyhow::Result<()> {
+fn maximum_code_zoom_slider_is_live_and_survives_restart() -> anyhow::Result<()> {
     let storage = tempfile::tempdir()?;
     let dirs = AppDirectories::from_roots(
         &storage.path().join("support"),
@@ -96,26 +96,56 @@ fn maximum_code_text_size_selected_without_a_project_applies_after_restart() -> 
     ui.click("open-settings");
     ui.click("settings-nav-appearance");
     ui.click("appearance-maximum-code-text-size");
+    ui.press(&["home"]);
+    ui.frame(|view, _, cx| {
+        let zoom = view.canvas.read(cx).state().camera().zoom();
+        assert!(
+            (zoom - 0.1).abs() < f32::EPSILON,
+            "ожидался предел 0,1×, получен {zoom}"
+        );
+    });
 
-    ui.cx.update_window(ui.window, |_, window, cx| {
-        window.render_frame(cx);
-        let menu = window.within("popup-menu");
-        assert_eq!(menu.find_by_label("48 px").checked(), Some(true));
-        assert!(menu.find_by_label("224 px").visible());
-        let option = menu.find_by_label("64 px").bounds().center();
-        window.pointer_down(option, MouseButton::Left, cx);
-        window.pointer_up(option, MouseButton::Left, cx);
-    })?;
-    ui.cx.run_until_parked();
+    ui.press(&["end"]);
+    assert_zoom_limit(&mut ui, 3.0);
+    ui.press(&["left"]);
+    assert_zoom_limit(&mut ui, 2.9);
     drop(ui);
 
     let mut restarted = Ui::start(dirs, None);
     restarted.wait_for(|view, _| view.preferences_ready && !view.workspace_load.opening);
-    restarted.cx.update(|cx| {
-        let canvas = restarted.view.read(cx).canvas.clone();
-        canvas.update(cx, CanvasView::zoom_to_center);
-        let size = f32::from(cx.theme().mono_font_size) * canvas.read(cx).state().camera().zoom();
-        assert!((size - 64.).abs() < 0.001);
+    assert_zoom_limit(&mut restarted, 2.9);
+    restarted.click("open-settings");
+    restarted.click("settings-nav-appearance");
+    restarted.click("appearance-text-size");
+    restarted
+        .cx
+        .update_window(restarted.window, |_, window, cx| {
+            window.render_frame(cx);
+            let option = window
+                .within("popup-menu")
+                .find_by_label("20 px")
+                .bounds()
+                .center();
+            window.pointer_down(option, MouseButton::Left, cx);
+            window.pointer_up(option, MouseButton::Left, cx);
+        })?;
+    assert_zoom_limit(&mut restarted, 2.9);
+    restarted.frame(|view, _, cx| {
+        let zoom = view.canvas.read(cx).state().camera().zoom();
+        let effective_size = f32::from(cx.theme().mono_font_size) * zoom;
+        assert!((effective_size - 58.0).abs() < 0.001);
     });
     Ok(())
+}
+
+fn assert_zoom_limit(ui: &mut Ui, expected: f32) {
+    ui.cx.update(|cx| {
+        let canvas = ui.view.read(cx).canvas.clone();
+        canvas.update(cx, CanvasView::zoom_to_center);
+        let zoom = canvas.read(cx).state().camera().zoom();
+        assert!(
+            (zoom - expected).abs() < f32::EPSILON,
+            "ожидался предел {expected}×, получен {zoom}"
+        );
+    });
 }

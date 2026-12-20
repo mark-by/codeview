@@ -460,9 +460,8 @@ impl CanvasView {
         self.viewport.bounds().center()
     }
 
-    /// Ограничивает экранный размер текста кода в логических пикселях.
-    pub fn set_maximum_code_text_size(&mut self, size: u16, cx: &mut Context<'_, Self>) {
-        let maximum = f32::from(size) / f32::from(cx.theme().mono_font_size);
+    /// Ограничивает масштаб холста относительно исходного размера текста кода.
+    pub fn set_maximum_code_zoom(&mut self, maximum: f32, cx: &mut Context<'_, Self>) {
         let anchor = self.viewport_center();
         let keep_fit = self.is_fitted();
         if self.state.camera_mut().set_maximum_zoom(maximum, anchor) {

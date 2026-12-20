@@ -1,6 +1,5 @@
 use super::*;
 use codeview_model::{Location, RootRevision};
-use gpui_kit::component::ActiveTheme as _;
 
 #[test]
 fn navigation_centers_the_source_row_without_exceeding_the_code_text_limit() {
@@ -17,10 +16,10 @@ fn navigation_centers_the_source_row_without_exceeding_the_code_text_limit() {
         None,
         std::convert::identity,
     );
-    let limit = 24;
+    let limit = 1.5;
     app.update(|cx| {
         view.update(cx, |canvas, cx| {
-            canvas.set_maximum_code_text_size(limit, cx);
+            canvas.set_maximum_code_zoom(limit, cx);
         });
     });
 
@@ -29,15 +28,15 @@ fn navigation_centers_the_source_row_without_exceeding_the_code_text_limit() {
         window.render_frame(cx);
 
         let canvas = view.read(cx);
-        let size = f32::from(cx.theme().mono_font_size) * canvas.state().camera().zoom();
+        let zoom = canvas.state().camera().zoom();
         let row = canvas
             .code_card(&target)
             .expect("карточка файла")
             .at(hit.range().start())
             .expect("строка перехода");
         assert!(
-            (size - f32::from(limit)).abs() < 0.001,
-            "Размер текста {size} px, ожидалось {limit} px",
+            (zoom - limit).abs() < 0.001,
+            "Масштаб {zoom}×, ожидалось {limit}×",
         );
         assert!((row.center().y() - canvas.viewport_center().y()).abs() < 1.);
         assert!(canvas.has_navigation_highlight());

@@ -1,4 +1,11 @@
+use super::super::shell::CodeView;
+use super::agent::AgentEditor;
+use super::appearance::zoom::ZoomLimitSlider;
+use super::indexing::IndexingEditor;
+use super::language_servers::ServerEditor;
+use super::shortcuts::ShortcutEditor;
 use codeview_canvas::CanvasView;
+use codeview_persistence::CodeZoomLimit;
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
@@ -11,12 +18,6 @@ use gpui_kit::{
     Styled, Subscription, TestSupportExt, WeakEntity, Window, assets::IconName as AssetIconName,
     div, prelude::FluentBuilder as _, rems,
 };
-
-use super::super::shell::CodeView;
-use super::agent::AgentEditor;
-use super::indexing::IndexingEditor;
-use super::language_servers::ServerEditor;
-use super::shortcuts::ShortcutEditor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -74,6 +75,7 @@ pub(super) struct SettingsView {
     indexing: Option<Entity<IndexingEditor>>,
     servers: Option<Entity<ServerEditor>>,
     agent: Option<Entity<AgentEditor>>,
+    maximum_code_zoom: ZoomLimitSlider,
     exclusion: Option<(codeview_model::RootId, String)>,
     _owner_subscription: Subscription,
     _canvas_subscription: Subscription,
@@ -103,11 +105,16 @@ impl SettingsView {
     }
 
     pub(super) fn new(
-        owner: &Entity<CodeView>,
-        canvas: &Entity<CanvasView>,
-        cx: &mut Context<'_, Self>,
+        (owner, canvas): (&Entity<CodeView>, &Entity<CanvasView>),
+        zoom: CodeZoomLimit,
+        (window, cx): (&mut Window, &mut Context<'_, Self>),
     ) -> Self {
-        let owner_subscription = cx.observe(owner, |_, _, cx| cx.notify());
+        let maximum_code_zoom = ZoomLimitSlider::new(owner, zoom, cx);
+        let owner_subscription = cx.observe_in(owner, window, |view, owner, window, cx| {
+            let zoom = owner.read(cx).preferences.appearance.maximum_code_zoom;
+            view.maximum_code_zoom.sync(zoom, (window, cx));
+            cx.notify();
+        });
         let canvas_subscription = cx.observe(canvas, |_, _, cx| cx.notify());
         Self {
             owner: owner.downgrade(),
@@ -116,6 +123,7 @@ impl SettingsView {
             indexing: None,
             servers: None,
             agent: None,
+            maximum_code_zoom,
             exclusion: None,
             _owner_subscription: owner_subscription,
             _canvas_subscription: canvas_subscription,
@@ -231,7 +239,9 @@ impl SettingsView {
                     v_flex().flex_1().min_h_0().children(self.servers.clone())
                 }
                 Section::Indexing => v_flex().flex_1().min_h_0().children(self.indexing.clone()),
-                Section::Appearance => view.appearance_controls(&owner, cx),
+                Section::Appearance => {
+                    view.appearance_controls((&owner, &self.maximum_code_zoom), cx)
+                }
                 Section::Updates => view.update_controls(&owner, cx),
                 Section::Shortcuts => v_flex()
                     .flex_1()
