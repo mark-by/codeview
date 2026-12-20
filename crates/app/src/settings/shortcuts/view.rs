@@ -6,26 +6,40 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, KeybindingKeystroke, Keystroke,
-    OperatingSystem, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, ClickEvent, Context, Div, InteractiveElement as _, IntoElement, KeyContext,
+    KeybindingKeystroke, Keystroke, OperatingSystem, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 
 use super::{ShortcutEditor, model::ShortcutRow};
 
 impl ShortcutEditor {
-    fn shortcut_row(&self, row: &ShortcutRow, cx: &Context<'_, Self>) -> Button {
+    fn shortcut_row(
+        &self,
+        row: &ShortcutRow,
+        (window, cx): (&mut Window, &mut Context<'_, Self>),
+    ) -> Div {
         let command_id = row.id().to_owned();
+        let row_id = SharedString::from(format!("shortcut-row:{command_id}"));
+        let focus = window
+            .use_keyed_state(row_id.clone(), cx, |_, cx| cx.focus_handle().tab_stop(true))
+            .read(cx)
+            .clone();
         let title = row.title().to_owned();
         let binding = row
             .binding()
             .map_or_else(|| "Not assigned".to_owned(), display_binding);
         let selected = self.model.selected_id() == Some(row.id());
-        Button::new(SharedString::from(format!("shortcut-row:{command_id}")))
+        let mut key_context = KeyContext::default();
+        key_context.set(self.key_context.clone(), command_id.clone());
+        let button = Button::new(row_id)
             .small()
             .ghost()
             .w_full()
+            .track_focus(&focus)
             .selected(selected)
+            .aria_selected(selected)
             .accessibility_label(format!("{}, {}", row.title(), binding))
             .child(
                 h_flex()
@@ -50,10 +64,16 @@ impl ShortcutEditor {
                             .child(binding),
                     ),
             )
-            .on_click(cx.listener(move |editor, _, _, cx| {
-                editor.model.select(&command_id);
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |editor, event: &ClickEvent, window, cx| {
+                focus.focus(window, cx);
+                if event.click_count() == 2 {
+                    editor.start_recording(Some(&command_id), cx);
+                } else {
+                    editor.model.select(&command_id);
+                    cx.notify();
+                }
+            }));
+        div().key_context(key_context).child(button)
     }
 
     fn capture_panel(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
@@ -128,22 +148,25 @@ impl ShortcutEditor {
 }
 
 impl Render for ShortcutEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let rows: Vec<_> = self
             .model
             .visible_rows()
             .into_iter()
-            .map(|row| self.shortcut_row(row, cx))
+            .map(|row| self.shortcut_row(row, (window, cx)))
             .collect();
         let empty = rows.is_empty();
         v_flex()
             .id("shortcut-editor")
             .test_support()
-            .key_context(self.key_context.as_ref())
             .size_full()
             .min_h_0()
             .gap_3()
-            .child(Input::new(&self.query).id("shortcut-search").w_full())
+            .child(
+                div()
+                    .key_context(self.key_context.as_ref())
+                    .child(Input::new(&self.query).id("shortcut-search").w_full()),
+            )
             .child(
                 div()
                     .id("shortcut-list")
@@ -183,12 +206,11 @@ impl Render for ShortcutEditor {
                     .justify_between()
                     .gap_3()
                     .child(
-                        h_flex()
-                            .gap_2()
+                        div()
+                            .min_w_0()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Enter")
-                            .child("Edit shortcut…"),
+                            .child("Double-click a row or press Enter to record."),
                     )
                     .child(
                         Button::new("shortcuts-restore-defaults")

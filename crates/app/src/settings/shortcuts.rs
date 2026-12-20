@@ -43,12 +43,14 @@ impl ShortcutEditor {
             let Some(editor) = editor.upgrade() else {
                 return;
             };
-            let in_editor = event
+            let target = event
                 .context_stack
                 .iter()
-                .any(|context| context.contains(interceptor_context.as_ref()));
+                .find(|context| context.contains(interceptor_context.as_ref()));
             let capturing = editor.read(cx).model.is_capturing();
-            let starts_recording = in_editor && event.keystroke.key == "enter";
+            let starts_recording = target.is_some()
+                && event.keystroke.key == "enter"
+                && !event.keystroke.modifiers.modified();
             if !capturing && !starts_recording {
                 return;
             }
@@ -58,7 +60,10 @@ impl ShortcutEditor {
                 if capturing {
                     editor.capture_key(&event.keystroke, (window, cx));
                 } else {
-                    editor.start_recording(cx);
+                    let command_id = target
+                        .and_then(|context| context.get(interceptor_context.as_ref()))
+                        .map(SharedString::as_ref);
+                    editor.start_recording(command_id, cx);
                 }
             });
         });
@@ -68,10 +73,7 @@ impl ShortcutEditor {
                     editor.model.set_query(query.read(cx).value().to_string());
                     cx.notify();
                 }
-                InputEvent::PressEnter { .. } => {
-                    editor.start_recording(cx);
-                }
-                InputEvent::Focus | InputEvent::Blur => {}
+                InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
             });
         Self {
             owner,
@@ -82,7 +84,10 @@ impl ShortcutEditor {
         }
     }
 
-    fn start_recording(&mut self, cx: &mut Context<'_, Self>) {
+    fn start_recording(&mut self, command_id: Option<&str>, cx: &mut Context<'_, Self>) {
+        if let Some(command_id) = command_id {
+            self.model.select(command_id);
+        }
         self.model.start_recording();
         cx.notify();
     }
