@@ -41,6 +41,7 @@ pub(super) struct DiffPaint {
     pub(crate) zoom: f32,
     pub(crate) strips: bool,
     pub(crate) highlight: bool,
+    pub(crate) explanation: bool,
     pub(crate) owner: WeakEntity<CanvasView>,
     pub(crate) navigation: Option<(CodeSide, Highlight)>,
 }
@@ -146,12 +147,15 @@ impl DiffPaint {
         let file = self.file.clone();
         let label = if count == 1 {
             format!("Show line {}", start.saturating_add(1))
+        } else if self.explanation {
+            format!("Show {count} hidden lines")
         } else {
             format!("Show {count} unchanged lines")
         };
+        let kind = if self.explanation { "note" } else { "diff" };
         div()
             .id(SharedString::from(format!(
-                "diff-gap:{}:{}:{start}",
+                "{kind}-gap:{}:{}:{start}",
                 file.root().as_uuid(),
                 file.path().as_str()
             )))
@@ -176,7 +180,7 @@ impl DiffPaint {
                 cx.stop_propagation();
                 if let Some(view) = owner.upgrade() {
                     view.update(cx, |view, cx| {
-                        view.expand_diff_gap((file.clone(), start), cx);
+                        view.expand_gap((file.clone(), start), cx);
                     });
                 }
             })

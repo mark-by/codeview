@@ -33,8 +33,8 @@ pub use preferences::{AppPreferences, Appearance, CodeZoomLimit};
 pub use recent::RecentWorkspace;
 pub use server_preferences::ServerPreference;
 pub use settings::{
-    Note, NoteId, NoteSource, RootOptions, SavedView, SavedViewId, ViewSelection, WorkspaceMode,
-    WorkspaceRoot, WorkspaceSettings,
+    Note, NoteFragments, NoteId, NoteSource, RootOptions, SavedView, SavedViewId, ViewSelection,
+    WorkspaceMode, WorkspaceRoot, WorkspaceSettings,
 };
 pub use storage::{CacheWriter, DerivedCache, StorageKind, WorkspaceStore};
 pub use view_state::{

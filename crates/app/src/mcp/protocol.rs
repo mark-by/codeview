@@ -1,6 +1,8 @@
-use std::{collections::HashSet, io};
+use std::{collections::HashSet, fmt, io};
 
 use serde_json::{Map, Value, json};
+
+use crate::app::notes::projection;
 
 mod tools;
 pub(super) use tools::TOOLS;
@@ -11,6 +13,39 @@ const MAX_REQUESTS: usize = 65_536;
 
 type Params = Map<String, Value>;
 type Reply = Result<Value, Error>;
+
+#[derive(Debug)]
+pub(in crate::app) enum ToolError {
+    Internal(String),
+    NoteProjection(projection::Error),
+}
+
+impl From<String> for ToolError {
+    fn from(error: String) -> Self {
+        Self::Internal(error)
+    }
+}
+
+impl From<&str> for ToolError {
+    fn from(error: &str) -> Self {
+        Self::Internal(error.to_owned())
+    }
+}
+
+impl From<projection::Error> for ToolError {
+    fn from(error: projection::Error) -> Self {
+        Self::NoteProjection(error)
+    }
+}
+
+impl fmt::Display for ToolError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Internal(error) => formatter.write_str(error),
+            Self::NoteProjection(error) => error.fmt(formatter),
+        }
+    }
+}
 
 enum Error {
     Parse,
@@ -62,7 +97,7 @@ impl Session {
     pub(crate) fn handle(
         &mut self,
         bytes: &[u8],
-        call: impl FnOnce(&str, Value) -> Result<Value, String>,
+        call: impl FnOnce(&str, Value) -> Result<Value, ToolError>,
     ) -> Option<Vec<u8>> {
         let mut message = match parse(bytes) {
             Ok(message) => message,
@@ -106,7 +141,7 @@ impl Session {
     fn dispatch(
         &mut self,
         (method, params): (&str, Value),
-        call: impl FnOnce(&str, Value) -> Result<Value, String>,
+        call: impl FnOnce(&str, Value) -> Result<Value, ToolError>,
     ) -> Reply {
         let Value::Object(mut fields) = params else {
             return Err(Error::Params);

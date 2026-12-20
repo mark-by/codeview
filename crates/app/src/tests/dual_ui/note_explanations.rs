@@ -113,7 +113,7 @@ fn explanations(ui: &mut Ui) -> (NoteId, NoteId) {
             let link = markdown_link("run", &file, Some("symbol=run"));
             let first = NoteAction::Add("First".into(), link.clone());
             let active = view
-                .edit_notes_with_files((first, NoteSource::Human, Some(vec![file])), cx)
+                .edit_notes_with_files((first, NoteSource::Human, Some((vec![file], vec![]))), cx)
                 .unwrap()
                 .unwrap();
             let second = NoteAction::Add("Latest".into(), format!("Call {link} then {link}"));

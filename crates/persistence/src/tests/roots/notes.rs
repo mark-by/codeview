@@ -116,6 +116,34 @@ fn explicit_files_keep_distinct_roots_and_reject_foreign_replacements() {
 }
 
 #[test]
+fn workspace_round_trip_keeps_versioned_note_fragments() {
+    let fixture = Fixture::new();
+    let mut settings = WorkspaceSettings::new(project(&fixture, "app"));
+    let file = FileId::new(
+        settings.root().id(),
+        RelativePath::new("src/lib.rs").unwrap(),
+    );
+    let id = settings
+        .add_note(NoteSource::Human, (String::new(), "Текст".into()))
+        .unwrap();
+    settings.set_note_files(id, vec![file.clone()]).unwrap();
+    let revision = codeview_model::DocumentRevision::from_content(b"example");
+    let fragments = json!([{"file":file,"revision":revision,"ranges":[{"start":2,"end":4}]}]);
+    let mut data = serde_json::to_value(settings).unwrap();
+    data.pointer_mut("/notes/0")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("fragments".into(), fragments.clone());
+
+    let restored: WorkspaceSettings = serde_json::from_value(data).unwrap();
+
+    let output = serde_json::to_value(restored).unwrap();
+    assert_eq!(output.pointer("/notes/0/fragments"), Some(&fragments));
+    assert_eq!(output.pointer("/notes/0/files"), Some(&json!([file])));
+}
+
+#[test]
 fn notes_survive_restart_and_export_newest_first_including_trash() {
     // Arrange: одна заметка в корзине, другая содержит ссылки в Markdown.
     let fixture = Fixture::new();

@@ -1,5 +1,5 @@
 use codeview_commands::{CommandId, CommandOrigin, DispatchContext, WorkspaceContext};
-use codeview_model::{DependencyTarget, FileId, RelativePath, RootId};
+use codeview_model::{DependencyTarget, DocumentRevision, FileId, RelativePath, RootId};
 use codeview_persistence::{NoteId, NoteSource};
 use codeview_search::PathId;
 use codeview_workspace::RevisionSnapshot;
@@ -7,7 +7,9 @@ use gpui_kit::Context;
 use serde_json::{Value, json};
 
 use crate::CodeView;
-use crate::app::notes::NoteAction;
+use crate::app::notes::{NoteAction, projection};
+
+use super::{note_files::note_files, protocol::ToolError};
 
 fn file_value(file: &FileId) -> Value {
     json!({"root":file.root(), "path":file.path().as_str()})
@@ -48,44 +50,28 @@ fn requested_root(snapshot: &RevisionSnapshot, args: &Value) -> Result<Option<Ro
     Ok(Some(id))
 }
 
-fn note_files(
-    snapshot: &RevisionSnapshot,
-    args: &mut Value,
-) -> Result<Option<Vec<FileId>>, String> {
-    let Some(value) = args.get_mut("files") else {
-        return Ok(None);
-    };
-    let files: Vec<FileId> =
-        serde_json::from_value(value.take()).map_err(|_| "Invalid note files")?;
-    if files
-        .iter()
-        .any(|file| !snapshot.inventory().contains_key(file))
-    {
-        return Err("File not in workspace".into());
-    }
-    Ok(Some(files))
-}
-
 impl CodeView {
     #[cfg(test)]
-    pub(crate) fn mcp_call(
+    pub(in crate::app) fn mcp_call(
         &mut self,
         (tool, args): (&str, Value),
         cx: &mut Context<'_, Self>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, ToolError> {
         self.mcp_request((None, tool, args), cx)
     }
 
-    pub(crate) fn mcp_request(
+    pub(in crate::app) fn mcp_request(
         &mut self,
         (author, tool, args): (Option<(u64, String)>, &str, Value),
         cx: &mut Context<'_, Self>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, ToolError> {
         let (snapshot, root) = self.authorize_mcp(tool, &args)?;
         match tool {
             "read_graph" | "search_files" => Ok(self.mcp_files((snapshot, root), (tool, &args))),
             "read_selection" => Ok(self.mcp_selection(cx)),
-            "read_file" | "focus_file" => self.mcp_document((tool, root, &args), cx),
+            "read_file" | "focus_file" => self
+                .mcp_document((tool, root, &args), cx)
+                .map_err(Into::into),
             "list_notes" => Ok(self.mcp_notes(&args)),
             "show_note_files" => self.mcp_show_note_files(&args, cx),
             "publish_note" | "update_note" => self.mcp_edit_note((author, tool, args), cx),
@@ -121,7 +107,7 @@ impl CodeView {
         &mut self,
         args: &Value,
         cx: &mut Context<'_, Self>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, ToolError> {
         self.focus_note_by_id(note_id(args)?, cx)?;
         Ok(json!({"focused":true}))
     }
@@ -173,11 +159,17 @@ impl CodeView {
         &mut self,
         (author, tool, mut args): (Option<(u64, String)>, &str, Value),
         cx: &mut Context<'_, Self>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, ToolError> {
         let (client, name) = author.ok_or("Client not initialized")?;
         let action = self.mcp_note_action(client, (tool, &args))?;
         let snapshot = self.snapshot.as_deref().ok_or("Workspace unavailable")?;
         let files = note_files(snapshot, &mut args)?;
+        if let NoteAction::Update(id, ..) = &action
+            && files.is_none()
+        {
+            let note = self.note_for_focus(*id)?;
+            projection::check_revisions(snapshot, note.fragments())?;
+        }
         let source = NoteSource::Agent(name);
         let id = self
             .edit_notes_with_files((action, source, files), cx)?
@@ -267,6 +259,19 @@ impl CodeView {
             end = end.saturating_sub(1);
         }
         let slice = text.get(offset..end).ok_or("Invalid UTF-8 byte offset")?;
-        Ok(json!({"text":slice,"offset":offset,"next":end,"more":end<text.len()}))
+        let revision = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.source().get_file(&id))
+            .filter(|file| {
+                file.text()
+                    .is_ok_and(|current| std::sync::Arc::ptr_eq(current, text))
+            })
+            .map_or_else(
+                || DocumentRevision::from_content(text.as_bytes()),
+                codeview_source::SourceFile::revision,
+            );
+        let version = projection::version(revision);
+        Ok(json!({"text":slice,"offset":offset,"next":end,"more":end<text.len(),"version":version}))
     }
 }

@@ -5,11 +5,55 @@ use gpui_kit::component::{
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
 };
-use gpui_kit::{Context, IntoElement, ParentElement, Styled, div};
+use gpui_kit::{
+    Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement,
+    Styled, TestSupportExt, div,
+};
 
 use super::{CodeView, NoteAction, NoteFilter, dispatch_note, menu::note_menu_action};
 
 impl CodeView {
+    pub(in crate::app) fn note_fragment_warning(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Option<impl IntoElement> {
+        self.notes.stale_fragments?;
+        let message = "Код изменился. Попросите агента обновить фрагменты заметки.";
+        Some(
+            h_flex()
+                .id("note-fragments-stale")
+                .role(Role::Status)
+                .aria_label(message)
+                .test_support()
+                .absolute()
+                .top_3()
+                .right_3()
+                .max_w_full()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().popover)
+                .border_1()
+                .border_color(cx.theme().border)
+                .text_sm()
+                .child(message)
+                .child(
+                    Button::new("dismiss-note-fragment-warning")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Close)
+                        .accessibility_label("Закрыть предупреждение")
+                        .tooltip("Закрыть предупреждение")
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.notes.stale_fragments = None;
+                            view.focus_handle.focus(window, cx);
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
     pub(crate) fn note_return_bar(&self, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
         let id = self.notes.active?;
         let note = self

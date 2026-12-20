@@ -8,6 +8,7 @@ use crate::CodeView;
 use protocol::Session;
 use transport::{Event, Server};
 
+mod note_files;
 mod protocol;
 mod tools;
 mod transport;
@@ -117,7 +118,10 @@ impl Mcp {
              Для точных ссылок используйте [имя](codeview://UUID/путь#symbol=имя) или #L16. \
              Обновляйте свои заметки через update_note с полем id. \
              В publish_note и update_note передавайте в поле files массив объектов с полями root и path. \
-             При обновлении пропустите files для сохранения списка или передайте [] для его очистки. \
+             При обновлении пропустите files, если список не меняется и фрагменты актуальны. \
+             Передайте [] для очистки списка. \
+             Для показа фрагментов добавьте к файлу version из read_file и поле fragments: \
+             массив объектов с symbol или парой start и end. Номера строк начинаются с 1; конец входит в диапазон. \
              Чтобы показать файлы на холсте, вызовите show_note_files с полем id заметки. Запись файлов запрещена."
         ))
     }

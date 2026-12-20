@@ -139,6 +139,7 @@ impl CanvasView {
             zoom: node.graph_zoom?,
             strips: false,
             highlight: self.diff_options.highlight,
+            explanation: scene.explanation().is_some(),
             owner: cx.weak_entity(),
             navigation: self.diff_highlight_for(node.id()),
         })

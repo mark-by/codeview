@@ -14,7 +14,7 @@ use crate::{
     WorkspaceFilters,
 };
 use notes::Notes;
-pub use notes::{Note, NoteId, NoteSource};
+pub use notes::{Note, NoteFragments, NoteId, NoteSource};
 pub use roots::RootOptions;
 use roots::RootSet;
 use saved_views::SavedViews;

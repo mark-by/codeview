@@ -4,7 +4,6 @@ use std::{
     rc::Rc,
 };
 
-use codeview_model::FileId;
 use codeview_persistence::{Note, NoteId, NoteSource, WorkspaceSettings};
 use gpui_kit::{
     Bounds, Context, Entity, ListAlignment, ListState, Pixels, component::text::TextViewState, px,
@@ -18,6 +17,7 @@ mod connector;
 mod explanation;
 mod links;
 mod panel;
+pub(super) mod projection;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum NoteFilter {
@@ -37,6 +37,7 @@ pub(super) struct Notes {
     pub(crate) open: bool,
     filter: NoteFilter,
     pub(crate) active: Option<NoteId>,
+    stale_fragments: Option<NoteId>,
     highlighted: Option<NoteId>,
     scroll: ListState,
     markdown: RefCell<MarkdownBlocks>,
@@ -58,6 +59,7 @@ impl Default for Notes {
             open: false,
             filter: NoteFilter::All,
             active: None,
+            stale_fragments: None,
             highlighted: None,
             scroll: ListState::new(0, ListAlignment::Top, px(100.)),
             markdown: RefCell::default(),
@@ -195,29 +197,49 @@ impl CodeView {
                 .is_some_and(|link| link.target.is_some())
         });
         self.notes.explanations = self.index_explanations();
-        if let Some(id) = self.notes.active
-            && self.focus_note_by_id(id, cx).is_err()
-        {
-            self.leave_note_focus(cx);
+        if let Some(id) = self.notes.active {
+            match self.focus_note_by_id(id, cx) {
+                Ok(()) | Err(projection::Error::WorkspaceUnavailable) => {}
+                Err(_) => {
+                    self.leave_note_focus(cx);
+                }
+            }
         }
     }
 
-    pub(crate) fn focus_note_by_id(
+    pub(super) fn note_for_focus(&self, id: NoteId) -> Result<&Note, projection::Error> {
+        self.settings
+            .iter()
+            .flat_map(WorkspaceSettings::notes)
+            .find(|note| note.id() == id && !note.trashed())
+            .ok_or(projection::Error::NoteNotFound)
+    }
+
+    pub(super) fn focus_note_by_id(
         &mut self,
         id: NoteId,
         cx: &mut Context<'_, Self>,
-    ) -> Result<(), String> {
-        let note = self
-            .settings
+    ) -> Result<(), projection::Error> {
+        let note = self.note_for_focus(id)?;
+        let snapshot = self
+            .snapshot
             .as_ref()
-            .and_then(|settings| {
-                settings
-                    .notes()
-                    .iter()
-                    .find(|note| note.id() == id && !note.trashed())
-            })
-            .ok_or("Note not found")?;
-        let snapshot = self.snapshot.as_ref().ok_or("Workspace unavailable")?;
+            .ok_or(projection::Error::WorkspaceUnavailable)?;
+        if let Err(error) = projection::check_revisions(snapshot, note.fragments()) {
+            if self.notes.active == Some(id) {
+                self.leave_note_focus(cx);
+            }
+            self.notes.stale_fragments = Some(id);
+            cx.notify();
+            return Err(error);
+        }
+        if !note.fragments().is_empty()
+            && self
+                .prepared_revision
+                .is_none_or(|(revision, _)| revision != snapshot.root_revision())
+        {
+            return Err(projection::Error::WorkspaceUnavailable);
+        }
         let files = note
             .files()
             .iter()
@@ -225,11 +247,23 @@ impl CodeView {
             .cloned()
             .collect::<BTreeSet<_>>();
         if files.is_empty() {
-            return Err("No files in this note are available".into());
+            return Err(projection::Error::NoFiles);
         }
+        let ranges = note
+            .fragments()
+            .iter()
+            .filter(|fragments| files.contains(fragments.file()))
+            .map(|fragments| (fragments.file().clone(), fragments.ranges().to_vec()))
+            .collect::<BTreeMap<_, _>>();
         self.notes.active = Some(id);
-        self.canvas
-            .update(cx, |canvas, cx| canvas.set_note_files(Some(files), cx));
+        self.notes.stale_fragments = None;
+        self.canvas.update(cx, |canvas, cx| {
+            if ranges.is_empty() {
+                canvas.set_note_files(Some(files), cx);
+            } else {
+                canvas.set_note_explanation((files, ranges), cx);
+            }
+        });
         cx.notify();
         Ok(())
     }
@@ -308,7 +342,10 @@ impl CodeView {
             self.leave_note_focus(cx);
             return Ok(());
         }
-        self.focus_note_by_id(id, cx)
+        match self.focus_note_by_id(id, cx) {
+            Ok(()) | Err(projection::Error::Stale) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     fn hover_note_link(&mut self, key: (NoteId, usize), enabled: bool) -> Result<(), String> {
@@ -367,19 +404,23 @@ impl CodeView {
 
     pub(super) fn edit_notes_with_files(
         &mut self,
-        (action, author, files): (NoteAction, NoteSource, Option<Vec<FileId>>),
+        (action, author, files): (NoteAction, NoteSource, Option<projection::Files>),
         cx: &mut Context<'_, Self>,
     ) -> Result<Option<NoteId>, String> {
         let mut settings = self.settings.clone().ok_or("Open a folder first")?;
         let result = apply_note_edit(&mut settings, action, author)?;
+        let replaced_files = files.is_some();
         if let (Some(id), Some(files)) = (result, files) {
             settings
-                .set_note_files(id, files)
+                .set_note_projection(id, files)
                 .map_err(|e| e.to_string())?;
         }
         self.runtime.persist(settings.clone())?;
         self.last_persisted = Some(settings.clone());
         self.settings = Some(settings);
+        if replaced_files && self.notes.stale_fragments == result {
+            self.notes.stale_fragments = None;
+        }
         if let Some(id) = result {
             self.notes.markdown.get_mut().remove(&id);
             self.notes.clear_links(id);

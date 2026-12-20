@@ -148,6 +148,7 @@ impl Render for CodeView {
                                     .children(self.note_viewport())
                                     .children(self.note_explanations(cx))
                                     .children(self.note_return_bar(cx))
+                                    .children(self.note_fragment_warning(cx))
                                     .when(
                                         self.changes.has_git()
                                             && self.canvas.read(cx).diff_visible(),

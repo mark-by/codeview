@@ -156,10 +156,38 @@ fn bad_tool_input_returns_a_recoverable_error() -> Test {
         json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"path":"a"}]}}),
         json!({"name":"update_note","arguments":{"id":"a","title":"A","body":"B","files":[{"root":"r","path":"../b"}]}}),
         json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"r","path":"a","extra":0}]}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"r","path":"a","fragments":[{"symbol":"run"}]}]}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"r","path":"a","version":"v","fragments":[{"start":0,"end":2}]}]}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"r","path":"a","version":"v","fragments":[{"start":2,"end":1}]}]}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"r","path":"a","version":"v","fragments":[{"symbol":"run","start":1,"end":2}]}]}}),
     ] {
         let reply = exchange(&mut connected()?, &request(2, "tools/call", params))?;
         assert_eq!(reply.pointer("/result/isError"), Some(&json!(true)));
     }
+    Ok(())
+}
+
+#[test]
+fn publish_note_accepts_symbols_and_line_ranges_with_a_version() -> Test {
+    let args = json!({
+        "title":"Тема","body":"Ответ",
+        "files":[{"root":"r","path":"src/main.rs","version":"v",
+                  "fragments":[{"symbol":"run"},{"start":1,"end":3}]}]
+    });
+    let input = request(
+        2,
+        "tools/call",
+        json!({"name":"publish_note","arguments":args}),
+    );
+    let reply = connected()?
+        .handle(&serde_json::to_vec(&input)?, |name, actual| {
+            assert_eq!(name, "publish_note");
+            assert_eq!(actual, args);
+            Ok(json!({"id":"note"}))
+        })
+        .ok_or("нет ответа")?;
+    let reply: Value = serde_json::from_slice(&reply)?;
+    assert_eq!(reply.pointer("/result/isError"), Some(&json!(false)));
     Ok(())
 }
 

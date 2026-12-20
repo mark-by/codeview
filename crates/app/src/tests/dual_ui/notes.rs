@@ -139,7 +139,11 @@ fn escape_after_switching_notes_restores_the_first_view() -> anyhow::Result<()> 
                 let action = NoteAction::Add(title.to_owned(), body);
                 let id = view
                     .edit_notes_with_files(
-                        (action, NoteSource::Human, Some(vec![file.clone()])),
+                        (
+                            action,
+                            NoteSource::Human,
+                            Some((vec![file.clone()], vec![])),
+                        ),
                         cx,
                     )
                     .unwrap()

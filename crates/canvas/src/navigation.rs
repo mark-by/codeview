@@ -258,7 +258,7 @@ impl CanvasView {
             })
         }) {
             self.defer_navigation(location, framing);
-            self.expand_diff_gap((file.clone(), start), cx);
+            self.expand_gap((file.clone(), start), cx);
             return;
         }
         self.select_navigation_file((file, matches!(framing, Framing::Answer)), cx);

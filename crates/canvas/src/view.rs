@@ -295,14 +295,17 @@ impl CanvasView {
         self.visibility_task = None;
         self.pending_visibility = None;
         self.clear_pointer();
-        let content = content.with_note_files(self.note_files());
+        let mut content = content.with_note_files(self.note_files());
+        content.explanation = self.note_explanation();
         match CanvasScene::from_content(content, self.viewport) {
             Ok(mut scene) => {
                 scene.set_mode(self.mode());
                 self.status = CanvasStatus::Ready;
                 self.error = None;
                 self.publish_scene(scene, cx);
-                if self.comparison_options().is_some() || self.folded() {
+                if self.note_explanation().is_none()
+                    && (self.comparison_options().is_some() || self.folded())
+                {
                     self.refresh_comparison(cx);
                 }
             }
@@ -359,6 +362,7 @@ impl CanvasView {
             .with_note_files(self.note_files())
             .with_comparison(self.comparison_options());
         content.folds.clone_from(&self.folds);
+        content.explanation = self.note_explanation();
         let mode = scene.mode();
         let viewport = self.viewport;
         let mut state = CanvasState::default();
@@ -627,7 +631,9 @@ impl CanvasView {
         if self.status != CanvasStatus::Ready {
             return None;
         }
-        let snapshot = Arc::clone(self.scene.as_ref()?.snapshot());
+        let scene = self.scene.as_ref()?;
+        let snapshot = Arc::clone(scene.snapshot());
+        let diff_visible = self.diff_visible && scene.explanation().is_none();
         if let Some(targets) = &self.code_targets {
             targets.begin_frame();
         }
@@ -648,7 +654,7 @@ impl CanvasView {
                         render_node(
                             node,
                             NodeLayers {
-                                diff_visible: self.diff_visible,
+                                diff_visible,
                                 highlight_changes: self.diff_options.highlight,
                                 ..NodeLayers::default()
                             },
@@ -666,7 +672,7 @@ impl CanvasView {
                         let layers = NodeLayers {
                             targets: self.code_targets.as_ref(),
                             highlight: self.highlight_for(node.id()),
-                            diff_visible: self.diff_visible,
+                            diff_visible,
                             highlight_changes: self.diff_options.highlight,
                             comparison: self.comparison_paint(node, cx),
                             lens: self.lens.as_ref(),

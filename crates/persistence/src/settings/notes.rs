@@ -13,6 +13,9 @@ use uuid::Uuid;
 use super::WorkspaceSettings;
 use crate::PersistenceError;
 
+mod fragments;
+pub use fragments::NoteFragments;
+
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_TITLE_BYTES: usize = 1024;
 const MAX_AGENT_BYTES: usize = 256;
@@ -67,6 +70,8 @@ pub struct Note {
     body: Arc<str>,
     #[serde(default)]
     files: NoteFiles,
+    #[serde(default, skip_serializing_if = "<[NoteFragments]>::is_empty")]
+    fragments: Arc<[NoteFragments]>,
     source: NoteSource,
     trashed: bool,
     created_at: i64,
@@ -91,6 +96,11 @@ impl Note {
     /// Файлы для показа на холсте. Ссылки в Markdown не меняют этот список.
     pub fn files(&self) -> &[FileId] {
         &self.files.0
+    }
+
+    /// Файлы, которые нельзя показывать без проверки сохранённой ревизии.
+    pub fn fragments(&self) -> &[NoteFragments] {
+        &self.fragments
     }
 
     /// Автор при создании заметки.
@@ -135,6 +145,22 @@ fn validate(source: &NoteSource, title: &str, body: &str) -> Result<(), Persiste
     Ok(())
 }
 
+fn validate_fragments(
+    files: &[FileId],
+    fragments: &[NoteFragments],
+) -> Result<(), PersistenceError> {
+    let mut seen = BTreeSet::new();
+    for fragments in fragments {
+        let file = fragments.file();
+        if files.binary_search(file).is_err() || !seen.insert(file) {
+            return Err(PersistenceError::WorkspaceData(
+                "файл фрагмента отсутствует в списке заметки или указан дважды",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<Note>")]
 pub(super) struct Notes(Vec<Note>);
@@ -146,6 +172,7 @@ impl TryFrom<Vec<Note>> for Notes {
         let mut ids = BTreeSet::new();
         for note in &notes {
             validate(note.source(), note.title(), note.body())?;
+            validate_fragments(note.files(), note.fragments())?;
             if !ids.insert(note.id()) {
                 return Err(PersistenceError::WorkspaceData(
                     "повтор идентификатора заметки",
@@ -194,6 +221,7 @@ impl WorkspaceSettings {
             title,
             body: body.into(),
             files: NoteFiles::default(),
+            fragments: Arc::default(),
             source,
             trashed: false,
             created_at,
@@ -227,6 +255,18 @@ impl WorkspaceSettings {
         id: NoteId,
         files: Vec<FileId>,
     ) -> Result<(), PersistenceError> {
+        self.set_note_projection(id, (files, Vec::new()))
+    }
+
+    /// Заменяет список файлов и выбранные фрагменты. Остальные файлы показывает целиком.
+    ///
+    /// # Errors
+    /// Отклоняет неизвестную заметку, корень вне рабочей области и неверную привязку фрагментов.
+    pub fn set_note_projection(
+        &mut self,
+        id: NoteId,
+        (files, fragments): (Vec<FileId>, Vec<NoteFragments>),
+    ) -> Result<(), PersistenceError> {
         for file in &files {
             if !self.roots().iter().any(|root| root.id() == file.root()) {
                 return Err(PersistenceError::WorkspaceData(
@@ -234,7 +274,11 @@ impl WorkspaceSettings {
                 ));
             }
         }
-        self.note_mut(id)?.files = files.into();
+        let files = NoteFiles::from(files);
+        validate_fragments(&files.0, &fragments)?;
+        let note = self.note_mut(id)?;
+        note.files = files;
+        note.fragments = fragments.into();
         Ok(())
     }
 

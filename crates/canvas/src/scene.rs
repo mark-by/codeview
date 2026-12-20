@@ -16,6 +16,7 @@ use comparison::{Comparison, PreviousComparison};
 use crate::canvas::{
     CanvasPoint, CanvasRect, CanvasState, ExpansionState, LayoutFilters, Prepare, RenderSnapshot,
     SourceExcerpt, Viewport,
+    diff::explanation::Explanation,
     edge_geometry::EdgeGeometry,
     folder_frames::FolderFrames,
     index::{IndexedEdges, IndexedNode},
@@ -49,6 +50,7 @@ impl Error for CanvasSceneError {}
 #[derive(Debug, Clone)]
 pub struct CanvasContent {
     pub(crate) folds: Option<ExpandedBodies>,
+    pub(super) explanation: Option<Arc<Explanation>>,
     previous_rows: Option<PreviousComparison>,
     comparison: Option<crate::DiffOptions>,
     removed: Arc<BTreeMap<FileId, Arc<SourceExcerpt>>>,
@@ -162,6 +164,7 @@ impl CanvasContent {
         Self {
             comparison: None,
             folds: None,
+            explanation: None,
             previous_rows: None,
             removed: Arc::default(),
             revision: None,
@@ -271,6 +274,7 @@ impl CanvasScene {
         CanvasContent {
             comparison: None,
             folds: None,
+            explanation: None,
             previous_rows: Some(PreviousComparison::new(self)),
             removed: Arc::clone(&self.removed),
             revision: self.revision,
@@ -293,6 +297,7 @@ impl CanvasScene {
     ) -> Result<Self, CanvasSceneError> {
         let CanvasContent {
             folds,
+            explanation,
             previous_rows,
             comparison,
             removed,
@@ -305,10 +310,15 @@ impl CanvasScene {
         } = content;
         let projection_options = ProjectionOptions::default();
         let projection = StaticGraph::default().project(&projection_options);
-        let comparison = Arc::new(Comparison::prepare(
-            comparison,
-            (&sources, &removed),
-            (folds, previous_rows.as_ref()),
+        let comparison = Arc::new(explanation.map_or_else(
+            || {
+                Comparison::prepare(
+                    comparison,
+                    (&sources, &removed),
+                    (folds, previous_rows.as_ref()),
+                )
+            },
+            |explanation| Comparison::explain(explanation, &sources, previous_rows.as_ref()),
         ));
         let code_measurements = measure_code(&graph, &sources, &comparison);
         let mut scene = Self {

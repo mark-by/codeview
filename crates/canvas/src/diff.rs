@@ -4,6 +4,7 @@ use codeview_model::FileId;
 
 use crate::SourceLine;
 
+pub(super) mod explanation;
 mod folding;
 mod projection;
 #[cfg(test)]

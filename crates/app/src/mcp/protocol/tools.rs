@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{Error, Params, Reply, text};
+use super::{Error, Params, Reply, ToolError, text};
 
 #[derive(Clone, Copy)]
 enum Field {
@@ -35,15 +35,7 @@ impl Field {
             Self::Title => string_schema(256),
             Self::Body => string_schema(65_536),
             Self::Note => string_schema(64),
-            Self::Files => json!({
-                "type":"array",
-                "items":{
-                    "type":"object",
-                    "properties":{"root":Self::Root.schema(),"path":Self::Path.schema()},
-                    "required":["root","path"],
-                    "additionalProperties":false
-                }
-            }),
+            Self::Files => json!({"type":"array","items":note_file_schema()}),
             Self::Root => string_schema(ROOT_LENGTH),
             Self::Path => string_schema(PATH_LENGTH),
             Self::Query => string_schema(QUERY_LENGTH),
@@ -74,6 +66,8 @@ impl Field {
 const ROOT_LENGTH: usize = 128;
 const PATH_LENGTH: usize = 4096;
 const QUERY_LENGTH: usize = 1024;
+const VERSION_LENGTH: usize = 128;
+const SYMBOL_LENGTH: usize = 1024;
 
 fn string_schema(max: usize) -> Value {
     json!({"type":"string","minLength":1,"maxLength":max})
@@ -83,13 +77,63 @@ fn segment(s: &str) -> bool {
     !matches!(s, "" | "." | "..") && !s.contains(['/', '\\', ':'])
 }
 
+fn note_file_schema() -> Value {
+    let line = json!({"type":"integer","minimum":1});
+    json!({
+        "type":"object",
+        "properties":{
+            "root":Field::Root.schema(),
+            "path":Field::Path.schema(),
+            "version":string_schema(VERSION_LENGTH),
+            "fragments":{
+                "type":"array",
+                "minItems":1,
+                "items":{"oneOf":[
+                    {"type":"object","properties":{"symbol":string_schema(SYMBOL_LENGTH)},
+                     "required":["symbol"],"additionalProperties":false},
+                    {"type":"object","properties":{"start":line,"end":line},
+                     "required":["start","end"],"additionalProperties":false}
+                ]}
+            }
+        },
+        "required":["root","path"],
+        "dependentRequired":{"fragments":["version"]},
+        "additionalProperties":false
+    })
+}
+
 fn valid_file(value: &Value) -> bool {
     let Some(fields) = value.as_object() else {
         return false;
     };
-    fields.len() == 2
-        && fields.get("root").is_some_and(|v| Field::Root.accepts(v))
+    fields.get("root").is_some_and(|v| Field::Root.accepts(v))
         && fields.get("path").is_some_and(|v| Field::Path.accepts(v))
+        && fields.iter().all(|(key, value)| match key.as_str() {
+            "root" | "path" => true,
+            "version" => text(Some(value), VERSION_LENGTH).is_some(),
+            "fragments" => {
+                fields.contains_key("version")
+                    && value.as_array().is_some_and(|fragments| {
+                        !fragments.is_empty() && fragments.iter().all(valid_fragment)
+                    })
+            }
+            _ => false,
+        })
+}
+
+fn valid_fragment(value: &Value) -> bool {
+    let Some(fields) = value.as_object() else {
+        return false;
+    };
+    match (fields.len(), fields.get("symbol")) {
+        (1, Some(symbol)) => text(Some(symbol), SYMBOL_LENGTH).is_some(),
+        (2, None) => fields
+            .get("start")
+            .and_then(Value::as_u64)
+            .zip(fields.get("end").and_then(Value::as_u64))
+            .is_some_and(|(start, end)| start > 0 && start <= end),
+        _ => false,
+    }
 }
 
 struct Tool {
@@ -144,9 +188,9 @@ macro_rules! tools {
 use Field::{Limit, Offset, Path, Query, Root};
 
 tools! {
-    "publish_note" => ("Создать заметку Markdown. Ссылка: [имя](codeview://UUID/путь#L16) или #symbol=имя. Поле files задаёт файлы для показа независимо от ссылок.", &[Field::Title, Field::Body], &[Field::Files]),
-    "update_note" => ("Обновить свою заметку по id в этом соединении. Без files список сохраняется. Пустой массив очищает список.", &[Field::Note, Field::Title, Field::Body], &[Field::Files]),
-    "show_note_files" => ("Показать на холсте файлы заметки по id.", &[Field::Note], &[]),
+    "publish_note" => ("Создать заметку Markdown. Ссылка: [имя](codeview://UUID/путь#L16) или #symbol=имя. Поле files задаёт файлы для показа независимо от ссылок. Для fragments передайте version из read_file. Строки начинаются с 1, конец входит в диапазон.", &[Field::Title, Field::Body], &[Field::Files]),
+    "update_note" => ("Обновить свою заметку по id в этом соединении. Без files список сохраняется, если фрагменты не устарели. Пустой массив очищает список.", &[Field::Note, Field::Title, Field::Body], &[Field::Files]),
+    "show_note_files" => ("Показать файлы и фрагменты заметки по id. Если версия изменилась, прочитайте файл и обновите заметку.", &[Field::Note], &[]),
     "list_notes" => ("Получить список активных заметок.", &[], &[Offset, Limit(100)]),
     "read_graph" => (
         "Получить идентификаторы корней, файлы и их зависимости. Смещение задаётся в файлах.",
@@ -154,7 +198,7 @@ tools! {
     ),
     "read_selection" => ("Получить выбранные файлы и символы.", &[], &[]),
     "read_file" => (
-        "Прочитать файл по идентификатору корня и относительному пути. Смещение и размер в байтах UTF-8.",
+        "Прочитать файл по идентификатору корня и относительному пути. Смещение и размер в байтах UTF-8. Поле version относится ко всему файлу.",
         &[Root, Path], &[Offset, Limit(65_536)]
     ),
     "search_files" => ("Найти файлы по подстроке пути.", &[Query], &[Root, Limit(200)]),
@@ -168,7 +212,7 @@ pub(super) fn list() -> Value {
 
 pub(super) fn invoke(
     mut fields: Params,
-    call: impl FnOnce(&str, Value) -> Result<Value, String>,
+    call: impl FnOnce(&str, Value) -> Result<Value, ToolError>,
 ) -> Reply {
     let Some(Value::String(name)) = fields.remove("name") else {
         return Err(Error::Params);
@@ -188,7 +232,12 @@ pub(super) fn invoke(
         ));
     }
     Ok(call(tool.name, args).map_or_else(
-        |_| failure("Не удалось выполнить команду. Проверьте корень и доступность данных."),
+        |error| match error {
+            ToolError::Internal(_) => {
+                failure("Не удалось выполнить команду. Проверьте корень и доступность данных.")
+            }
+            ToolError::NoteProjection(error) => failure(error.message()),
+        },
         |value| match super::encode(&value).map(String::from_utf8) {
             Ok(Ok(text)) => json!({"content":[{"type":"text","text":text}],"isError":false}),
             _ => failure(TOO_LARGE),

@@ -4,7 +4,7 @@ use codeview_model::FileId;
 
 use crate::canvas::{
     CanvasMode, CanvasScene, DiffMode, DiffOptions, DiffRows, SourceExcerpt,
-    card_source::EDIT_WIDTH,
+    card_source::EDIT_WIDTH, diff::explanation::Explanation,
 };
 
 #[cfg(test)]
@@ -17,6 +17,7 @@ pub(super) struct Comparison {
     pub(super) rows: BTreeMap<FileId, Arc<DiffRows>>,
     pub(super) removed: BTreeMap<FileId, u64>,
     pub(super) visible_sources: Option<Sources>,
+    explanation: Option<Arc<Explanation>>,
     options: Option<DiffOptions>,
     expanded: Option<super::ExpandedBodies>,
 }
@@ -45,6 +46,37 @@ impl PreviousComparison {
 }
 
 impl Comparison {
+    pub(super) fn explain(
+        explanation: Arc<Explanation>,
+        sources: &Sources,
+        previous: Option<&PreviousComparison>,
+    ) -> Self {
+        let rows = explanation
+            .ranges()
+            .keys()
+            .filter_map(|file| {
+                let source = sources.get(file)?;
+                let reusable = previous.and_then(|prev| {
+                    let old = prev.comparison.explanation.as_ref()?;
+                    (explanation.same_rows_for(old, file)
+                        && Arc::ptr_eq(prev.source(file)?, source))
+                    .then(|| prev.comparison.rows.get(file))
+                    .flatten()
+                });
+                let rows = match reusable {
+                    Some(rows) => Arc::clone(rows),
+                    None => Arc::new(explanation.project(file, source)?),
+                };
+                Some((file.clone(), rows))
+            })
+            .collect();
+        Self {
+            rows,
+            explanation: Some(explanation),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn prepare(
         options: Option<DiffOptions>,
         (sources, deleted): (&Sources, &Sources),
@@ -141,6 +173,10 @@ fn project_file(
 }
 
 impl CanvasScene {
+    pub(in crate::canvas) fn explanation(&self) -> Option<&Explanation> {
+        self.comparison.explanation.as_deref()
+    }
+
     pub(crate) fn diff_source(&self, file: &FileId) -> Option<&Arc<SourceExcerpt>> {
         if self.visibility.hidden_code.contains(&file.root()) {
             return None;

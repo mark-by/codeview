@@ -31,6 +31,7 @@ mod file_tree;
 mod history;
 mod lenses;
 mod mcp;
+mod mcp_fragments;
 mod note_explanations;
 mod note_links;
 mod note_scroll;

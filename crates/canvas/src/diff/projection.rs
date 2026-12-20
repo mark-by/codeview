@@ -52,7 +52,7 @@ impl DiffRows {
         Some(output)
     }
 
-    fn code(&mut self, left: Option<DiffCell>, right: Option<DiffCell>) {
+    pub(super) fn code(&mut self, left: Option<DiffCell>, right: Option<DiffCell>) {
         if right
             .as_ref()
             .is_some_and(|cell| cell.new.is_some() && !cell.continued)
@@ -66,6 +66,14 @@ impl DiffRows {
             starts.push(self.rows.len());
         }
         self.rows.push(row);
+    }
+
+    pub(super) fn gap(&mut self, hidden: Range<usize>) {
+        self.starts.resize(hidden.end, self.rows.len());
+        self.rows.push(DiffRow::Gap {
+            start: hidden.start,
+            count: hidden.len(),
+        });
     }
 }
 
@@ -138,15 +146,11 @@ impl Projection<'_> {
             && !self.options.expanded.contains(&(self.file.clone(), start))
         {
             self.visible(range.start..start, old);
-            self.output.starts.resize(end, self.output.rows.len());
             if let Some(starts) = &mut self.output.base_starts {
                 let base_end = old.checked_add(end.checked_sub(range.start)?)?;
                 starts.resize(base_end, self.output.rows.len());
             }
-            self.output.rows.push(DiffRow::Gap {
-                start,
-                count: end.saturating_sub(start),
-            });
+            self.output.gap(start..end);
             self.visible(
                 end..range.end,
                 old.saturating_add(end.saturating_sub(range.start)),
@@ -244,7 +248,11 @@ impl Projection<'_> {
     }
 }
 
-fn working(source: &SourceExcerpt, new: usize, kind: DiffKind) -> impl Iterator<Item = DiffCell> {
+pub(super) fn working(
+    source: &SourceExcerpt,
+    new: usize,
+    kind: DiffKind,
+) -> impl Iterator<Item = DiffCell> {
     source
         .pages(new)
         .iter()
