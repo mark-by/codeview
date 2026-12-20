@@ -30,7 +30,7 @@ pub(super) enum NoteFilter {
 
 type LinkKey = (NoteId, usize);
 type MeasuredLink = (LinkKey, Bounds<Pixels>);
-type MarkdownBlocks = BTreeMap<NoteId, BTreeMap<(usize, usize), Entity<TextViewState>>>;
+type MarkdownDocuments = BTreeMap<NoteId, Vec<(usize, Entity<TextViewState>)>>;
 const HIDE_HIGHLIGHTS: &str = "hide-note-highlights";
 
 pub(super) struct Notes {
@@ -40,7 +40,7 @@ pub(super) struct Notes {
     stale_fragments: Option<NoteId>,
     highlighted: Option<NoteId>,
     scroll: ListState,
-    markdown: RefCell<MarkdownBlocks>,
+    markdown: MarkdownDocuments,
     collapsed: BTreeSet<NoteId>,
     links: BTreeMap<NoteId, Vec<Link>>,
     hovered: Option<LinkKey>,
@@ -62,7 +62,7 @@ impl Default for Notes {
             stale_fragments: None,
             highlighted: None,
             scroll: ListState::new(0, ListAlignment::Top, px(100.)),
-            markdown: RefCell::default(),
+            markdown: BTreeMap::new(),
             collapsed: BTreeSet::new(),
             links: BTreeMap::new(),
             hovered: None,
@@ -188,6 +188,7 @@ impl CodeView {
                 (note.id(), links)
             })
             .collect();
+        self.prepare_note_markdown(cx);
         self.notes.scroll.remeasure();
         let links = &self.notes.links;
         self.notes.pinned.retain(|(id, index)| {
@@ -422,7 +423,7 @@ impl CodeView {
             self.notes.stale_fragments = None;
         }
         if let Some(id) = result {
-            self.notes.markdown.get_mut().remove(&id);
+            self.notes.markdown.remove(&id);
             self.notes.clear_links(id);
         }
         self.refresh_note_links(cx);

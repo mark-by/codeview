@@ -1,24 +1,118 @@
 use codeview_persistence::NoteId;
 use gpui_kit::component::{
-    Sizable as _,
+    ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
+    text::{
+        InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
+        markdown_ast,
+    },
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TestSupportExt, WeakEntity, Window, div,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, TestSupportExt, WeakEntity, Window, div,
 };
 
 use crate::app::notes::{CodeView, NoteAction, panel::dispatch_note};
 
+pub(super) struct NoteLinks {
+    owner: WeakEntity<CodeView>,
+    document: (NoteId, usize),
+    expanded: bool,
+}
+
+impl NoteLinks {
+    pub(super) const fn new(
+        owner: WeakEntity<CodeView>,
+        document: (NoteId, usize),
+        expanded: bool,
+    ) -> Self {
+        Self {
+            owner,
+            document,
+            expanded,
+        }
+    }
+
+    fn control(&self, (node, height): (&MarkdownNode, Pixels), cx: &App) -> Option<NoteLink> {
+        let span = node.source_range()?;
+        let (id, offset) = self.document;
+        let span = span.start.checked_add(offset)?..span.end.checked_add(offset)?;
+        let owner = self.owner.upgrade()?;
+        let view = owner.read(cx);
+        let links = view.note_links(id);
+        let index = links
+            .binary_search_by_key(&span.start, |link| link.span.start)
+            .ok()?;
+        let link = links.get(index)?;
+        if link.span != span || link.target.is_none() {
+            return None;
+        }
+        let key = (id, index);
+        Some(NoteLink {
+            owner: self.owner.clone(),
+            key,
+            start: span.start,
+            label: node.as_text().to_owned().into(),
+            height,
+            bounds: view.link_measurement(key),
+            pinned: view.notes.pinned.contains(&key),
+        })
+    }
+}
+
+impl MarkdownPlugin for NoteLinks {
+    fn name(&self) -> &'static str {
+        "codeview-note-link"
+    }
+
+    fn parse(
+        &self,
+        node: &markdown_ast::Node,
+        cx: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        let markdown_ast::Node::Link(link) = node else {
+            return None;
+        };
+        if !link.url.starts_with("codeview://") || !cx.node_source(node)?.starts_with('[') {
+            return None;
+        }
+        let label = node.to_string();
+        Some(MarkdownNode::new(self.name().to_owned(), ()).text(label))
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        context: &InlineRenderContext,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<InlineElement> {
+        if !self.expanded {
+            return None;
+        }
+        Some(self.control((node, context.line_height()), cx).map_or_else(
+            || {
+                InlineElement::new(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(node.as_text().to_owned()),
+                )
+            },
+            InlineElement::new,
+        ))
+    }
+}
+
 #[derive(IntoElement)]
-pub(super) struct NoteLink {
-    pub(super) owner: WeakEntity<CodeView>,
-    pub(super) key: (NoteId, usize),
-    pub(super) start: usize,
-    pub(super) label: SharedString,
-    pub(super) bounds: Option<AnyElement>,
-    pub(super) pinned: bool,
+struct NoteLink {
+    owner: WeakEntity<CodeView>,
+    key: (NoteId, usize),
+    start: usize,
+    label: SharedString,
+    height: Pixels,
+    bounds: Option<AnyElement>,
+    pinned: bool,
 }
 
 struct LinkFocus {
@@ -70,6 +164,8 @@ impl RenderOnce for NoteLink {
             .track_focus(&state.read(cx).handle)
             .ghost()
             .xsmall()
+            .h(self.height)
+            .px_0()
             .accessibility_label(format!("Go to {}", self.label))
             .label(self.label)
             .text_color(crate::app::notes::connector::note_ink(cx));

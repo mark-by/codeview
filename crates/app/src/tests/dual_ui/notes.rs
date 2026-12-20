@@ -61,6 +61,36 @@ fn widening_notes_panel_reduces_wrapped_card_height() -> anyhow::Result<()> {
 }
 
 #[test]
+fn note_link_after_wrapped_prose_uses_the_remaining_line_width() -> anyhow::Result<()> {
+    with_note(
+        |link| {
+            let link = |label| link.replace("End of note", label);
+            format!(
+                "Нет. {} по-прежнему вызывает syncProject. {} refreshView стояла после catch. \
+                 {} она выполняется только после успешного await. При {} управление переходит в \
+                 catch. {} пишет в консоль.",
+                link("Таймер"),
+                link("До исправления"),
+                link("Теперь"),
+                link("ошибке запроса"),
+                link("showError"),
+            )
+        },
+        |ui, id| {
+            ui.frame(|_, window, _| {
+                let body = window.find(format!("note-body-{id}")).bounds();
+                let link = window.find(format!("note-link-{id}-3")).bounds();
+                assert!(
+                    link.left() > body.left(),
+                    "Ссылка после «При» должна продолжать строку: {link:?}, тело: {body:?}",
+                );
+            });
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn scrolling_reaches_link_at_end_of_long_note() -> anyhow::Result<()> {
     with_note(
         |link| format!("{}{link}", "# The next section\n\n".repeat(90)),

@@ -1,13 +1,16 @@
+use std::{ops::Range, sync::Arc};
+
 use codeview_canvas::CanvasMode;
-use codeview_persistence::{Note, NoteId};
+use codeview_persistence::{Note, NoteId, WorkspaceSettings};
+use gpui_kit::base::text::editor_host::{BlockNode, parse_markdown};
 use gpui_kit::component::{
-    ActiveTheme as _, h_flex,
-    text::{TextView, TextViewState},
+    text::{MarkdownExtensions, TextView, TextViewState, TextViewStyle},
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Div, InteractiveElement, ParentElement, Result, SharedString, Styled,
-    TestSupportExt, div,
+    AppContext as _, Context, InteractiveElement, IntoElement, ParentElement, Result, SharedString,
+    Styled, TestSupportExt,
 };
 
 use super::CodeView;
@@ -15,6 +18,8 @@ use crate::app::notes::Target;
 
 #[path = "link_control.rs"]
 mod link_control;
+
+const SYNC_MARKDOWN_BYTES: usize = 4 * 1024;
 
 impl CodeView {
     pub(in crate::app::notes) fn follow_note_target(
@@ -35,92 +40,108 @@ impl CodeView {
         Ok(())
     }
 
-    pub(super) fn note_body(&self, note: &Note, cx: &mut Context<'_, Self>) -> Div {
+    pub(in crate::app::notes) fn prepare_note_markdown(&mut self, cx: &mut Context<'_, Self>) {
+        let links = &self.notes.links;
+        self.notes.markdown.retain(|id, _| links.contains_key(id));
+        for note in self.settings.iter().flat_map(WorkspaceSettings::notes) {
+            if note.trashed() || note.body().len() <= SYNC_MARKDOWN_BYTES {
+                continue;
+            }
+            self.notes.markdown.entry(note.id()).or_insert_with(|| {
+                let source = note.body();
+                markdown_parts(source)
+                    .into_iter()
+                    .filter_map(|range| {
+                        let text = source.get(range.clone())?;
+                        Some((range.start, cx.new(|cx| TextViewState::markdown(text, cx))))
+                    })
+                    .collect()
+            });
+        }
+    }
+
+    pub(super) fn note_body(&self, note: &Note, cx: &Context<'_, Self>) -> impl IntoElement {
         let id = note.id();
         let collapsed = self.notes.collapsed.contains(&id);
-        let links = self.note_links(id);
-        if collapsed || links.is_empty() {
-            let body = self.markdown((id, 0, note.body()), cx);
-            return div()
-                .w_full()
-                .child(body.when(collapsed, |body| body.max_lines(2)));
-        }
-
-        let mut offset = 0;
-        let mut body = h_flex().w_full().flex_wrap().items_center().gap_x_1();
-        for (index, link) in links.iter().enumerate() {
-            if let Some(text) = note
-                .body()
-                .get(offset..link.span.start)
-                .filter(|text| !text.is_empty())
-            {
-                body = body.child(self.markdown((id, offset, text), cx));
-            }
-            offset = link.span.end;
-            body = if link.target.is_some() {
-                body.child(link_control::NoteLink {
-                    owner: cx.weak_entity(),
-                    key: (id, index),
-                    start: link.span.start,
-                    label: link.label.clone().into(),
-                    bounds: self.link_measurement((id, index)),
-                    pinned: self.notes.pinned.contains(&(id, index)),
+        let part = |body: TextView, start| {
+            body.w_full()
+                .min_w_0()
+                .selectable(true)
+                .link(|_, _| None)
+                .text_sm()
+                .when(!self.note_links(id).is_empty(), |body| {
+                    let links =
+                        link_control::NoteLinks::new(cx.weak_entity(), (id, start), !collapsed);
+                    body.markdown_extensions(MarkdownExtensions::default().plugin(links))
                 })
-            } else {
-                body.child(
-                    div()
-                        .max_w_full()
-                        .min_w_0()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(SharedString::from(link.label.clone())),
-                )
-            };
-        }
-        let body = body.when_some(note.body().get(offset..), |body, text| {
-            if text.is_empty() {
-                body
-            } else {
-                body.child(self.markdown((id, offset, text), cx))
-            }
-        });
-        div().w_full().child(
-            body.id(SharedString::from(format!("note-body-{id}")))
-                .test_support(),
-        )
-    }
-
-    fn markdown(
-        &self,
-        (id, start, text): (NoteId, usize, &str),
-        cx: &mut Context<'_, Self>,
-    ) -> TextView {
-        // GPUI Base 1.0 разбирает блоки длиннее 4 КиБ в фоне. При возврате в список
-        // первый кадр должен измерять готовый документ, а не пустую заглушку.
-        const SYNC_BYTES: usize = 4 * 1024;
-        let view = if text.len() > SYNC_BYTES {
-            let mut blocks = self.notes.markdown.borrow_mut();
-            let state = blocks
-                .entry(id)
-                .or_default()
-                .entry((start, text.len()))
-                .or_insert_with(|| cx.new(|cx| TextViewState::markdown(text, cx)));
-            TextView::new(state)
-        } else {
-            let key = SharedString::from(format!("note-markdown-{id}-{start}"));
-            TextView::markdown(key, SharedString::from(text.to_owned()))
+                .when(collapsed, |body| body.max_lines(2))
         };
-        let block_boundary = text.starts_with("\n\n")
-            || text.starts_with("\r\n\r\n")
-            || text.ends_with('\n')
-                && text
-                    .lines()
-                    .next_back()
-                    .is_some_and(|line| line.trim().is_empty());
-        view.when(block_boundary, Styled::w_full)
-            .max_w_full()
-            .min_w_0()
-            .selectable(true)
-            .link(|_, _| None)
-            .text_sm()
+        let body = v_flex()
+            .id(SharedString::from(format!("note-body-{id}")))
+            .test_support()
+            .w_full();
+        match self.notes.markdown.get(&id) {
+            None => {
+                let key = SharedString::from(format!("note-markdown-{id}"));
+                let text = SharedString::from(note.body().to_owned());
+                body.child(part(TextView::markdown(key, text), 0))
+            }
+            Some(parts) => {
+                let count = if collapsed { 1 } else { parts.len() };
+                body.gap(TextViewStyle::default().paragraph_gap).children(
+                    parts
+                        .iter()
+                        .take(count)
+                        .map(|(start, state)| part(TextView::new(state), *start)),
+                )
+            }
+        }
     }
+}
+
+fn markdown_parts(source: &str) -> Vec<Range<usize>> {
+    // Определения ссылок и сносок действуют во всём документе.
+    // Если безопасных границ нет, TextView разберёт документ целиком в фоне.
+    let whole = || std::iter::once(0..source.len()).collect();
+    if source.contains("]:") {
+        return whole();
+    }
+    let Ok(blocks) = parse_markdown(source, Arc::default()) else {
+        return whole();
+    };
+    let cuts = blocks
+        .windows(2)
+        .filter_map(|pair| safe_paragraph_boundary(source, pair));
+
+    // GPUI разбирает части до 4 КиБ синхронно. Не режем внутри блока:
+    // иначе сломаются перенос строки, форматирование и выделение.
+    let mut parts = Vec::new();
+    let mut start = 0_usize;
+    let mut previous = 0_usize;
+    for boundary in cuts.chain(std::iter::once(source.len())) {
+        if boundary > start.saturating_add(SYNC_MARKDOWN_BYTES) {
+            if previous == start || boundary > previous.saturating_add(SYNC_MARKDOWN_BYTES) {
+                return whole();
+            }
+            parts.push(start..previous);
+            start = previous;
+        }
+        previous = boundary;
+    }
+    parts.push(start..source.len());
+    parts
+}
+
+fn safe_paragraph_boundary(source: &str, pair: &[BlockNode]) -> Option<usize> {
+    let [
+        before @ BlockNode::Paragraph(_),
+        after @ BlockNode::Paragraph(_),
+    ] = pair
+    else {
+        return None;
+    };
+    let before = before.span()?;
+    let after = after.span()?;
+    let gap = source.get(before.end..after.start)?;
+    (gap.lines().count() > 1 && gap.trim().is_empty()).then_some(after.start)
 }

@@ -13,7 +13,7 @@ use gpui_kit::{
 use super::{CodeView, NoteAction, dispatch_note, menu::note_context_menu};
 
 impl CodeView {
-    pub(super) fn note_card(&self, note: &Note, cx: &mut Context<'_, Self>) -> AnyElement {
+    pub(super) fn note_card(&self, note: &Note, cx: &Context<'_, Self>) -> AnyElement {
         let id = note.id();
         let collapsed = self.notes.collapsed.contains(&id);
         let pinned = self.notes.pinned.range((id, 0)..=(id, usize::MAX)).count();
