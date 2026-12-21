@@ -1,140 +1,9 @@
 use serde_json::{Value, json};
 
-use super::{Error, Params, Reply, ToolError, text};
-
-#[derive(Clone, Copy)]
-enum Field {
-    Title,
-    Body,
-    Note,
-    Files,
-    Root,
-    Path,
-    Query,
-    Offset,
-    Limit(u64),
-}
-
-impl Field {
-    const fn key(self) -> &'static str {
-        match self {
-            Self::Title => "title",
-            Self::Body => "body",
-            Self::Note => "id",
-            Self::Files => "files",
-            Self::Root => "root",
-            Self::Path => "path",
-            Self::Query => "query",
-            Self::Offset => "offset",
-            Self::Limit(_) => "limit",
-        }
-    }
-
-    fn schema(self) -> Value {
-        match self {
-            Self::Title => string_schema(256),
-            Self::Body => string_schema(65_536),
-            Self::Note => string_schema(64),
-            Self::Files => json!({"type":"array","items":note_file_schema()}),
-            Self::Root => string_schema(ROOT_LENGTH),
-            Self::Path => string_schema(PATH_LENGTH),
-            Self::Query => string_schema(QUERY_LENGTH),
-            Self::Offset => json!({"type":"integer","minimum":0}),
-            Self::Limit(max) => json!({"type":"integer","minimum":0,"maximum":max}),
-        }
-    }
-
-    fn accepts(self, value: &Value) -> bool {
-        match self {
-            Self::Title => text(Some(value), 256).is_some(),
-            Self::Note => text(Some(value), 64).is_some(),
-            Self::Files => value
-                .as_array()
-                .is_some_and(|files| files.iter().all(valid_file)),
-            Self::Body => value
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 65_536 && !s.contains('\0')),
-            Self::Offset => value.is_u64(),
-            Self::Limit(max) => value.as_u64().is_some_and(|n| n <= max),
-            Self::Root => text(Some(value), ROOT_LENGTH).is_some_and(segment),
-            Self::Path => text(Some(value), PATH_LENGTH).is_some_and(|s| s.split('/').all(segment)),
-            Self::Query => text(Some(value), QUERY_LENGTH).is_some(),
-        }
-    }
-}
-
-const ROOT_LENGTH: usize = 128;
-const PATH_LENGTH: usize = 4096;
-const QUERY_LENGTH: usize = 1024;
-const VERSION_LENGTH: usize = 128;
-const SYMBOL_LENGTH: usize = 1024;
-
-fn string_schema(max: usize) -> Value {
-    json!({"type":"string","minLength":1,"maxLength":max})
-}
-
-fn segment(s: &str) -> bool {
-    !matches!(s, "" | "." | "..") && !s.contains(['/', '\\', ':'])
-}
-
-fn note_file_schema() -> Value {
-    let line = json!({"type":"integer","minimum":1});
-    json!({
-        "type":"object",
-        "properties":{
-            "root":Field::Root.schema(),
-            "path":Field::Path.schema(),
-            "version":string_schema(VERSION_LENGTH),
-            "fragments":{
-                "type":"array",
-                "minItems":1,
-                "items":{"oneOf":[
-                    {"type":"object","properties":{"symbol":string_schema(SYMBOL_LENGTH)},
-                     "required":["symbol"],"additionalProperties":false},
-                    {"type":"object","properties":{"start":line,"end":line},
-                     "required":["start","end"],"additionalProperties":false}
-                ]}
-            }
-        },
-        "required":["root","path"],
-        "dependentRequired":{"fragments":["version"]},
-        "additionalProperties":false
-    })
-}
-
-fn valid_file(value: &Value) -> bool {
-    let Some(fields) = value.as_object() else {
-        return false;
-    };
-    fields.get("root").is_some_and(|v| Field::Root.accepts(v))
-        && fields.get("path").is_some_and(|v| Field::Path.accepts(v))
-        && fields.iter().all(|(key, value)| match key.as_str() {
-            "root" | "path" => true,
-            "version" => text(Some(value), VERSION_LENGTH).is_some(),
-            "fragments" => {
-                fields.contains_key("version")
-                    && value.as_array().is_some_and(|fragments| {
-                        !fragments.is_empty() && fragments.iter().all(valid_fragment)
-                    })
-            }
-            _ => false,
-        })
-}
-
-fn valid_fragment(value: &Value) -> bool {
-    let Some(fields) = value.as_object() else {
-        return false;
-    };
-    match (fields.len(), fields.get("symbol")) {
-        (1, Some(symbol)) => text(Some(symbol), SYMBOL_LENGTH).is_some(),
-        (2, None) => fields
-            .get("start")
-            .and_then(Value::as_u64)
-            .zip(fields.get("end").and_then(Value::as_u64))
-            .is_some_and(|(start, end)| start > 0 && start <= end),
-        _ => false,
-    }
-}
+use super::fields::{
+    BODY, BYTE_LIMIT, BYTE_OFFSET, FILES, Field, NOTE, OFFSET, PATH, QUERY, ROOT, TITLE, list_limit,
+};
+use super::{Error, Params, Reply, ToolError};
 
 struct Tool {
     name: &'static str,
@@ -151,9 +20,13 @@ impl Tool {
     fn definition(&self) -> Value {
         let properties: Params = self
             .fields()
-            .map(|field| (field.key().to_owned(), field.schema()))
+            .map(|field| (field.key.to_owned(), field.schema()))
             .collect();
-        let required = self.required.iter().map(|f| f.key()).collect::<Vec<_>>();
+        let required = self
+            .required
+            .iter()
+            .map(|field| field.key)
+            .collect::<Vec<_>>();
         json!({
             "name":self.name,
             "description":self.description,
@@ -164,17 +37,23 @@ impl Tool {
         })
     }
 
-    fn accepts(&self, args: &Params) -> bool {
-        self.required.iter().all(|f| args.contains_key(f.key()))
-            && args
-                .iter()
-                .all(|(key, value)| self.fields().any(|f| f.key() == key && f.accepts(value)))
+    fn validate(&self, args: &Params) -> Result<(), ToolError> {
+        for field in self.required {
+            field.required_value(args)?;
+        }
+        for (key, value) in args {
+            self.fields()
+                .find(|field| field.key == key)
+                .ok_or(ToolError::InvalidArguments)?
+                .validate(value)?;
+        }
+        Ok(())
     }
 }
 
 // Регистрация команд, список MCP и проверка вызовов используют один набор имён.
 macro_rules! tools {
-    ($($name:literal => ($description:literal, $required:expr, $optional:expr)),+ $(,)?) => {
+    ($($name:literal => ($description:expr, $required:expr, $optional:expr $(,)?)),+ $(,)?) => {
         pub(in crate::app::mcp) const TOOLS: &[&str] = &[$($name),+];
         const CATALOG: &[Tool] = &[$(Tool {
             name: $name,
@@ -185,24 +64,72 @@ macro_rules! tools {
     };
 }
 
-use Field::{Limit, Offset, Path, Query, Root};
-
 tools! {
-    "publish_note" => ("Создать заметку Markdown. Ссылка: [имя](codeview://UUID/путь#L16) или #symbol=имя. Поле files задаёт файлы для показа независимо от ссылок. Для fragments передайте version из read_file. Строки начинаются с 1, конец входит в диапазон.", &[Field::Title, Field::Body], &[Field::Files]),
-    "update_note" => ("Обновить свою заметку по id в этом соединении. Без files список сохраняется, если фрагменты не устарели. Пустой массив очищает список.", &[Field::Note, Field::Title, Field::Body], &[Field::Files]),
-    "show_note_files" => ("Показать файлы и фрагменты заметки по id. Если версия изменилась, прочитайте файл и обновите заметку.", &[Field::Note], &[]),
-    "list_notes" => ("Получить список активных заметок.", &[], &[Offset, Limit(100)]),
+    "list_roots" => (concat!(
+        "Сначала вызовите list_roots без аргументов. Ответ содержит массив roots. ",
+        "В каждом элементе root — UUID, name — имя папки без пути. Имена могут совпадать. ",
+        "В других вызовах передайте UUID из root, а не name.",
+    ), &[], &[]),
+    "publish_note" => (concat!(
+        "Создаёт заметку Markdown и возвращает её id. Передайте title и body. ",
+        "Для ссылки на код сначала вызовите list_roots и возьмите UUID из поля root. ",
+        "Найдите точный относительный путь через search_files. ",
+        "Ссылка: [имя](codeview://UUID/путь#L16) или [имя](codeview://UUID/путь#symbol=имя). ",
+        "Необязательное поле files задаёт файлы для показа независимо от ссылок. ",
+        "Для fragments передайте version из read_file того же файла.",
+    ), &[TITLE, BODY], &[FILES]),
+    "update_note" => (concat!(
+        "Обновляет заметку по id. Можно обновлять только заметки, созданные вами в текущем соединении MCP. ",
+        "Передайте новый title и body. Если files не передан, CodeView сохраняет список, если фрагменты не устарели. ",
+        "Передайте пустой массив, чтобы очистить список. Для новых или устаревших fragments возьмите актуальный version из read_file.",
+    ), &[NOTE, TITLE, BODY], &[FILES]),
+    "show_note_files" => (concat!(
+        "Показывает на холсте файлы и фрагменты заметки по id. Использует список files, а не ссылки в Markdown. ",
+        "Если фрагменты устарели, прочитайте файл через read_file и попросите автора обновить заметку.",
+    ), &[NOTE], &[]),
+    "list_notes" => (concat!(
+        "Возвращает список активных заметок с id, title и created. ",
+        "Необязательные offset и limit задаются в заметках: по умолчанию 0 и 50. Максимум limit — 100. ",
+        "Для следующей страницы увеличьте offset на число полученных заметок.",
+    ), &[], &[OFFSET, list_limit(100)]),
     "read_graph" => (
-        "Получить идентификаторы корней, файлы и их зависимости. Смещение задаётся в файлах.",
-        &[], &[Root, Offset, Limit(200)]
+        concat!(
+            "Возвращает страницу файлов графа и до 100 разрешённых зависимостей каждого файла. ",
+            "Сначала вызовите list_roots. Необязательный root — UUID из ответа. Без root возвращает файлы всех корней. ",
+            "Необязательные offset и limit задаются в файлах: по умолчанию 0 и 50. Максимум limit — 200. ",
+            "Если more равно true, увеличьте offset на число полученных файлов.",
+        ),
+        &[], &[ROOT, OFFSET, list_limit(200)]
     ),
-    "read_selection" => ("Получить выбранные файлы и символы.", &[], &[]),
+    "read_selection" => (
+        "Возвращает текущее выделение на холсте: до 200 файлов и до 100 символов. Не требует аргументов.",
+        &[], &[],
+    ),
     "read_file" => (
-        "Прочитать файл по идентификатору корня и относительному пути. Смещение и размер в байтах UTF-8. Поле version относится ко всему файлу.",
-        &[Root, Path], &[Offset, Limit(65_536)]
+        concat!(
+            "Читает открытый в рабочей области файл. Сначала вызовите list_roots и возьмите UUID из поля root. ",
+            "Укажите точный относительный path из search_files или read_graph. ",
+            "Необязательные offset и limit задаются в байтах UTF-8: по умолчанию 0 и 16384. Максимум limit — 65536. ",
+            "Если more равно true, передайте next как offset следующего вызова. Поле version относится ко всему файлу.",
+        ),
+        &[ROOT, PATH], &[BYTE_OFFSET, BYTE_LIMIT]
     ),
-    "search_files" => ("Найти файлы по подстроке пути.", &[Query], &[Root, Limit(200)]),
-    "focus_file" => ("Перейти к файлу по идентификатору корня и относительному пути.", &[Root, Path], &[]),
+    "search_files" => (
+        concat!(
+            "Ищет файлы по подстроке относительного пути query с учётом регистра. Сначала вызовите list_roots. ",
+            "Необязательный root — UUID из поля root ответа. Без root ищет по всем открытым корням. ",
+            "Необязательный limit по умолчанию 50 файлов, максимум 200. Если more равно true, уточните query или увеличьте limit. ",
+            "Передайте root и path найденного файла в read_file без изменений.",
+        ),
+        &[QUERY], &[ROOT, list_limit(200)]
+    ),
+    "focus_file" => (
+        concat!(
+            "Переходит к файлу на холсте. Сначала вызовите list_roots и возьмите UUID из поля root, а не name. ",
+            "Укажите точный относительный path из search_files или read_graph.",
+        ),
+        &[ROOT, PATH], &[],
+    ),
 }
 
 pub(super) fn list() -> Value {
@@ -226,18 +153,11 @@ pub(super) fn invoke(
     if !fields.is_empty() {
         return Err(Error::Params);
     }
-    if !tool.accepts(object) {
-        return Ok(failure(
-            "Проверьте аргументы по inputSchema. Укажите путь относительно корня без ..",
-        ));
+    if let Err(error) = tool.validate(object) {
+        return Ok(failure(error.message()));
     }
     Ok(call(tool.name, args).map_or_else(
-        |error| match error {
-            ToolError::Internal(_) => {
-                failure("Не удалось выполнить команду. Проверьте корень и доступность данных.")
-            }
-            ToolError::NoteProjection(error) => failure(error.message()),
-        },
+        |error| failure(error.message()),
         |value| match super::encode(&value).map(String::from_utf8) {
             Ok(Ok(text)) => json!({"content":[{"type":"text","text":text}],"isError":false}),
             _ => failure(TOO_LARGE),

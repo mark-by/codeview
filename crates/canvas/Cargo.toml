@@ -26,6 +26,9 @@ tracing.workspace = true
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libtest-mimic.workspace = true
+
 [[test]]
 name = "diff_syntax"
 harness = false

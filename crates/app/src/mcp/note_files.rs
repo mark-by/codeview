@@ -40,6 +40,9 @@ pub(super) fn note_files(
         serde_json::from_value(value.take()).map_err(|_| "Invalid note files")?;
     let mut files = BTreeMap::new();
     for entry in input {
+        if snapshot.root_revision_for(entry.root).is_none() {
+            return Err(ToolError::UnknownRoot);
+        }
         let file = FileId::new(entry.root, entry.path);
         let selection = (entry.version.as_deref(), entry.fragments.as_deref());
         let fragments = resolve(snapshot, &file, selection)?;
@@ -126,9 +129,7 @@ fn resolve_ranges(
                 };
                 Ok(line(start)..=line(end.saturating_sub(1)))
             }
-            &Fragment::Lines { start, end } if start > 0 && start <= end && end <= line_count => {
-                Ok(start..=end)
-            }
+            &Fragment::Lines { start, end } if end <= line_count => Ok(start..=end),
             Fragment::Lines { .. } => Err(Error::InvalidRange),
         })
         .collect()

@@ -52,9 +52,8 @@ pub(super) fn register(registry: &mut CommandRegistry) -> anyhow::Result<()> {
         let capability = match tool {
             "focus_file" | "show_note_files" => Capability::MutateView,
             "publish_note" | "update_note" => Capability::MutateWorkspace,
-            "read_graph" | "read_selection" | "read_file" | "search_files" | "list_notes" => {
-                Capability::ReadWorkspace
-            }
+            "list_roots" | "read_graph" | "read_selection" | "read_file" | "search_files"
+            | "list_notes" => Capability::ReadWorkspace,
             _ => anyhow::bail!("Не задано разрешение инструмента {tool}"),
         };
         let descriptor = CommandDescriptor::new(id.clone(), tool, capability).with_enabled_policy(
@@ -112,22 +111,28 @@ impl Mcp {
         let url = self.url()?;
         Some(format!(
             "Подключитесь к CodeView через Streamable HTTP по адресу {url}. \
-             Вызовите read_graph для получения root и относительных путей. \
-             Используйте read_file и read_selection для чтения, focus_file для перехода. \
-             Публикуйте заметки через publish_note с полями title и body. \
-             Для точных ссылок используйте [имя](codeview://UUID/путь#symbol=имя) или #L16. \
-             Обновляйте свои заметки через update_note с полем id. \
-             В publish_note и update_note передавайте в поле files массив объектов с полями root и path. \
-             При обновлении пропустите files, если список не меняется и фрагменты актуальны. \
-             Передайте [] для очистки списка. \
-             Для показа фрагментов добавьте к файлу version из read_file и поле fragments: \
-             массив объектов с symbol или парой start и end. Номера строк начинаются с 1; конец входит в диапазон. \
-             Чтобы показать файлы на холсте, вызовите show_note_files с полем id заметки. Запись файлов запрещена."
+             \n\n1. Вызовите list_roots без аргументов. Используйте UUID из поля root, а не имя папки из name. \
+             \n2. Найдите файл через search_files по подстроке относительного пути. Для просмотра зависимостей вызовите read_graph. \
+             \n3. Передайте root и точный относительный path найденного файла в read_file или focus_file. \
+             Для чтения выделения на холсте вызовите read_selection. Запись файлов запрещена. \
+             \n\nСоздайте заметку через publish_note с полями title и body. \
+             Для ссылки используйте [имя](codeview://UUID/путь#symbol=имя) или [имя](codeview://UUID/путь#L16). \
+             Для показа файлов передайте в files массив объектов с root и path. Список не зависит от ссылок в тексте. \
+             Для фрагментов добавьте version из read_file и массив fragments с объектами symbol или start и end. \
+             Номера строк начинаются с 1. Строка end входит в диапазон. \
+             \n\nДля обновления своей заметки в текущем соединении вызовите update_note с полями id, title и body. \
+             Пропустите files, если список не меняется и фрагменты актуальны. Передайте [] для очистки списка. \
+             Чтобы показать файлы на холсте, вызовите show_note_files с полем id заметки."
         ))
     }
 
     pub(crate) fn reset_authors(&mut self) {
         self.authors.clear();
+    }
+
+    fn remove_session(&mut self, id: u64) {
+        self.sessions.remove(&id);
+        self.authors.retain(|_, client| *client != id);
     }
 }
 
@@ -195,8 +200,7 @@ impl CodeView {
         if let Some(server) = &self.mcp.server {
             server.disconnect(id);
         }
-        self.mcp.sessions.remove(&id);
-        self.mcp.authors.retain(|_, client| *client != id);
+        self.mcp.remove_session(id);
         cx.notify();
     }
 
@@ -205,10 +209,7 @@ impl CodeView {
             Event::Connected(id) => {
                 self.mcp.sessions.insert(id, Session::default());
             }
-            Event::Disconnected(id) => {
-                self.mcp.sessions.remove(&id);
-                self.mcp.authors.retain(|_, client| *client != id);
-            }
+            Event::Disconnected(id) => self.mcp.remove_session(id),
             Event::Line { id, bytes, reply } => {
                 let Some(mut session) = self.mcp.sessions.remove(&id) else {
                     return;

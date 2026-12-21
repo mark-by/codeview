@@ -9,10 +9,28 @@ use serde_json::{Value, json};
 use crate::CodeView;
 use crate::app::notes::{NoteAction, projection};
 
-use super::{note_files::note_files, protocol::ToolError};
+use super::{
+    note_files::note_files,
+    protocol::{ToolError, parse_root},
+};
 
 fn file_value(file: &FileId) -> Value {
     json!({"root":file.root(), "path":file.path().as_str()})
+}
+
+fn list_roots(snapshot: &RevisionSnapshot) -> Value {
+    let roots = snapshot
+        .roots()
+        .iter()
+        .map(|root| {
+            let name = root
+                .path()
+                .file_name()
+                .map_or_else(Default::default, std::ffi::OsStr::to_string_lossy);
+            json!({"root":root.id(),"name":name})
+        })
+        .collect::<Vec<_>>();
+    json!({"roots":roots})
 }
 
 fn note_id(args: &Value) -> Result<NoteId, String> {
@@ -29,8 +47,8 @@ fn number(args: &Value, key: &str, fallback: usize) -> usize {
         .unwrap_or(fallback)
 }
 
-fn file_id(root: Option<RootId>, args: &Value) -> Result<FileId, String> {
-    let root = root.ok_or("Missing root")?;
+fn file_id(root: Option<RootId>, args: &Value) -> Result<FileId, ToolError> {
+    let root = root.ok_or(ToolError::InvalidRoot)?;
     let raw = args
         .get("path")
         .and_then(Value::as_str)
@@ -39,13 +57,13 @@ fn file_id(root: Option<RootId>, args: &Value) -> Result<FileId, String> {
     Ok(FileId::new(root, path))
 }
 
-fn requested_root(snapshot: &RevisionSnapshot, args: &Value) -> Result<Option<RootId>, String> {
+fn requested_root(snapshot: &RevisionSnapshot, args: &Value) -> Result<Option<RootId>, ToolError> {
     let Some(value) = args.get("root") else {
         return Ok(None);
     };
-    let id = serde_json::from_value(value.clone()).map_err(|_| "Invalid root")?;
+    let id = parse_root(value)?;
     if snapshot.root_revision_for(id).is_none() {
-        return Err("Unknown root".into());
+        return Err(ToolError::UnknownRoot);
     }
     Ok(Some(id))
 }
@@ -67,11 +85,20 @@ impl CodeView {
     ) -> Result<Value, ToolError> {
         let (snapshot, root) = self.authorize_mcp(tool, &args)?;
         match tool {
+            "list_roots" => Ok(list_roots(snapshot)),
             "read_graph" | "search_files" => Ok(self.mcp_files((snapshot, root), (tool, &args))),
             "read_selection" => Ok(self.mcp_selection(cx)),
-            "read_file" | "focus_file" => self
-                .mcp_document((tool, root, &args), cx)
-                .map_err(Into::into),
+            "read_file" | "focus_file" => self.mcp_document((tool, root, &args), cx),
+            _ => self.mcp_note_request((author, tool, args), cx),
+        }
+    }
+
+    fn mcp_note_request(
+        &mut self,
+        (author, tool, args): (Option<(u64, String)>, &str, Value),
+        cx: &mut Context<'_, Self>,
+    ) -> Result<Value, ToolError> {
+        match tool {
             "list_notes" => Ok(self.mcp_notes(&args)),
             "show_note_files" => self.mcp_show_note_files(&args, cx),
             "publish_note" | "update_note" => self.mcp_edit_note((author, tool, args), cx),
@@ -83,10 +110,16 @@ impl CodeView {
         &self,
         tool: &str,
         args: &Value,
-    ) -> Result<(&RevisionSnapshot, Option<RootId>), String> {
-        let snapshot = self.snapshot.as_deref().ok_or("Workspace unavailable")?;
-        if self.workspace_load.opening || self.prepared_revision.is_none() {
-            return Err("Workspace is loading".into());
+    ) -> Result<(&RevisionSnapshot, Option<RootId>), ToolError> {
+        if self.workspace_load.opening {
+            return Err(ToolError::WorkspaceLoading);
+        }
+        let snapshot = self
+            .snapshot
+            .as_deref()
+            .ok_or(ToolError::WorkspaceUnavailable)?;
+        if self.prepared_revision.is_none() {
+            return Err(ToolError::WorkspaceLoading);
         }
         let root = requested_root(snapshot, args)?;
         let workspace = WorkspaceContext::new(
@@ -162,20 +195,32 @@ impl CodeView {
     ) -> Result<Value, ToolError> {
         let (client, name) = author.ok_or("Client not initialized")?;
         let action = self.mcp_note_action(client, (tool, &args))?;
-        let snapshot = self.snapshot.as_deref().ok_or("Workspace unavailable")?;
-        let files = note_files(snapshot, &mut args)?;
-        if let NoteAction::Update(id, ..) = &action
-            && files.is_none()
-        {
-            let note = self.note_for_focus(*id)?;
-            projection::check_revisions(snapshot, note.fragments())?;
-        }
+        let files = self.mcp_note_files(&action, &mut args)?;
         let source = NoteSource::Agent(name);
         let id = self
             .edit_notes_with_files((action, source, files), cx)?
             .ok_or("Missing note id")?;
         self.mcp.authors.insert(id, client);
         Ok(json!({"id":id.to_string()}))
+    }
+
+    fn mcp_note_files(
+        &self,
+        action: &NoteAction,
+        args: &mut Value,
+    ) -> Result<Option<projection::Files>, ToolError> {
+        let snapshot = self
+            .snapshot
+            .as_deref()
+            .ok_or(ToolError::WorkspaceUnavailable)?;
+        let files = note_files(snapshot, args)?;
+        if let NoteAction::Update(id, ..) = action
+            && files.is_none()
+        {
+            let note = self.note_for_focus(*id)?;
+            projection::check_revisions(snapshot, note.fragments())?;
+        }
+        Ok(files)
     }
 
     fn mcp_files(
@@ -245,7 +290,7 @@ impl CodeView {
         &mut self,
         (tool, root, args): (&str, Option<RootId>, &Value),
         cx: &mut Context<'_, Self>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, ToolError> {
         let id = file_id(root, args)?;
         let text = self.documents.get(&id).ok_or("File not in workspace")?;
         if tool == "focus_file" {
@@ -254,10 +299,7 @@ impl CodeView {
         }
         let offset = number(args, "offset", 0);
         let limit = number(args, "limit", 16_384).min(65_536);
-        let mut end = offset.saturating_add(limit).min(text.len());
-        while !text.is_char_boundary(end) {
-            end = end.saturating_sub(1);
-        }
+        let end = text.floor_char_boundary(offset.saturating_add(limit));
         let slice = text.get(offset..end).ok_or("Invalid UTF-8 byte offset")?;
         let revision = self
             .snapshot

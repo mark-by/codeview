@@ -1,9 +1,11 @@
 use std::{collections::HashSet, fmt, io};
 
+use codeview_model::RootId;
 use serde_json::{Map, Value, json};
 
 use crate::app::notes::projection;
 
+mod fields;
 mod tools;
 pub(super) use tools::TOOLS;
 
@@ -18,6 +20,33 @@ type Reply = Result<Value, Error>;
 pub(in crate::app) enum ToolError {
     Internal(String),
     NoteProjection(projection::Error),
+    InvalidArguments,
+    InvalidRoot,
+    UnknownRoot,
+    WorkspaceLoading,
+    WorkspaceUnavailable,
+}
+
+impl ToolError {
+    const fn message(&self) -> &str {
+        match self {
+            Self::Internal(_) => {
+                "Не удалось выполнить команду. Проверьте корень и доступность данных."
+            }
+            Self::NoteProjection(error) => error.message(),
+            Self::InvalidArguments => {
+                "Проверьте аргументы по inputSchema. Укажите путь относительно корня без .."
+            }
+            Self::InvalidRoot => {
+                "Поле root требует UUID. Вызовите list_roots и передайте значение root, а не name."
+            }
+            Self::UnknownRoot => {
+                "Этот корень не открыт. Вызовите list_roots и выберите UUID открытого корня."
+            }
+            Self::WorkspaceLoading => "Дождитесь загрузки рабочей области и повторите вызов.",
+            Self::WorkspaceUnavailable => "Откройте рабочую область в CodeView и повторите вызов.",
+        }
+    }
 }
 
 impl From<String> for ToolError {
@@ -42,9 +71,18 @@ impl fmt::Display for ToolError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Internal(error) => formatter.write_str(error),
-            Self::NoteProjection(error) => error.fmt(formatter),
+            error => formatter.write_str(error.message()),
         }
     }
+}
+
+pub(super) fn parse_root(value: &Value) -> Result<RootId, ToolError> {
+    value
+        .as_str()
+        .filter(|raw| !raw.contains(':'))
+        .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+        .map(RootId::from_uuid)
+        .ok_or(ToolError::InvalidRoot)
 }
 
 enum Error {

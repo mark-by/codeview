@@ -1,7 +1,11 @@
 //! Проверка кадров Notes при прокрутке на macOS.
 
 #[cfg(target_os = "macos")]
-pub use note_scroll_frames::run as main;
+#[path = "../../test-support/gpui_test.rs"]
+pub mod gpui_test;
+
+#[cfg(target_os = "macos")]
+pub use note_scroll_frames::main;
 
 #[cfg(not(target_os = "macos"))]
 fn main() {}
@@ -37,12 +41,17 @@ mod note_scroll_frames {
     const STEP: f32 = 24.;
     const STEPS: usize = 64;
 
+    /// Запускает тест кадров Notes с фильтрами из командной строки.
+    pub fn main() -> std::process::ExitCode {
+        super::gpui_test::run("note_scroll_frames", run)
+    }
+
     /// Проверяет непрерывную прокрутку и возврат к длинной заметке.
     ///
     /// # Errors
     ///
     /// Возвращает ошибку, если кадр Notes меняется без прокрутки.
-    pub fn run() -> anyhow::Result<()> {
+    fn run() -> anyhow::Result<()> {
         let short = scroll_agent_note(None);
         let long = scroll_agent_note(Some(return_to_note::long_prefix()));
         short.and(long)

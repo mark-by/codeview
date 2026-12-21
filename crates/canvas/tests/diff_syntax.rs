@@ -1,7 +1,11 @@
 //! Проверка синтаксической подсветки по кадру Git diff на macOS.
 
 #[cfg(target_os = "macos")]
-pub use rendering::diff_uses_syntax_colors_for_each_revision as main;
+#[path = "../../test-support/gpui_test.rs"]
+pub mod gpui_test;
+
+#[cfg(target_os = "macos")]
+pub use rendering::main;
 
 #[cfg(not(target_os = "macos"))]
 fn main() {}
@@ -41,8 +45,13 @@ mod rendering {
         unchanged_rows: Range<u32>,
     }
 
+    /// Запускает тест подсветки diff с фильтрами из командной строки.
+    pub fn main() -> std::process::ExitCode {
+        super::gpui_test::run("diff_syntax", diff_uses_syntax_colors_for_each_revision)
+    }
+
     /// Проверяет цвета совпадающей строки и изменений на реальном кадре.
-    pub fn diff_uses_syntax_colors_for_each_revision() -> Result<()> {
+    fn diff_uses_syntax_colors_for_each_revision() -> Result<()> {
         let contents = [
             "'''before\r\n\treturn 42\r\n'''\r\n",
             "if True:\r\n\treturn 42\r\n# after\r\n",

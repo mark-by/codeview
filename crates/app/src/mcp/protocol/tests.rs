@@ -4,6 +4,8 @@ use super::Session;
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+const ROOT: &str = "22570e9d-aee2-4c55-a3a6-c0c1331d998b";
+
 fn request(id: i32, method: &str, params: Value) -> Value {
     Value::Object(
         [
@@ -138,28 +140,29 @@ fn rejected_calls_never_reach_the_application() -> Test {
 #[test]
 fn bad_tool_input_returns_a_recoverable_error() -> Test {
     for params in [
+        json!({"name":"list_roots","arguments":{"unexpected":true}}),
         json!({"name":"read_graph","arguments":{"limit":-1}}),
         json!({"name":"read_graph","arguments":{"limit":201}}),
         json!({"name":"read_graph","arguments":{"root":"a/b"}}),
-        json!({"name":"read_file","arguments":{"root":"r","path":"a","limit":65537}}),
+        json!({"name":"read_file","arguments":{"root":ROOT,"path":"a","limit":65537}}),
         json!({"name":"search_files","arguments":{"query":" "}}),
         json!({"name":"search_files","arguments":{"query":"a\nb"}}),
         json!({"name":"read_graph","arguments":{"offset":1.1}}),
         json!({"name":"read_selection","arguments":{"write":true}}),
         json!({"name":"search_files","arguments":{"query":"x".repeat(8192)}}),
         json!({"name":"focus_file","arguments":{"path":"a.rs"}}),
-        json!({"name":"read_file","arguments":{"root":"r","path":"a/../b"}}),
-        json!({"name":"read_file","arguments":{"root":"r","path":"/tmp/x"}}),
-        json!({"name":"focus_file","arguments":{"root":"r","path":"C:\\tmp"}}),
+        json!({"name":"read_file","arguments":{"root":ROOT,"path":"a/../b"}}),
+        json!({"name":"read_file","arguments":{"root":ROOT,"path":"/tmp/x"}}),
+        json!({"name":"focus_file","arguments":{"root":ROOT,"path":"C:\\tmp"}}),
         json!({"name":"show_note_files","arguments":{}}),
         json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":null}}),
         json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"path":"a"}]}}),
-        json!({"name":"update_note","arguments":{"id":"a","title":"A","body":"B","files":[{"root":"r","path":"../b"}]}}),
-        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"r","path":"a","extra":0}]}}),
-        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"r","path":"a","fragments":[{"symbol":"run"}]}]}}),
-        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"r","path":"a","version":"v","fragments":[{"start":0,"end":2}]}]}}),
-        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"r","path":"a","version":"v","fragments":[{"start":2,"end":1}]}]}}),
-        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"r","path":"a","version":"v","fragments":[{"symbol":"run","start":1,"end":2}]}]}}),
+        json!({"name":"update_note","arguments":{"id":"a","title":"A","body":"B","files":[{"root":ROOT,"path":"../b"}]}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":ROOT,"path":"a","extra":0}]}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":ROOT,"path":"a","fragments":[{"symbol":"run"}]}]}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":ROOT,"path":"a","version":"v","fragments":[{"start":0,"end":2}]}]}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":ROOT,"path":"a","version":"v","fragments":[{"start":2,"end":1}]}]}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":ROOT,"path":"a","version":"v","fragments":[{"symbol":"run","start":1,"end":2}]}]}}),
     ] {
         let reply = exchange(&mut connected()?, &request(2, "tools/call", params))?;
         assert_eq!(reply.pointer("/result/isError"), Some(&json!(true)));
@@ -168,11 +171,81 @@ fn bad_tool_input_returns_a_recoverable_error() -> Test {
 }
 
 #[test]
+fn invalid_root_returns_discovery_instructions_without_dispatch() -> Test {
+    for params in [
+        json!({"name":"search_files","arguments":{"query":"main","root":"project"}}),
+        json!({"name":"search_files","arguments":{"query":"main","root":"/private/project"}}),
+        json!({"name":"search_files","arguments":{"query":"main","root":42}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"project","path":"main.rs"}]}}),
+    ] {
+        let reply = exchange(&mut connected()?, &request(2, "tools/call", params))?;
+        assert_eq!(reply.pointer("/result/isError"), Some(&json!(true)));
+        let message = reply
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or("нет сообщения об ошибке")?;
+        assert!(message.contains("list_roots") && message.contains("UUID"));
+        assert!(!message.contains("/private/project"));
+    }
+    Ok(())
+}
+
+#[test]
+fn publish_note_accepts_body_at_the_utf8_byte_limit() -> Test {
+    // Arrange: 32768 букв по два байта каждая.
+    let body = "я".repeat(32_768);
+    let input = request(
+        2,
+        "tools/call",
+        json!({"name":"publish_note","arguments":{"title":"Тема","body":body}}),
+    );
+
+    // Act: отправляем заметку через MCP.
+    let reply = connected()?
+        .handle(&serde_json::to_vec(&input)?, |_, args| {
+            assert_eq!(
+                args.get("body").and_then(Value::as_str),
+                Some(body.as_str())
+            );
+            Ok(json!({"id":"note"}))
+        })
+        .ok_or("нет ответа")?;
+
+    // Assert: протокол передал тело без изменений и вернул результат команды.
+    let reply: Value = serde_json::from_slice(&reply)?;
+    assert_eq!(reply.pointer("/result/isError"), Some(&json!(false)));
+    Ok(())
+}
+
+#[test]
+fn publish_note_rejects_invalid_bodies_without_dispatch() -> Test {
+    for (scenario, body) in [
+        ("65537 байт UTF-8", format!("{}x", "я".repeat(32_768))),
+        ("встроенный NUL", "до\0после".to_owned()),
+        ("только пробельные символы", " \t\n".to_owned()),
+    ] {
+        // Arrange: остальная часть запроса корректна.
+        let params = json!({"name":"publish_note","arguments":{"title":"Тема","body":body}});
+
+        // Act: протокол проверяет аргументы до вызова команды.
+        let reply = exchange(&mut connected()?, &request(2, "tools/call", params))?;
+
+        // Assert: недопустимое тело даёт ошибку инструмента, а не сеанса.
+        assert_eq!(
+            reply.pointer("/result/isError"),
+            Some(&json!(true)),
+            "{scenario}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn publish_note_accepts_symbols_and_line_ranges_with_a_version() -> Test {
     let args = json!({
         "title":"Тема","body":"Ответ",
-        "files":[{"root":"r","path":"src/main.rs","version":"v",
-                  "fragments":[{"symbol":"run"},{"start":1,"end":3}]}]
+        "files":[{"root":ROOT,"path":"src/main.rs","version":"v",
+                  "fragments":[{"symbol":"run"},{"start":1,"end":3},{"start":4,"end":4}]}]
     });
     let input = request(
         2,
@@ -188,6 +261,45 @@ fn publish_note_accepts_symbols_and_line_ranges_with_a_version() -> Test {
         .ok_or("нет ответа")?;
     let reply: Value = serde_json::from_slice(&reply)?;
     assert_eq!(reply.pointer("/result/isError"), Some(&json!(false)));
+    Ok(())
+}
+
+#[test]
+fn note_file_schema_restricts_fragment_properties_and_bounds() -> Test {
+    let reply = exchange(&mut connected()?, &request(2, "tools/list", json!({})))?;
+    let tools = reply
+        .pointer("/result/tools")
+        .and_then(Value::as_array)
+        .ok_or("нет инструментов")?;
+    for name in ["publish_note", "update_note"] {
+        let file = tools
+            .iter()
+            .find(|tool| tool.get("name").and_then(Value::as_str) == Some(name))
+            .and_then(|tool| tool.pointer("/inputSchema/properties/files/items"))
+            .ok_or("нет схемы вложения")?;
+        for pointer in [
+            "/additionalProperties",
+            "/properties/fragments/items/oneOf/0/additionalProperties",
+            "/properties/fragments/items/oneOf/1/additionalProperties",
+        ] {
+            assert_eq!(
+                file.pointer(pointer),
+                Some(&Value::Bool(false)),
+                "{name}: {pointer}"
+            );
+        }
+        for pointer in [
+            "/properties/fragments/minItems",
+            "/properties/fragments/items/oneOf/1/properties/start/minimum",
+            "/properties/fragments/items/oneOf/1/properties/end/minimum",
+        ] {
+            assert_eq!(
+                file.pointer(pointer).and_then(Value::as_u64),
+                Some(1),
+                "{name}: {pointer}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -216,7 +328,7 @@ fn file_tool_publishes_required_fields_and_returns_json_text() -> Test {
         file.pointer("/inputSchema/additionalProperties"),
         Some(&json!(false))
     );
-    let args = json!({"root":"r","path":"src/main.rs","offset":0,"limit":5});
+    let args = json!({"root":ROOT,"path":"src/main.rs","offset":0,"limit":5});
     let input = request(
         3,
         "tools/call",
@@ -371,9 +483,9 @@ fn malformed_json_has_no_request_id() -> Test {
 #[test]
 fn tool_notification_is_silent_and_does_not_change_the_view() -> Test {
     let mut session = connected()?;
-    let input = br#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"focus_file","arguments":{"root":"r","path":"a"}}}"#;
+    let input = json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"focus_file","arguments":{"root":ROOT,"path":"a"}}});
     let mut focused = false;
-    let response = session.handle(input, |_, _| {
+    let response = session.handle(&serde_json::to_vec(&input)?, |_, _| {
         focused = true;
         Ok(Value::Null)
     });
@@ -388,8 +500,8 @@ fn tools_accept_page_boundaries_and_explicit_note_files() -> Test {
         json!({"name":"read_graph","arguments":{"limit":200}}),
         json!({"name":"search_files","arguments":{"query":"src/a","limit":200}}),
         json!({"name":"search_files","arguments":{"query":"я".repeat(1024)}}),
-        json!({"name":"focus_file","arguments":{"root":"r","path":"a/b"}}),
-        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":"r","path":"a/b"}]}}),
+        json!({"name":"focus_file","arguments":{"root":ROOT,"path":"a/b"}}),
+        json!({"name":"publish_note","arguments":{"title":"A","body":"B","files":[{"root":ROOT,"path":"a/b"}]}}),
         json!({"name":"update_note","arguments":{"id":"a","title":"A","body":"B","files":[]}}),
         json!({"name":"show_note_files","arguments":{"id":"a"}}),
     ] {

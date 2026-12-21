@@ -92,6 +92,165 @@ impl HttpClient {
         assert_eq!(reply.get("id"), request.get("id"));
         Ok(reply)
     }
+
+    fn call_tool(&mut self, (id, name): (usize, &str), arguments: &Value) -> anyhow::Result<Value> {
+        let request = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+        self.post(&request, 200)
+    }
+
+    fn initialize(&mut self) -> anyhow::Result<()> {
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"Fixture","version":"1"}}});
+        let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+        self.post(&init, 200)?;
+        self.post(&ready, 202)?;
+        Ok(())
+    }
+}
+
+fn decode_tool_result(reply: &Value) -> anyhow::Result<Value> {
+    assert_eq!(
+        reply.pointer("/result/isError"),
+        Some(&Value::Bool(false)),
+        "{reply}"
+    );
+    let text = reply
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .context("Нет текста результата")?;
+    Ok(serde_json::from_str(text)?)
+}
+
+#[test]
+fn http_discovers_roots_and_reads_matching_paths_from_each() -> anyhow::Result<()> {
+    // Arrange: в двух корнях один относительный путь ведёт к разному коду.
+    const RELATIVE_PATH: &str = "src/lib.rs";
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let projects = [
+        ("billing", "pub fn invoice_total() -> u32 { 42 }\n"),
+        ("shipping", "pub fn shipment_weight() -> u32 { 5 }\n"),
+    ];
+    for (name, source) in projects {
+        let project = storage.path().join(name);
+        fs::create_dir_all(project.join("src"))?;
+        fs::write(project.join(RELATIVE_PATH), source)?;
+    }
+    let [(first, _), (second, _)] = projects;
+    let mut ui = Ui::start(dirs, Some(&storage.path().join(first)));
+    ui.wait_for(|view, _| view.documents.len() == 1);
+    ui.cx.update(|cx| {
+        let second = storage.path().join(second);
+        ui.view.update(cx, |view, cx| view.add_folder(second, cx));
+    });
+    ui.wait_for(|view, _| view.documents.len() == projects.len() && !view.workspace_load.opening);
+    ui.click("open-settings");
+    ui.click("settings-nav-agent");
+    ui.click("agent-mcp-toggle");
+    ui.wait_for(|view, _| view.mcp.enabled() || view.mcp.error().is_some());
+    let config = ui.frame(|view, _, _| view.mcp.config().expect("Сервер MCP запущен"));
+    let mut client = HttpClient::from_config(&config)?;
+    let worker = thread::spawn(move || -> anyhow::Result<()> {
+        client.initialize()?;
+
+        // Act: получаем UUID из протокола. После ошибки продолжаем в том же сеансе.
+        let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+        let listing = client.post(&list, 200)?;
+        let tools = listing
+            .pointer("/result/tools")
+            .and_then(Value::as_array)
+            .context("Нет инструментов")?;
+        let discovery = tools
+            .iter()
+            .find(|tool| tool.get("name").and_then(Value::as_str) == Some("list_roots"))
+            .context("Нет инструмента list_roots")?;
+        assert_eq!(
+            discovery.pointer("/inputSchema/properties"),
+            Some(&json!({}))
+        );
+        let discovered = decode_tool_result(&client.call_tool((3, "list_roots"), &json!({}))?)?;
+        let roots = discovered
+            .get("roots")
+            .and_then(Value::as_array)
+            .context("Нет корней")?;
+        assert_eq!(roots.len(), projects.len());
+        let unknown = codeview_model::RootId::new();
+        let arguments = json!({"root":unknown,"query":RELATIVE_PATH});
+        let error = client.call_tool((4, "search_files"), &arguments)?;
+        assert_eq!(
+            error.pointer("/result/isError"),
+            Some(&Value::Bool(true)),
+            "{error}"
+        );
+        let message = error
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .context("Нет ошибки")?;
+        assert!(message.contains("list_roots"), "{message}");
+        assert!(
+            !message.contains(&unknown.as_uuid().to_string()),
+            "{message}"
+        );
+
+        // Assert: в ответе только UUID и имя папки. Фильтр возвращает файл нужного корня.
+        for (index, (name, source)) in projects.into_iter().enumerate() {
+            let item = roots
+                .iter()
+                .find(|root| root.get("name").and_then(Value::as_str) == Some(name))
+                .context("Нет корня")?;
+            let root = item
+                .get("root")
+                .and_then(Value::as_str)
+                .context("Нет UUID корня")?;
+            uuid::Uuid::parse_str(root)?;
+            assert_eq!(*item, json!({"root":root,"name":name}));
+            let search_id = 5 + index * 2;
+            let arguments = json!({"root":root,"query":"lib.rs"});
+            let found =
+                decode_tool_result(&client.call_tool((search_id, "search_files"), &arguments)?)?;
+            assert_eq!(
+                found.get("files"),
+                Some(&json!([{"root":root,"path":RELATIVE_PATH}]))
+            );
+            let file = found.pointer("/files/0").context("Нет найденного файла")?;
+            let read = decode_tool_result(&client.call_tool((search_id + 1, "read_file"), file)?)?;
+            assert_eq!(read.get("text").and_then(Value::as_str), Some(source));
+            assert_eq!(read.get("more"), Some(&Value::Bool(false)));
+        }
+        Ok(())
+    });
+    ui.wait_for(|_, _| worker.is_finished());
+    worker.join().expect("HTTP-клиент завершился")
+}
+
+#[test]
+fn workspace_errors_distinguish_no_project_from_loading() -> anyhow::Result<()> {
+    // Arrange: приложение открыто без рабочего проекта.
+    let storage = tempfile::tempdir()?;
+    let dirs = AppDirectories::from_roots(
+        &storage.path().join("support"),
+        &storage.path().join("cache"),
+    );
+    let project = storage.path().join("project");
+    fs::create_dir(&project)?;
+    let mut ui = Ui::start(dirs, None);
+    ui.wait_for(|view, _| !view.workspace_load.opening);
+
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            // Act: запрос до открытия проекта и сразу после запуска загрузки.
+            let unavailable = view.mcp_call(("read_graph", json!({})), cx).unwrap_err();
+            view.open_root(Some(project), cx);
+            let loading = view.mcp_call(("read_graph", json!({})), cx).unwrap_err();
+
+            // Assert: клиенту нужны разные действия для этих состояний.
+            assert!(unavailable.to_string().contains("Откройте"));
+            assert!(loading.to_string().contains("Дождитесь"));
+        });
+    });
+    Ok(())
 }
 
 #[test]
@@ -132,7 +291,7 @@ fn mcp_toggle_survives_restart_across_projects() -> anyhow::Result<()> {
 }
 
 #[test]
-fn disconnect_revokes_an_initialized_http_client() -> anyhow::Result<()> {
+fn disconnect_revokes_only_one_http_client_and_its_authorship() -> anyhow::Result<()> {
     let storage = tempfile::tempdir()?;
     let project = tempfile::tempdir()?;
     let dirs = AppDirectories::from_roots(
@@ -149,6 +308,7 @@ fn disconnect_revokes_an_initialized_http_client() -> anyhow::Result<()> {
     ui.wait_for(|view, _| view.mcp.enabled() || view.mcp.error().is_some());
     let config = ui.frame(|view, _, _| view.mcp.config().unwrap());
     let mut client = HttpClient::from_config(&config)?;
+    let mut remaining = HttpClient::from_config(&config)?;
     // Пока клиент ждёт HTTP-ответы, GPUI обрабатывает вызовы инструментов.
     let worker = thread::spawn(move || -> anyhow::Result<_> {
         let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"Fixture","version":"1"}}});
@@ -169,28 +329,48 @@ fn disconnect_revokes_an_initialized_http_client() -> anyhow::Result<()> {
         for request in [publish(4, "A"), publish(5, "B")] {
             assert!(client.post(&request, 200)?.get("result").is_some());
         }
-        Ok(client)
+        remaining.initialize()?;
+        let note = decode_tool_result(&remaining.post(&publish(2, "C"), 200)?)?;
+        Ok((client, remaining, note))
     });
     ui.wait_for(|_, _| worker.is_finished());
-    let mut client = worker.join().unwrap()?;
-    let id = ui.frame(|view, _, _| {
+    let (mut client, mut remaining, note) = worker.join().unwrap()?;
+    let (id, revoked_note) = ui.frame(|view, _, _| {
         let clients = view.mcp.clients();
         let notes = view.settings.as_ref().unwrap().notes();
         let titles = notes.iter().map(codeview_persistence::Note::title).collect::<Vec<_>>();
-        assert_eq!(titles, ["B", "A"]);
+        assert_eq!(titles, ["C", "B", "A"]);
         assert!(notes.iter().all(|note| matches!(note.source(), codeview_persistence::NoteSource::Agent(name) if name == "Fixture")));
+        assert_eq!(clients.len(), 2);
         let (id, name) = clients.first().unwrap();
         assert_eq!(name, "Fixture");
-        *id
+        let revoked = notes.iter().find(|note| note.title() == "B").unwrap();
+        (*id, revoked.id().to_string())
     });
     ui.cx.update_window(ui.window, |_, window, cx| {
         use gpui_kit::test::TestWindowExt as _;
         window.click(("agent-disconnect", id), cx);
     })?;
-    ui.wait_for(|view, _| view.mcp.clients().is_empty());
-    let probe = thread::spawn(move || {
+    ui.wait_for(|view, _| view.mcp.clients().len() == 1);
+    ui.cx.update(|cx| {
+        ui.view.update(cx, |view, cx| {
+            // Проверяем право автора отдельно от уже закрытой HTTP-сессии.
+            let args = json!({"id":revoked_note,"title":"B","body":"Изменение после отключения."});
+            let author = Some((id, "Fixture".to_owned()));
+            let error = view
+                .mcp_request((author, "update_note", args), cx)
+                .expect_err("Отключённый клиент больше не владеет заметкой");
+            assert_eq!(error.to_string(), "Not the note owner");
+        });
+    });
+    let probe = thread::spawn(move || -> anyhow::Result<()> {
         let ping = json!({"jsonrpc":"2.0","id":6,"method":"ping"});
-        client.post(&ping, 404)
+        client.post(&ping, 404)?;
+        let id = note.get("id").context("Нет id заметки второго клиента")?;
+        let args = json!({"id":id,"title":"C","body":"Второй клиент продолжает работу."});
+        let updated = decode_tool_result(&remaining.call_tool((3, "update_note"), &args)?)?;
+        assert_eq!(updated.get("id"), Some(id));
+        Ok(())
     });
     ui.wait_for(|_, _| probe.is_finished());
     probe.join().unwrap()?;
@@ -338,7 +518,8 @@ fn tools_read_only_open_documents_and_never_execute_a_write() -> anyhow::Result<
             assert!(view.mcp_call(("workspace.rescan", json!({})), cx).is_err());
             let invalid = json!({"root":root,"path":"../lib.rs"});
             assert!(view.mcp_call(("read_file", invalid), cx).is_err());
-            view.mcp_call(("focus_file", file), cx).unwrap();
+            let result = view.mcp_call(("focus_file", file), cx).unwrap();
+            assert_eq!(result.get("focused").and_then(Value::as_bool), Some(true));
             let selection = view.mcp_call(("read_selection", json!({})), cx).unwrap();
             assert!(selection.to_string().contains("lib.rs"));
         });

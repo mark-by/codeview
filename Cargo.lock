@@ -1104,6 +1104,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
+ "clap_derive",
 ]
 
 [[package]]
@@ -1112,8 +1113,22 @@ version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 dependencies = [
+ "anstream",
  "anstyle",
  "clap_lex",
+ "strsim",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1150,7 +1165,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-analysis"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "codeview-model",
  "codeview-source",
@@ -1170,7 +1185,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-app"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1191,6 +1206,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff 0.2.46",
+ "libtest-mimic",
  "minisign-verify",
  "num-traits",
  "regex",
@@ -1212,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-canvas"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "codeview-graph",
  "codeview-layout",
@@ -1220,6 +1236,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "image",
+ "libtest-mimic",
  "num-traits",
  "parking_lot",
  "rayon",
@@ -1230,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-commands"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "codeview-model",
  "serde",
@@ -1239,7 +1256,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-graph"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "codeview-model",
  "thiserror 2.0.21",
@@ -1247,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-layout"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "codeview-graph",
  "codeview-model",
@@ -1256,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-lsp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "codeview-model",
  "ignore",
@@ -1273,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-model"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "serde",
@@ -1285,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-persistence"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "codeview-model",
  "codeview-source",
@@ -1302,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-search"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "codeview-model",
  "codeview-source",
@@ -1315,7 +1332,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-source"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bytes",
  "codeview-model",
@@ -1333,7 +1350,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-symbols"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "codeview-lsp",
  "codeview-model",
@@ -1342,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "codeview-workspace"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "codeview-analysis",
@@ -2023,6 +2040,12 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "escape8259"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f1f0d310082fd5de539d4f41601182241147498444a7695c520288a0cdbead6"
 
 [[package]]
 name = "etagere"
@@ -4470,6 +4493,18 @@ dependencies = [
  "cc",
  "pkg-config",
  "vcpkg",
+]
+
+[[package]]
+name = "libtest-mimic"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14e6ba06f0ade6e504aff834d7c34298e5155c6baca353cc6a4aaff2f9fd7f33"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "clap",
+ "escape8259",
 ]
 
 [[package]]
@@ -7245,6 +7280,12 @@ dependencies = [
  "proc-macro2",
  "quote",
 ]
+
+[[package]]
+name = "strsim"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "strum"
